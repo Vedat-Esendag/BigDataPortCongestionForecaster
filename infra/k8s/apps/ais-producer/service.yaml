@@ -1,0 +1,12 @@
+# The producer's metrics and readiness port inside the namespace (Prometheus, kubectl port-forward).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ais-producer
+spec:
+  selector:
+    app.kubernetes.io/name: ais-producer
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics

@@ -11,18 +11,23 @@ labels:
 
 resources:
   - ../../base
+  - ../../apps/ais-producer # the live AIS producer; Kafka Connect (apps/connect) is not deployed
 
 # Our own images, public on ghcr.io (no pull secret), linux/amd64, pushed with
-# `make images-push` and tagged with the git commit they were built from. These apply to apps/
-# (kafka-connect, ais-producer), which this overlay does not list yet, so today they change
-# nothing in the render. spark-jobs is mapped in infra/k8s/spark/school/image.
+# `make images-push` and tagged with the git commit they were built from. spark-jobs is mapped in
+# infra/k8s/spark/school/image.
+# ais-producer: issue14-fixes-8aef8a9 is built from commit 8aef8a9, whose services/ais-producer
+# is the code on main. Only the Dockerfile differs: main installs the package non-editable, 8aef8a9
+# editable with src/ copied in; the code that runs is the same.
+# kafka-connect: not in this overlay yet, so this mapping changes nothing today. dede587 is the
+# last Connect image pushed (there is no kafka-connect:issue14-fixes-8aef8a9).
 images:
   - name: pf/ais-producer
     newName: ghcr.io/vedat-esendag/pf/ais-producer
     newTag: issue14-fixes-8aef8a9
   - name: pf/kafka-connect
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
-    newTag: issue14-fixes-8aef8a9
+    newTag: dede587
 
 # Storage class for every volume claim. hostpath-custom is the cluster's default today
 # (cluster/cluster_setup.md), so this only makes the choice explicit. The base leaves it out so
