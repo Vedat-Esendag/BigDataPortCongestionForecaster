@@ -10,9 +10,10 @@ The project's services on Kubernetes, in namespace `bd-gr-05`, in two places:
 
 Kafka, HDFS, Cassandra and Redis keep their data on persistent volumes. The HDFS folders and the
 Cassandra keyspace and tables are created by init Jobs on every deploy (see
-[docs/storage.md](../../docs/storage.md)). Kafka Connect and the AIS producer (in `apps/`) run
-locally only so far: their images are on ghcr.io and mapped in `overlays/school` (see Images),
-but `apps/` is not part of the school overlay yet.
+[docs/storage.md](../../docs/storage.md)). The AIS producer (`apps/ais-producer`) is part of
+the school overlay; it needs the `aisstream-secret` Secret (`make k8s-secrets`). Kafka Connect
+(`apps/connect`) runs locally only so far: its image is on ghcr.io and mapped in
+`overlays/school` (see Images), but the overlay does not list it yet.
 
 ## Start, check, update
 

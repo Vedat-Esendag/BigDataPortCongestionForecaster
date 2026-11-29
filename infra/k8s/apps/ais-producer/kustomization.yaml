@@ -4,9 +4,11 @@ kind: Kustomization
 labels:
   - pairs:
       app.kubernetes.io/name: ais-producer
+      app.kubernetes.io/part-of: port-forecaster
       app.kubernetes.io/component: producer
       layer: ingest
     includeTemplates: true
 
 resources:
   - deployment.yaml
+  - service.yaml

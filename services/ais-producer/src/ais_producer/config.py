@@ -8,8 +8,15 @@ from pathlib import Path
 
 import yaml
 
-# Walk up from this file to find the repo root when running from a checkout.
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+# Find the checkout or container app root by locating its bundled port configuration.
+_REPO_ROOT = next(
+    (
+        parent
+        for parent in Path(__file__).resolve().parents
+        if (parent / "config" / "ports.yaml").is_file()
+    ),
+    Path(__file__).resolve().parents[-1],
+)
 
 
 @dataclass(frozen=True)
@@ -22,6 +29,8 @@ class Settings:
     metrics_port: int
     auto_register_schemas: bool
     websocket_url: str = "wss://stream.aisstream.io/v0/stream"
+    websocket_open_timeout: float = 60.0
+    readiness_max_age_seconds: int = 600
     position_topic: str = "ais.position"
     static_topic: str = "ais.static"
 
@@ -29,7 +38,7 @@ class Settings:
 def _path(env_name: str, default: Path) -> Path:
     value = os.environ.get(env_name)
     path = Path(value) if value else default
-    return path if path.is_absolute() else Path.cwd() / path
+    return path if path.is_absolute() else _REPO_ROOT / path
 
 
 def load_settings() -> Settings:
@@ -45,6 +54,8 @@ def load_settings() -> Settings:
         schema_dir=_path("AVRO_SCHEMA_DIR", _REPO_ROOT / "schemas" / "avro"),
         metrics_port=int(os.environ.get("PRODUCER_METRICS_PORT", "9100")),
         auto_register_schemas=os.environ.get("SCHEMA_AUTO_REGISTER", "false").lower() == "true",
+        websocket_open_timeout=float(os.environ.get("AISSTREAM_OPEN_TIMEOUT", "60")),
+        readiness_max_age_seconds=int(os.environ.get("PRODUCER_READINESS_MAX_AGE_SECONDS", "600")),
     )
 
 

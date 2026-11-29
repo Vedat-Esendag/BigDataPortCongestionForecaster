@@ -18,6 +18,7 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM python:${PYTHON_VERSION}-slim
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
+COPY --from=build /app/src ./src
 COPY config /app/config
 COPY schemas/avro /app/schemas/avro
 ENV PATH="/app/.venv/bin:$PATH" \
