@@ -61,7 +61,7 @@ class Handler:
             raise FatalError(str(envelope["error"]))
 
         metrics.MESSAGES_RECEIVED.labels(message_type=envelope.get("MessageType", "unknown")).inc()
-        metrics.LAST_MESSAGE.set_to_current_time()
+        metrics.record_message()
 
         try:
             mapped = map_message(envelope)
@@ -92,26 +92,19 @@ async def stream(
 ) -> None:
     boxes = load_bounding_boxes(settings.ports_config)
     backoff = backoff or Backoff()
+    empty_connections = 0
     log.info("subscribing to %d bounding boxes", len(boxes))
 
     while not stop.is_set():
-        connected_at: float | None = None
-        try:
-            async with websockets.connect(settings.websocket_url) as socket:
-                await socket.send(json.dumps(subscription(settings.api_key, boxes)))
-                connected_at = time.monotonic()
-                metrics.CONNECTED.set(1)
-                log.info("connected to %s", settings.websocket_url)
-                async for frame in socket:
-                    handler.handle(frame)
-                    if stop.is_set():
-                        return
-        except FatalError:
-            raise
-        except (websockets.exceptions.WebSocketException, OSError, TimeoutError) as exc:
-            log.warning("connection lost: %r", exc)
-        finally:
-            metrics.CONNECTED.set(0)
+        connected_at, received_message = await _receive_session(settings, handler, stop, boxes)
+
+        if received_message:
+            empty_connections = 0
+        elif connected_at is not None:
+            empty_connections += 1
+            if empty_connections >= 3:
+                log.error("three connections closed before any message; likely invalid API key")
+                raise FatalError("likely invalid API key: three connections closed before data")
 
         if connected_at is not None and time.monotonic() - connected_at >= HEALTHY_AFTER_SECONDS:
             backoff.reset()
@@ -120,6 +113,37 @@ async def stream(
         log.info("reconnecting in %.1f s", delay)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), timeout=delay)
+
+
+async def _receive_session(
+    settings: Settings,
+    handler: Handler,
+    stop: asyncio.Event,
+    boxes: list[list[list[float]]],
+) -> tuple[float | None, bool]:
+    connected_at: float | None = None
+    received_message = False
+    try:
+        async with websockets.connect(
+            settings.websocket_url, open_timeout=settings.websocket_open_timeout
+        ) as socket:
+            connected_at = time.monotonic()
+            log.info("connected to %s", settings.websocket_url)
+            await socket.send(json.dumps(subscription(settings.api_key, boxes)))
+            async for frame in socket:
+                if not received_message:
+                    metrics.CONNECTED.set(1)
+                received_message = True
+                handler.handle(frame)
+                if stop.is_set():
+                    break
+    except FatalError:
+        raise
+    except (websockets.exceptions.WebSocketException, OSError) as exc:
+        log.warning("connection lost: %r", exc)
+    finally:
+        metrics.CONNECTED.set(0)
+    return connected_at, received_message
 
 
 async def amain(settings: Settings) -> int:
@@ -134,7 +158,7 @@ async def amain(settings: Settings) -> int:
         await stream(settings, handler, stop)
         return 0
     except FatalError as exc:
-        log.error("aisstream refused the subscription: %s", exc)
+        log.exception("aisstream refused the subscription: %s", exc)
         return 2
     finally:
         remaining = await asyncio.to_thread(sink.flush)
@@ -147,6 +171,6 @@ def run() -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     settings = load_settings()
-    metrics.start_metrics_server(settings.metrics_port)
-    log.info("metrics on :%d/metrics", settings.metrics_port)
+    metrics.start_metrics_server(settings.metrics_port, settings.readiness_max_age_seconds)
+    log.info("metrics on :%d/metrics and :%d/ready", settings.metrics_port, settings.metrics_port)
     return asyncio.run(amain(settings))

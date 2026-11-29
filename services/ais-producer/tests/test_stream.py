@@ -136,3 +136,28 @@ def test_stream_subscribes_reconnects_and_stops_on_a_rejected_key():
         assert sub["APIKey"] == "test-key"
         assert len(sub["BoundingBoxes"]) == 1
     assert [m.topic for m in sink.sent] == ["ais.position", "ais.static"]
+
+
+def test_stream_stops_after_three_connections_close_without_messages():
+    subscriptions: list[dict] = []
+
+    async def fake_aisstream(socket) -> None:
+        subscriptions.append(json.loads(await socket.recv()))
+        await socket.close()
+
+    async def scenario() -> str | None:
+        async with websockets.serve(fake_aisstream, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = make_settings(f"ws://127.0.0.1:{port}")
+            fast = Backoff(base=0.01, cap=0.02)
+            try:
+                await stream(settings, Handler(FakeSink()), asyncio.Event(), fast)
+            except FatalError as exc:
+                return str(exc)
+        return None
+
+    fatal_message = asyncio.run(scenario())
+
+    assert len(subscriptions) == 3
+    assert fatal_message is not None
+    assert "likely invalid API key" in fatal_message

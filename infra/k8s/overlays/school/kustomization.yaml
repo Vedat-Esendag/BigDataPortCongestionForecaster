@@ -11,13 +11,14 @@ labels:
 
 resources:
   - ../../base
+  - ../../apps/ais-producer
 
-# Image registry for our own images (kafka-connect, ais-producer, spark-jobs, web): not chosen
-# yet. When it is, map each image here, for example:
+# The published registry and tags for our own images are handled in #26. Keep the current image
+# names and tags unchanged until those images are pushed.
 #
 # images:
-#   - name: pf/ais-producer
-#     newName: <registry>/pf/ais-producer
+#   - name: portcongestion/ais-producer
+#     newName: <registry>/ais-producer
 #     newTag: <git-sha>
 #
 # Storage class: nothing uses persistent storage yet. When it does, patch the volume claims here

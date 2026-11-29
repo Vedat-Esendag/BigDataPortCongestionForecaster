@@ -1,0 +1,6 @@
+# Optional workloads are selected individually by overlays so unrelated apps are not pulled in.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ais-producer
