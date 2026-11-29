@@ -276,12 +276,17 @@ Learned on the way:
 - The S1b `smoke-count` Job in `overlays/local` has the same name as the school one; delete the
   old Job before running the rehearsal in the same namespace
 
-### S3b: run on the school cluster (running, restart test open)
+### S3b: run on the school cluster (running, restarts tested 29 Nov)
 
 Image:
 - `ghcr.io/vedat-esendag/spark-jobs:dede587`, public, linux/amd64, pushed with `make images-push`
-  (digest `sha256:2fb209fedef714bc58ddc2d4299f6c9628660ccb9a8d26bbef2c693cfc14d748`). Mapped
-  in `school/image/kustomization.yaml`; pulls anonymously, so no pull secret
+  (digest `sha256:2fb209fedef714bc58ddc2d4299f6c9628660ccb9a8d26bbef2c693cfc14d748`). The
+  recorders still run it
+- `ghcr.io/vedat-esendag/spark-jobs:e02b0e0` (digest
+  `sha256:27507ed94411dc132ba52b59d2a6ea6eb99f298bef09666d7f0ebfd8da3e0be2`), pushed 29 Nov, adds
+  `clean_dma.py`. Mapped in `school/image/kustomization.yaml` since #32, so the next apply of
+  `infra/k8s/spark/school` moves the recorders to it (their code is the same). Both pull
+  anonymously, so no pull secret
 
 On the school cluster (`bd-gr-05`):
 - Smoke job: `rows 20`
@@ -292,11 +297,13 @@ On the school cluster (`bd-gr-05`):
   3 / 1 / 2, the same as the last checkpoint batch (`{"0":8,"1":4,"2":8}` and
   `{"0":3,"1":1,"2":2}`); the recorders still log a micro-batch every minute, no errors
 
+Restart tests on 29 Nov ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)): Kafka was
+restarted (down 26 s) and both recorders were rolled to new pods (#22 scratch settings). Both
+times each recorder's next batch started at the previous batch's end offsets, so no gap and no
+duplicates, with 0 restarts and 0 errors. The test planned here (a second `send-fixtures` and
+`lake-check` expecting 40 and 12 rows) was not run: the topics carry live data now.
+
 Open:
-- Restart test (delete the `ais.position` driver pod, resume from the checkpoint, second send,
-  expect 40 and 12 rows with every (partition, offset) once). Blocked since 25 Nov: the node's
-  root disk is 99 % full (DiskPressure), so no new pod can be scheduled, and Schema Registry,
-  which `send-fixtures` needs, is down. To run once the disk is freed
 - NETWORKPOLICY line in `school/spark-defaults.conf` (Gerardas: `networkpolicies` in the
   `spark` Role), and wiring `infra/k8s/spark/school` into `deploy.sh`
 
@@ -590,10 +597,24 @@ disagree on the navigational status or SOG.
 | Parquet | 7.4 MB standardized, 3.1 MB quarantine |
 | Shuffle | 46.4 MB, 380,875 records: only the port rows (the 3.97 GB read is narrow) |
 | Cleaning runtime | 58.4 s with 2 executors, 59.2 s with 1 (1 GiB, 2 cores each; one local datanode) |
-| Arrivals analysis, unchanged, on this day | 13 arrivals (7 large, all 7 with an ETA), 43.8 s |
 
-Ships with no ship type on any kept row: 7 of 87; with no name: 2. The analysis takes both
-from other rows of the same ship, as for the October files.
+Ships with no ship type on any kept row: 7 of 87; with no name: 2. The arrivals analysis takes
+both from other rows of the same ship, as for the October files.
+
+The arrivals analysis has not been run on DMA rows from the repo: `spark/jobs/esbjerg_arrivals.py`
+reads only `source=portarea`. An earlier version of this table gave an arrivals count for this
+day; it was removed because nothing in the repo reproduces it. Running the analysis on DMA days
+is part of R3.
+
+### 2026-10-01 to 10-07 on the school cluster (29 Nov)
+
+Loaded and cleaned on school with the Jobs in `infra/k8s/spark/school/one-off`; 10-01 gives the
+same numbers as above. The whole week (2,481,031 Esbjerg rows: 1,803,647 kept, 677,384
+quarantined, 151 MMSI), the per-day table, the executor OOM on 10-05 that Spark recovered from,
+and how quarantine reasons are counted are in
+[school-deploy-2026-11-29.md](school-deploy-2026-11-29.md). Run it again with
+`make k8s-dma-load` / `make k8s-dma-clean` and check it with `make k8s-week-count`
+(`infra/k8s/spark/README.md`).
 
 The Esbjerg box (`config/ports.yaml`) covers the anchorage. Over 1, 8, 15, 22 and 29 October, the
 ships lying still or at anchor off Esbjerg were at 55.40 to 55.45 N, 8.10 to 8.20 E, inside the
