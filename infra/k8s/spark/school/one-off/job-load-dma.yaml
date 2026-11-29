@@ -4,11 +4,11 @@
 # requests and streams the CSV to WebHDFS: nothing is written to the pod's disk (the root
 # filesystem is read-only). Re-running a day replaces it.
 #
-# First create the ConfigMap from the repo's script (kustomize can't read files outside this
-# folder), then apply the Job. Edit --from / --to below first: DMA publishes a day about 3 days
-# late, and a day that is not there yet ends the Job with exit code 3 (the other days still load).
-#   kubectl -n bd-gr-05 create configmap load-dma-script --from-file=load_dma.py=scripts/load_dma.py --dry-run=client -o yaml | kubectl apply -f -
-#   kubectl apply -k infra/k8s/spark/school/one-off -l one-off=load-dma
+# Don't apply this file directly and don't edit the days in it: run
+#   make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
+# which refreshes the ConfigMap from scripts/load_dma.py and sets DMA_FROM / DMA_TO
+# (infra/k8s/spark/school/run-dma.sh). DMA publishes a day about 3 days late, and a day that is
+# not there yet ends the Job with exit code 3 (the other days still load).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -17,6 +17,7 @@ metadata:
     one-off: load-dma
 spec:
   backoffLimit: 0 # a retry would reload every day
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
   activeDeadlineSeconds: 21600 # 31 days at 1 to 3 minutes each, with room to spare
   template:
     metadata:
@@ -33,12 +34,12 @@ spec:
         - name: load
           image: spark-jobs
           command: [python3, -B, /opt/load-dma/load_dma.py]
-          args:
-            - --from
-            - "2026-10-01"
-            - --to
-            - "2026-10-31"
+          args: [--from, $(DMA_FROM), --to, $(DMA_TO)]
           env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
             - name: WEBHDFS_URL
               value: http://hdfs-namenode:9870
             - name: HDFS_USER

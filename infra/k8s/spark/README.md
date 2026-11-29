@@ -3,7 +3,7 @@
 | Folder | What |
 |---|---|
 | `school/` | Spark settings and the two recorders, namespace `bd-gr-05`. Safe to deploy as a whole |
-| `school/one-off/` | The smoke job, the test sender, the lake check, the scratch check and the DMA loader and cleaning job: one-off Jobs, applied one at a time by hand |
+| `school/one-off/` | The smoke job, the test sender, the lake check, the scratch check, the DMA loader and cleaning job, and the week count: one-off Jobs, applied one at a time by hand (the DMA ones and the week count through make) |
 | `school/image/` | The image for both (a kustomize Component), with the IMAGE setting |
 | `rehearsal/` | **Local OrbStack only.** The base Kafka, Schema Registry, HDFS and Spark RBAC, plus `school/` and `school/one-off/` with a local image, and a `hostpath-custom` storage class |
 
@@ -29,6 +29,7 @@ lake. On the school cluster, run one with
 | `scratch-check` | Job, in `one-off/` | forces about 400 MB of shuffle files, to see them land on `/spark-local` |
 | `load-dma` | Job, in `one-off/` | DMA zips to `/lake/landing/dma`, script from the `load-dma-script` ConfigMap |
 | `clean-dma` | Job, in `one-off/` | landing CSVs to the Esbjerg rows in `/lake/standardized/ais_positions/source=dma` |
+| `week-count` | Job, in `one-off/` | independent count of cleaned days, script from the `week-count-script` ConfigMap |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -84,36 +85,67 @@ kubectl -n bd-gr-05 exec <executor pod> -- sh -c 'echo $SPARK_LOCAL_DIRS; df -h 
 
 ### DMA days (#10)
 
-Load the days, then clean them. Edit `--from` / `--to` in both Job files first. DMA publishes a
-day about 3 days late; a day that is not there yet is skipped and the Job ends with exit code 3.
-The loader runs in the image already on the node, so its script comes from a ConfigMap
-(kustomize can't read `scripts/`):
+Load the days, then clean them, for the same FROM and TO (both included). Never edit the days in
+the Job files: the make targets set `DMA_FROM` and `DMA_TO` when they apply the Job
+(`school/run-dma.sh`), so the Job on the cluster shows which days it ran. A finished Job of the
+same name is replaced; a running one is never touched. DMA publishes a day about 3 days late; a
+day that is not there yet is skipped and the Job ends with exit code 3.
 
 ```bash
-kubectl -n bd-gr-05 create configmap load-dma-script --from-file=load_dma.py=scripts/load_dma.py --dry-run=client -o yaml | kubectl apply -f -
-```
-
-```bash
-kubectl apply -k infra/k8s/spark/school/one-off -l one-off=load-dma
+make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
 ```
 
 ```bash
 kubectl -n bd-gr-05 logs -f job/load-dma
 ```
 
-The cleaning job needs an image with `spark/jobs/clean_dma.py` (IMAGE setting above):
+The loader runs in any spark-jobs image, with `scripts/load_dma.py` from the `load-dma-script`
+ConfigMap, which the target refreshes first. The cleaning job needs an image with
+`spark/jobs/clean_dma.py` (IMAGE setting above):
 
 ```bash
-kubectl apply -k infra/k8s/spark/school/one-off -l one-off=clean-dma
+make k8s-dma-clean FROM=2026-10-01 TO=2026-10-07
 ```
 
 ```bash
 kubectl -n bd-gr-05 logs -f -l spark-role=driver,spark-job=clean-dma | grep clean-dma
 ```
 
+Once it has finished, delete its driver pod, which takes the executors and all claims with it
+(Spark's own clean-up is refused, see Scratch space above). The Job itself goes a day after it
+finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it.
+
 ```bash
-kubectl -n bd-gr-05 delete pod -l spark-role=driver,spark-job=clean-dma
+make k8s-dma-cleanup
 ```
+
+To see the Job a target would apply, without a cluster:
+
+```bash
+infra/k8s/spark/school/run-dma.sh render clean-dma 2026-10-01 2026-10-07
+```
+
+#### Check the cleaned days independently
+
+`scripts/week_count.py` counts the cleaned days with plain `spark.read.parquet` and none of the
+repo's code, so a bug in `spark/common/dma.py` can't show up the same way in both. Per day it
+prints kept rows, distinct MMSI, exact duplicate kept rows, the kept lat/lon range, quarantined
+rows, and quarantined rows per exact `reject_reason`. It runs in local mode in one pod (no
+executors), with the script from the `week-count-script` ConfigMap:
+
+```bash
+make k8s-week-count FROM=2026-10-01 TO=2026-10-07
+```
+
+```bash
+kubectl -n bd-gr-05 logs job/week-count | grep week-count
+```
+
+Compare `kept` and `quarantined` with each day's load log below. A quarantined row has one
+`reject_reason` with every reason that applies, joined by `;`, so the script's per-reason lines
+add up to `quarantined`; the load log's `quarantined_by_reason` counts a row once under each of
+its reasons, so its sum can be larger. `kept_exact_duplicates` compares every kept column except
+the file position (`line_no`, `chunk`).
 
 Each day's load log (rows in, kept, quarantined by reason, MMSI, seconds, shuffle) is a JSON
 line in `/lake/standardized/_loads/source=dma/day=<day>/`. Numbers for 2026-10-01 are in

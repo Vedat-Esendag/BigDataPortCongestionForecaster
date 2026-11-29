@@ -60,6 +60,7 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-scratch-check.yaml",
         "job-load-dma.yaml",
         "job-clean-dma.yaml",
+        "job-week-count.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 
@@ -114,6 +115,7 @@ def test_spark_drivers_in_their_own_pod_mount_scratch_on_the_data_disk():
         SCHOOL / "recorder-ais-position.yaml",
         SCHOOL / "recorder-ais-static.yaml",
         SCHOOL / "one-off" / "job-lake-check.yaml",
+        SCHOOL / "one-off" / "job-week-count.yaml",
     ]
     for path in paths:
         (spec,) = _pod_specs(path)
@@ -155,3 +157,48 @@ def test_the_dma_cleaning_job_runs_in_cluster_mode_with_explicit_sizes():
     assert confs["spark.kubernetes.driverEnv.HDFS_URI"] == "$(HDFS_URI)"
     assert args[args.index("--py-files") + 1] == "local:///opt/app/spark/dist/common.zip"
     assert "local:///opt/app/spark/jobs/clean_dma.py" in args
+
+
+DAY_JOBS = {
+    "job-load-dma.yaml": "load",
+    "job-clean-dma.yaml": "submit",
+    "job-week-count.yaml": "count",
+}
+
+
+def test_the_days_jobs_take_their_days_from_dma_from_and_to_not_from_the_file():
+    """run-dma.sh sets DMA_FROM / DMA_TO; nobody edits days into the YAML."""
+    for name, container_name in DAY_JOBS.items():
+        (job,) = [d for d in yaml.safe_load_all((SCHOOL / "one-off" / name).read_text()) if d]
+        (container,) = job["spec"]["template"]["spec"]["containers"]
+        env = {e["name"]: e.get("value") for e in container["env"]}
+
+        assert container["name"] == container_name, name  # run-dma.sh sets env in this one
+        assert env["DMA_FROM"] == env["DMA_TO"] == "set-by-run-dma", name
+        assert "$(DMA_FROM)" in container["args"], name
+        assert "$(DMA_TO)" in container["args"], name
+        assert not [a for a in container["args"] if a[:2] == "20"], name  # no literal day
+        assert job["spec"]["ttlSecondsAfterFinished"] > 0, name
+
+
+def test_the_dma_cleaning_executors_get_1g_memory_overhead():
+    """An executor was OOMKilled on 2026-10-05 with the default 384 MiB overhead."""
+    (spec,) = _pod_specs(SCHOOL / "one-off" / "job-clean-dma.yaml")
+    args = spec["containers"][0]["args"]
+    confs = dict(args[i + 1].split("=", 1) for i, a in enumerate(args[:-1]) if a == "--conf")
+
+    assert confs["spark.executor.memory"] == "1g"
+    assert confs["spark.executor.memoryOverhead"] == "1g"
+
+
+def test_the_week_count_runs_in_local_mode_from_a_configmap():
+    (spec,) = _pod_specs(SCHOOL / "one-off" / "job-week-count.yaml")
+    (container,) = spec["containers"]
+    args = container["args"]
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    (mount,) = [m for m in container["volumeMounts"] if m["mountPath"] == "/opt/week-count"]
+
+    assert args[args.index("--master") + 1].startswith("local")
+    assert "/opt/week-count/week_count.py" in args
+    assert volumes[mount["name"]]["configMap"]["name"] == "week-count-script"
+    assert spec["automountServiceAccountToken"] is False

@@ -1,7 +1,11 @@
 # Only what the Spark driver does: start and clean up executor pods and their services,
 # config maps and volume claims, in our namespace. No deletecollection: our own token doesn't
-# have it, so we can't grant it. Executor pods are owned by the driver pod, so Kubernetes still
-# removes them when a job ends.
+# have it, so we can't grant it. Checked on school on 29 Nov 2026: a server-side dry run of this
+# Role with deletecollection is refused ("attempting to grant RBAC permissions not currently
+# held"), and our token has no escalate either; only the course admin could add it. So Spark's
+# clean-up at shutdown is refused (4 ERRORs per clean-dma run on 29 Nov) and leaves executors,
+# Services, ConfigMaps and claims behind. All are owned by the driver pod, so deleting the
+# driver removes them: for clean-dma, make k8s-dma-cleanup (infra/k8s/spark/README.md).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
