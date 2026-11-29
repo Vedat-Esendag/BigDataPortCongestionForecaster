@@ -15,6 +15,23 @@ the school overlay; it needs the `aisstream-secret` Secret (`make k8s-secrets`).
 (`apps/connect`) runs locally only so far: its image is on ghcr.io and mapped in
 `overlays/school` (see Images), but the overlay does not list it yet.
 
+If the producer pod is not Ready, this shows its state and last exit code:
+
+```bash
+kubectl -n bd-gr-05 describe pod -l app.kubernetes.io/name=ais-producer
+```
+
+- **`CreateContainerConfigError`**: the `aisstream-secret` Secret is missing, or has no
+  `AISSTREAM_API_KEY` key. The pod can't start without it. Create it from `.env` with
+  `make k8s-secrets`.
+- **Running but `0/1` ready**: no AIS message has arrived in the last 10 minutes
+  (`PRODUCER_READINESS_MAX_AGE_SECONDS`), or none yet since it started. Kubernetes doesn't restart
+  it for that; the producer reconnects by itself. Check its logs, the key and the network.
+- **`CrashLoopBackOff` with exit code 2**: aisstream refused the subscription, or three connections
+  closed before any message. The API key is probably wrong: fix it in `.env`, run
+  `make k8s-secrets`, then delete the pod so it starts again with the new key right away
+  instead of after the restart back-off.
+
 ## Start, check, update
 
 From the repo root, on the university network or VPN:
