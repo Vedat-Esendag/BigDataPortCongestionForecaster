@@ -149,7 +149,8 @@ the file position (`line_no`, `chunk`).
 
 Each day's load log (rows in, kept, quarantined by reason, MMSI, seconds, shuffle) is a JSON
 line in `/lake/standardized/_loads/source=dma/day=<day>/`. Numbers for 2026-10-01 are in
-`docs/spark-milestones.md` (D1).
+`docs/spark-milestones.md` (D1), and for the week of 1 to 7 October on school in
+`docs/school-deploy-2026-11-29.md`.
 
 ### Why the recorders are StatefulSets
 
