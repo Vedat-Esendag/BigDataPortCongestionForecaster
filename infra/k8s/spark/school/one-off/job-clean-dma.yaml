@@ -1,15 +1,23 @@
 # spark/jobs/clean_dma.py in cluster mode (#10): DMA landing CSVs -> Esbjerg rows in
 # /lake/standardized/ais_positions/source=dma, bad rows to /lake/quarantine, a load log per day
-# in /lake/standardized/_loads/source=dma. Run it after load-dma, for the same days (edit
-# --from / --to). Days without a landing file are skipped (exit code 3).
+# in /lake/standardized/_loads/source=dma. Run it after load-dma, for the same days. Days without
+# a landing file are skipped (exit code 3). Don't apply this file directly and don't edit the
+# days in it: run
+#   make k8s-dma-clean FROM=2026-10-01 TO=2026-10-07
+# (infra/k8s/spark/school/run-dma.sh sets DMA_FROM / DMA_TO), then, once it has finished,
+#   make k8s-dma-cleanup
+# which deletes the driver pod and with it the executors and their claims. The Job's own pod goes
+# by ttlSecondsAfterFinished, the driver does not: Spark creates it, not the Job.
 #
 # Sizes come from the local run of 2026-10-01 (docs/spark-milestones.md, D1): a day is one
 # 3.8 GB CSV read in about 30 tasks of 128 MB, and only about 380 thousand rows (46 MB) reach a
-# shuffle, so 1 GiB per executor is enough. Locally 1 and 2 executors took the same time (59 s);
-# whether more help on school is not measured yet. Spark's scratch files go
-# to the on-demand /spark-local claims (spark-defaults.conf, #22). After the run, delete the
-# driver pod so its claims go:
-#   kubectl -n bd-gr-05 delete pod -l spark-role=driver,spark-job=clean-dma
+# shuffle, so a 1 GiB heap per executor is enough. Locally 1 and 2 executors took the same time
+# (59 s); whether more help on school is not measured yet. Spark's scratch files go to the
+# on-demand /spark-local claims (spark-defaults.conf, #22).
+# Memory overhead 1g: on school (29 Nov 2026) an executor was OOMKilled during 2026-10-05 with the
+# default overhead of 384 MiB, so at its 1408 MiB pod limit. The job has no Python UDFs, so that
+# is JVM memory outside the heap (CSV and Parquet buffers, network), not the heap. 1g gives each
+# executor pod 2 GiB (4 GiB for the two), with the heap unchanged.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -18,6 +26,7 @@ metadata:
     one-off: clean-dma
 spec:
   backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
   activeDeadlineSeconds: 14400
   template:
     metadata:
@@ -46,6 +55,8 @@ spec:
             - --conf
             - spark.executor.memory=1g
             - --conf
+            - spark.executor.memoryOverhead=1g # see the top of this file
+            - --conf
             - spark.executor.instances=2
             - --conf
             - spark.executor.cores=2
@@ -65,10 +76,14 @@ spec:
             - local:///opt/app/spark/dist/common.zip
             - local:///opt/app/spark/jobs/clean_dma.py
             - --from
-            - "2026-10-01"
+            - $(DMA_FROM)
             - --to
-            - "2026-10-31"
+            - $(DMA_TO)
           env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
             - name: SPARK_IMAGE
               value: set-by-kustomize # replacements in kustomization.yaml
             - name: SPARK_CONF_DIR

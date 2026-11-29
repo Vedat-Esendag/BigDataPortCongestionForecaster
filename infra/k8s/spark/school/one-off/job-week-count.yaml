@@ -1,0 +1,99 @@
+# scripts/week_count.py: an independent count of cleaned DMA days (kept rows, MMSI, exact
+# duplicates, lat/lon range, quarantined rows per reject_reason), to check clean-dma's load logs
+# against. It uses plain spark.read.parquet and none of the repo's code, so a bug in common/dma.py
+# can't hide in both. Spark in local mode inside this one pod, like lake-check: no executor
+# pods, no API token, scratch on its own /spark-local claim that goes with the pod. The script
+# comes from a ConfigMap, so any spark-jobs image runs it.
+#
+# Don't apply this file directly: run
+#   make k8s-week-count FROM=2026-10-01 TO=2026-10-07
+# (infra/k8s/spark/school/run-dma.sh), then read the [week-count] lines:
+#   kubectl -n bd-gr-05 logs job/week-count | grep week-count
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: week-count
+  labels:
+    one-off: week-count
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        one-off: week-count
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: count
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --master
+            - local[2]
+            - --deploy-mode
+            - client
+            - --conf
+            - spark.ui.enabled=false
+            - /opt/week-count/week_count.py
+            - $(HDFS_URI)/lake
+            - $(DMA_FROM)
+            - $(DMA_TO)
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: HDFS_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: SPARK_LOCAL_DIRS
+              value: /spark-local
+            - name: TMPDIR
+              value: /spark-local
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+            - name: script
+              mountPath: /opt/week-count
+              readOnly: true
+            - name: spark-local
+              mountPath: /spark-local
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
+        - name: script
+          configMap:
+            name: week-count-script
+        - name: spark-local
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: hostpath-custom
+                resources:
+                  requests:
+                    storage: 1Gi
