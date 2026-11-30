@@ -197,3 +197,74 @@ def test_a_file_that_is_not_dma_is_refused(spark, tmp_path):
     other.write_text("ts,mobile\n1,2\n")
     with pytest.raises(ValueError, match="not a DMA file"):
         clean_dma.check_header(spark, f"file://{other}")
+
+
+def test_line_no_counts_over_the_whole_day_across_splits(spark, monkeypatch):
+    """line_no is numbered per split plus an offset; it must equal the day-wide file order.
+
+    Rows of several ships per split, splits given out of order, the same _seq in several splits
+    (only _block tells them apart), exact duplicates within and across splits, and invalid or
+    null MMSIs. Every output row is checked against the numbering done here in plain Python.
+    """
+    import random
+    import re
+
+    monkeypatch.setattr(r1, "THIN_CHUNK_ROWS", 7)  # so chunk boundaries fall inside splits
+    ships = ("219000001", "219000002", "265000003", "12345", None)
+    times = ("14/10/2026 06:00:00", "14/10/2026 06:01:00", "not a time")
+    rng = random.Random(7)
+    rows = []
+    for day, blocks in (("2026-10-14", (2100, 0, 1400, 700)), ("2026-10-15", (0, 900))):
+        for block in blocks:
+            for seq in rng.sample(range(40), 9):  # the same _seq values recur in other splits
+                fields = dict.fromkeys(dma.DMA_COLUMNS, None)
+                fields.update(
+                    ts=rng.choice(times),
+                    mobile=rng.choice(("Class A", "Class B")),
+                    mmsi=rng.choice(ships),
+                    lat=rng.choice(("55.45", "91")),
+                    lon="8.40",
+                    name=rng.choice(("ALPHA", "BETA")),  # few values, so exact duplicates occur
+                )
+                rows.append((day, block, seq, fields))
+    # an exact duplicate inside one split and another across two splits of the first day
+    first_day = [r for r in rows if r[0] == "2026-10-14"]
+    rows.append(("2026-10-14", 0, 99, dict(first_day[0][3])))
+    rows.append(("2026-10-14", 2100, 98, dict(first_day[10][3])))
+
+    data = [
+        (*(f[c] for c in dma.DMA_COLUMNS), day, block, seq, f["lat"] != "91")
+        for day, block, seq, f in rows
+    ]
+    columns = ", ".join(f"{c} string" for c in dma.DMA_COLUMNS)
+    schema = f"{columns}, day string, _block long, _seq long, position_ok boolean"
+    df = spark.createDataFrame(data, schema).repartition(3)
+    got = {(r["day"], r["line_no"]): r for r in dma.standardize(df).collect()}
+
+    expected = {}
+    for day in ("2026-10-14", "2026-10-15"):
+        ordered = sorted((r for r in rows if r[0] == day), key=lambda r: (r[1], r[2]))
+        seen = set()
+        for line, (_, _, _, f) in enumerate(ordered):
+            key = tuple(f[c] for c in dma.DMA_COLUMNS)
+            reasons = [
+                "mmsi_invalid" if not re.fullmatch(r"[2-7][0-9]{8}", f["mmsi"] or "") else None,
+                "position_impossible" if f["lat"] == "91" else None,
+                "ts_unparsable" if f["ts"] == "not a time" else None,
+                "duplicate" if key in seen else None,
+            ]
+            seen.add(key)
+            expected[(day, line)] = (f, ";".join(r for r in reasons if r) or None)
+
+    assert set(got) == set(expected)  # every row once, 0..n-1 per day without gaps
+    assert sum(1 for _, reason in expected.values() if reason and "duplicate" in reason) >= 2
+    for (day, line), (f, reason) in expected.items():
+        r = got[(day, line)]
+        assert (r["mmsi"], r["ts_raw"], r["name"], r["mobile"]) == (
+            f["mmsi"],
+            f["ts"],
+            f["name"],
+            f["mobile"],
+        ), (day, line)
+        assert r["reject_reason"] == reason, (day, line)
+        assert r["chunk"] == line // 7, (day, line)
