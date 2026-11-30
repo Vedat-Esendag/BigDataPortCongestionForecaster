@@ -10,8 +10,11 @@ ARG SPARK_KAFKA_PACKAGE=org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0
 ARG SPARK_AVRO_PACKAGE=org.apache.spark:spark-avro_2.13:4.2.0
 
 USER root
-# PyYAML is the only Python dependency the jobs need beyond PySpark itself.
-RUN pip3 install --no-cache-dir pyyaml
+# PyYAML for the config files. NumPy because pyspark.ml (MLlib, training/train_eta.py) imports
+# it; same version as spark/uv.lock (spark/tests/test_versions.py checks). 2.2 is the last NumPy
+# line that supports the image's Python 3.10.
+ARG NUMPY_VERSION=2.2.6
+RUN pip3 install --no-cache-dir pyyaml "numpy==${NUMPY_VERSION}"
 
 # Only for the in-cluster test sender (scripts/send_ais_fixtures.py, Job send-fixtures in
 # infra/k8s/spark/school/one-off): Kafka is not reachable from a laptop, so the sender runs as a

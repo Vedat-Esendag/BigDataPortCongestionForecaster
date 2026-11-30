@@ -62,3 +62,17 @@ def test_sender_confluent_kafka_matches_the_producer_lock():
     lock = (root / "services" / "ais-producer" / "uv.lock").read_text()
     locked = lock.split('name = "confluent-kafka"\nversion = "', 1)[1].split('"', 1)[0]
     assert pinned == locked
+
+
+def test_image_numpy_matches_the_spark_lock():
+    """MLlib runs with the same NumPy in the image as in the tests."""
+    root = VERSIONS_FILE.parent
+    dockerfile = (root / "spark" / "Dockerfile").read_text()
+    pinned = next(
+        line.split("=", 1)[1]
+        for line in dockerfile.splitlines()
+        if line.startswith("ARG NUMPY_VERSION=")
+    )
+    lock = (root / "spark" / "uv.lock").read_text()
+    locked = lock.split('name = "numpy"\nversion = "', 1)[1].split('"', 1)[0]
+    assert pinned == locked
