@@ -285,8 +285,12 @@ Image:
 - `ghcr.io/vedat-esendag/spark-jobs:e02b0e0` (digest
   `sha256:27507ed94411dc132ba52b59d2a6ea6eb99f298bef09666d7f0ebfd8da3e0be2`), pushed 29 Nov, adds
   `clean_dma.py`. Mapped in `school/image/kustomization.yaml` since #32, so the next apply of
-  `infra/k8s/spark/school` moves the recorders to it (their code is the same). Both pull
-  anonymously, so no pull secret
+  `infra/k8s/spark/school` moves the recorders to it (their code is the same)
+- `ghcr.io/vedat-esendag/spark-jobs:91da1bd` (digest
+  `sha256:31ec3d1179312cb3169e59200306b64d0e4db44e7976f20281322ee0d92e7298`), pushed 30 Nov, adds
+  #36 (`clean-dma` numbers lines per split, no day-wide window). Mapped in
+  `school/image/kustomization.yaml` in place of `e02b0e0`; only the 5 app-code layers differ
+  (188,221 B). All three pull anonymously, so no pull secret
 
 On the school cluster (`bd-gr-05`):
 - Smoke job: `rows 20`
