@@ -5,7 +5,8 @@ Writes /lake/curated/eta_training/month=<yyyy-MM>/  Parquet, common.eta_dataset.
 
 Arrivals are found with the same rules as the arrivals analysis (common.esbjerg_r1.detect), so
 "arrival" means the same thing in the analysis and in the model. The days come either from the
-October day list (--days-file, source portarea) or from a range (--from/--to, source dma).
+October day list (--days-file, source portarea) or from a range (--from/--to, source dma, or
+dma_history for the wider history box).
 Months that are written are replaced completely; other months stay.
 
 At the end it prints how far the two baselines are off, per lead bucket: the numbers a model has
@@ -35,7 +36,7 @@ def days_between(start: str, end: str) -> list[str]:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--source", choices=("portarea", "dma"), default="portarea")
+    p.add_argument("--source", choices=("portarea", "dma", "dma_history"), default="portarea")
     p.add_argument("--days-file", help="year_comparison.json (source portarea)")
     p.add_argument("--blocks", type=int, nargs="*", help="only these blocks of the day list")
     p.add_argument("--from", dest="start", help="first day, yyyy-MM-dd (instead of --days-file)")

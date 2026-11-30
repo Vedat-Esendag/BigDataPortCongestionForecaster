@@ -10,6 +10,9 @@
 #   country        ISO code. Keep it QUOTED: YAML reads some codes (NO, for one) as false.
 #   center         map center and weather lookup point
 #   bbox           aisstream subscription box (the producer converts it to its [lat, lon] corner format)
+#   history_bbox   optional, wider box for history only: clean_dma.py --box history keeps the rows
+#                  inside it (source=dma_history), so the ETA model sees ships hours before arrival.
+#                  The live subscription, the map and the arrivals analysis keep using bbox.
 #   approach_zone  area where a ship counts as "approaching" (see thresholds.yaml for the radius fallback)
 #   anchorage      area where ships wait at anchor
 #   berth_area     area of the quays
@@ -23,6 +26,8 @@ ports:
     placeholder: true
     center: {lat: 55.47, lon: 8.43}
     bbox: {min_lat: 55.20, min_lon: 8.00, max_lat: 55.70, max_lon: 8.60}
+    # Danish west coast and the German Bight: Elbe mouth to Hanstholm, about 140 nm out to sea
+    history_bbox: {min_lat: 53.80, min_lon: 4.00, max_lat: 57.20, max_lon: 9.00}
     approach_zone:
       - [8.00, 55.35]
       - [8.45, 55.35]

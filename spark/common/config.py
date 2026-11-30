@@ -43,6 +43,8 @@ class Port:
     open_meteo_lat: float
     open_meteo_lon: float
     dmi_station_ids: tuple[str, ...]
+    # wider box for history (clean_dma.py --box history); bbox when ports.yaml has none
+    history_bbox: BBox | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,10 @@ def _polygon(raw: list[list[float]], label: str) -> Polygon:
     return points
 
 
+def _bbox(raw: dict) -> BBox:
+    return BBox(**{k: float(v) for k, v in raw.items()})
+
+
 def load_ports(path: Path | None = None) -> list[Port]:
     """Read every port from ports.yaml and validate its polygons."""
     path = path or config_dir() / "ports.yaml"
@@ -93,13 +99,14 @@ def load_ports(path: Path | None = None) -> list[Port]:
                 unlocode=item["unlocode"],
                 center_lat=float(item["center"]["lat"]),
                 center_lon=float(item["center"]["lon"]),
-                bbox=BBox(**{k: float(v) for k, v in item["bbox"].items()}),
+                bbox=_bbox(item["bbox"]),
                 approach_zone=_polygon(item["approach_zone"], f"{pid}.approach_zone"),
                 anchorage=_polygon(item["anchorage"], f"{pid}.anchorage"),
                 berth_area=_polygon(item["berth_area"], f"{pid}.berth_area"),
                 open_meteo_lat=float(weather["open_meteo"]["lat"]),
                 open_meteo_lon=float(weather["open_meteo"]["lon"]),
                 dmi_station_ids=tuple(str(s) for s in weather.get("dmi_station_ids", [])),
+                history_bbox=_bbox(item.get("history_bbox") or item["bbox"]),
             )
         )
     return ports

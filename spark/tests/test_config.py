@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from common.config import LAKE_ZONES, get_port, lake_path, load_ports, load_thresholds, model_root
@@ -28,6 +30,24 @@ def test_every_port_polygon_is_closed_and_inside_its_bbox():
         for polygon in (port.approach_zone, port.anchorage, port.berth_area):
             assert polygon[0] == polygon[-1]
             assert _inside(port.bbox, polygon), port.id
+
+
+def test_the_history_box_contains_the_port_box():
+    for port in load_ports():
+        h, b = port.history_bbox, port.bbox
+        assert h.min_lat <= b.min_lat and b.max_lat <= h.max_lat, port.id
+        assert h.min_lon <= b.min_lon and b.max_lon <= h.max_lon, port.id
+
+
+def test_a_port_without_a_history_box_uses_its_bbox(tmp_path):
+    text = (Path(__file__).parents[2] / "config" / "ports.yaml").read_text()
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith("history_bbox:")]
+    path = tmp_path / "ports.yaml"
+    path.write_text("\n".join(lines))
+
+    port = get_port(load_ports(path), "dkebj")
+
+    assert port.history_bbox == port.bbox
 
 
 def test_country_codes_are_strings():
