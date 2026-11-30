@@ -113,7 +113,9 @@ kubectl -n bd-gr-05 logs -f -l spark-role=driver,spark-job=clean-dma | grep clea
 
 Once it has finished, delete its driver pod, which takes the executors and all claims with it
 (Spark's own clean-up is refused, see Scratch space above). The Job itself goes a day after it
-finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it.
+finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it. The
+driver's log goes with the pod and is the only record of lost tasks and executor OOMs, so the
+target first saves it to `data/logs/dma/<driver pod>.log` and prints how many tasks were lost.
 
 ```bash
 make k8s-dma-cleanup
