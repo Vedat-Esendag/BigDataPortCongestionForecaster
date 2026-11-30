@@ -67,6 +67,29 @@ td {
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid #e3e6ea;
 }
+.side-column input[type="search"] {
+  width: 10rem;
+}
+/* Quality badges: green trusted, amber missing an end, red unclear. */
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.badge-complete {
+  background: #dff3e4;
+  color: #1e6b34;
+}
+.badge-incomplete {
+  background: #fdf0d5;
+  color: #8a5a00;
+}
+.badge-ambiguous {
+  background: #fbe0de;
+  color: #9b1c14;
+}
 .empty {
   color: #5b6570;
   text-align: center;

@@ -1,7 +1,7 @@
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useRef } from "react";
-import type { PortInfo, Ship } from "../types";
+import type { PortInfo } from "../types";
 
 // OpenFreeMap: free vector tiles, no API key and no sign-up. Data from OpenStreetMap.
 // Attribution is shown by the map itself, keep it. See docs/decisions.md.
@@ -24,15 +24,11 @@ function zoneCollection(port: PortInfo) {
   };
 }
 
-interface Props {
-  port: PortInfo;
-  ships: Ship[];
-}
-
-export function PortMap({ port, ships }: Props) {
+// The map shows the port and its zones. Visits have no position, so there are no ship markers;
+// those come back only with the "traffic at a given time" stretch view (#13).
+export function PortMap({ port }: { port: PortInfo }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
-  const markers = useRef<Map<number, maplibregl.Marker>>(new Map());
 
   // Create the map once, centered on the first port it is given.
   useEffect(() => {
@@ -45,9 +41,7 @@ export function PortMap({ port, ships }: Props) {
     });
     instance.addControl(new maplibregl.NavigationControl(), "top-right");
     map.current = instance;
-    const shipMarkers = markers.current;
     return () => {
-      shipMarkers.clear();
       instance.remove();
       map.current = null;
     };
@@ -84,33 +78,6 @@ export function PortMap({ port, ships }: Props) {
     if (instance.isStyleLoaded()) draw();
     else instance.once("load", draw);
   }, [port]);
-
-  // One marker per ship that has a position.
-  useEffect(() => {
-    const instance = map.current;
-    if (!instance) return;
-    const live = new Set<number>();
-    for (const ship of ships) {
-      if (ship.lat === null || ship.lon === null) continue;
-      live.add(ship.mmsi);
-      const existing = markers.current.get(ship.mmsi);
-      if (existing) {
-        existing.setLngLat([ship.lon, ship.lat]);
-      } else {
-        const marker = new maplibregl.Marker({ color: "#0b3d91" })
-          .setLngLat([ship.lon, ship.lat])
-          .setPopup(new maplibregl.Popup().setText(`MMSI ${ship.mmsi}`))
-          .addTo(instance);
-        markers.current.set(ship.mmsi, marker);
-      }
-    }
-    for (const [mmsi, marker] of markers.current) {
-      if (!live.has(mmsi)) {
-        marker.remove();
-        markers.current.delete(mmsi);
-      }
-    }
-  }, [ships]);
 
   return <div ref={container} className="map" role="region" aria-label={`Map of ${port.name}`} />;
 }

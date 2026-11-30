@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
-import { ShipTable } from "./components/ShipTable";
-import type { MovementBucket, PortInfo, Ship } from "./types";
+import { StaysTable } from "./components/StaysTable";
+import type { MovementBucket, PortInfo, Visit } from "./types";
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`/api${path}`);
@@ -10,12 +10,17 @@ async function getJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+// An MMSI always has 9 digits. Shorter input filters the loaded visits as you type.
+const FULL_MMSI = /^\d{9}$/;
+
 export default function App() {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [portId, setPortId] = useState<string | null>(null);
-  const [ships, setShips] = useState<Record<number, Ship>>({});
   const [bucket, setBucket] = useState<Bucket>("day");
   const [movements, setMovements] = useState<MovementBucket[]>([]);
+  const [visits, setVisits] = useState<Visit[]>([]);
+  const [mmsi, setMmsi] = useState("");
+  const [stays, setStays] = useState<Visit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // The first configured port is the default, so the map starts there.
@@ -28,17 +33,6 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  useEffect(() => {
-    if (!portId) return;
-    const query = `?port=${encodeURIComponent(portId)}`;
-    getJson<Ship[]>(`/ships${query}`)
-      .then((shipList) => {
-        setShips(Object.fromEntries(shipList.map((ship) => [ship.mmsi, ship])));
-        setError(null);
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [portId]);
-
   // Arrivals and departures for the chart, again whenever the bucket size changes.
   useEffect(() => {
     getJson<MovementBucket[]>(`/movements?bucket=${bucket}`)
@@ -46,8 +40,35 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, [bucket]);
 
+  useEffect(() => {
+    getJson<Visit[]>("/visits")
+      .then((list) => {
+        setVisits(list);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+
+  // A full MMSI asks the API for that vessel's stays, newest first.
+  useEffect(() => {
+    if (!FULL_MMSI.test(mmsi)) {
+      setStays(null);
+      return;
+    }
+    let current = true; // ignore a late answer for an MMSI that is no longer typed
+    getJson<Visit[]>(`/vessels/${mmsi}/stays`)
+      .then((list) => current && setStays(list))
+      .catch((e: Error) => setError(e.message));
+    return () => {
+      current = false;
+    };
+  }, [mmsi]);
+
   const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
-  const shipList = useMemo(() => Object.values(ships), [ships]);
+  const shown = useMemo(
+    () => stays ?? visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
+    [stays, visits, mmsi],
+  );
 
   return (
     <div className="app">
@@ -68,10 +89,10 @@ export default function App() {
       {error && <p role="alert">Could not reach the API: {error}</p>}
 
       <main>
-        <div className="map-column">{port ? <PortMap port={port} ships={shipList} /> : <p>Loading ports...</p>}</div>
+        <div className="map-column">{port ? <PortMap port={port} /> : <p>Loading ports...</p>}</div>
         <div className="side-column">
           <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
-          <ShipTable ships={shipList} />
+          <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
         </div>
       </main>
     </div>

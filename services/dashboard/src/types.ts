@@ -50,33 +50,3 @@ export interface PortInfo {
   berth_area: number[][];
 }
 
-export interface Ship {
-  mmsi: number;
-  port: string;
-  broadcast_eta: string | null;
-  predicted_eta: string;
-  eta_lower: string;
-  eta_upper: string;
-  model_version: string;
-  reason_codes: string[];
-  lat: number | null;
-  lon: number | null;
-  event_time: string;
-  /** When Spark produced this prediction: use it to show how old the numbers are. */
-  processing_time?: string | null;
-}
-
-export interface OutlookSlot {
-  slot_start: string;
-  slot_end: string;
-  expected_arrivals: number;
-  late_count: number;
-  bunching_flag: boolean;
-  expected_waiting_ships: number;
-  computed_at: string;
-}
-
-export interface Outlook {
-  port: string;
-  slots: OutlookSlot[];
-}
