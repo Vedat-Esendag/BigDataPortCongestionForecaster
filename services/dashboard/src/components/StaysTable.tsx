@@ -32,45 +32,47 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
           onChange={(e) => onMmsiChange(e.target.value.replace(/\D/g, ""))}
         />
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>MMSI</th>
-            <th>Name</th>
-            <th>Type</th>
-            <th>Arrival</th>
-            <th>Departure</th>
-            <th>Time in port</th>
-            <th>Quality</th>
-          </tr>
-        </thead>
-        <tbody>
-          {visits.length === 0 ? (
+      <div className="table-scroll">
+        <table>
+          <thead>
             <tr>
-              <td colSpan={7} className="empty">
-                No visits{mmsi ? ` for MMSI ${mmsi}` : ""}.
-              </td>
+              <th>MMSI</th>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Arrival</th>
+              <th>Departure</th>
+              <th>Time in port</th>
+              <th>Quality</th>
             </tr>
-          ) : (
-            visits.map((v) => (
-              <tr key={v.visit_id}>
-                <td>{v.mmsi}</td>
-                <td>{v.name ?? "unknown"}</td>
-                <td>{v.ship_type}</td>
-                <td>{time(v.arrival)}</td>
-                <td>{time(v.departure)}</td>
-                <td>{duration(v.stay_min)}</td>
-                <td>
-                  {/* Hover shows why a visit is not complete, e.g. "no exit seen before window end". */}
-                  <span className={`badge badge-${v.quality}`} title={v.quality_reason ?? undefined}>
-                    {v.quality}
-                  </span>
+          </thead>
+          <tbody>
+            {visits.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="empty">
+                  No visits{mmsi ? ` for MMSI ${mmsi}` : ""}.
                 </td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ) : (
+              visits.map((v) => (
+                <tr key={v.visit_id}>
+                  <td>{v.mmsi}</td>
+                  <td>{v.name ?? "unknown"}</td>
+                  <td>{v.ship_type}</td>
+                  <td>{time(v.arrival)}</td>
+                  <td>{time(v.departure)}</td>
+                  <td>{duration(v.stay_min)}</td>
+                  <td>
+                    {/* Hover shows why a visit is not complete, e.g. "no exit seen before window end". */}
+                    <span className={`badge badge-${v.quality}`} title={v.quality_reason ?? undefined}>
+                      {v.quality}
+                    </span>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

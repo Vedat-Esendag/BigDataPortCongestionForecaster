@@ -15,7 +15,7 @@ const split = (counts: QualityCounts) => {
 function label(bucket: string, size: Bucket): string {
   const date = new Date(size === "day" ? `${bucket}T00:00:00Z` : bucket);
   return size === "day"
-    ? date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" })
+    ? date.toLocaleDateString([], { day: "numeric", month: "short", timeZone: "UTC" })
     : date.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 }
 
@@ -49,7 +49,8 @@ export function MovementsChart({ movements, bucket, onBucketChange }: Props) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={data}>
             <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="label" />
+            {/* Every day gets its label; hours are too many, so Recharts picks which to show. */}
+            <XAxis dataKey="label" interval={bucket === "day" ? 0 : "preserveStartEnd"} />
             <YAxis allowDecimals={false} />
             {/* The tooltip shows the quality behind each bar, e.g. "4 (3 complete, 1 incomplete)". */}
             <Tooltip

@@ -67,6 +67,10 @@ td {
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid #e3e6ea;
 }
+/* Seven columns don't fit a narrow side column: scroll the table, not the page. */
+.table-scroll {
+  overflow-x: auto;
+}
 .side-column input[type="search"] {
   width: 10rem;
 }
