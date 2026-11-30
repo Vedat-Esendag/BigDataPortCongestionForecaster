@@ -1,0 +1,72 @@
+# The dashboard (#13): nginx serving the built React app, and forwarding /api to the `api`
+# Service (nginx.conf). Image built from services/dashboard/Dockerfile.
+#
+# nginx looks up `api` once, at start-up. If the api Service does not exist yet, this pod
+# crash-loops, so apply it together with apps/api (#12).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+spec:
+  replicas: 1 # static files only; a second copy adds nothing on a single node
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dashboard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dashboard
+    spec:
+      automountServiceAccountToken: false # nothing here talks to the Kubernetes API
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101 # `nginx` in nginxinc/nginx-unprivileged
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dashboard
+          # Built from services/dashboard/Dockerfile. The overlay sets the tag: the git commit it
+          # was built from (never "latest").
+          image: pf/dashboard
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The unprivileged image keeps its pid file and temp files in /tmp; everything else
+          # it only reads.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # Both probes only ask nginx for the page itself, not the API behind it: a missing API
+          # shows as an error in the page, not as a restart loop.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
