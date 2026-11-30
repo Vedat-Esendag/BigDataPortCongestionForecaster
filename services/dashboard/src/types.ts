@@ -80,14 +80,3 @@ export interface Outlook {
   port: string;
   slots: OutlookSlot[];
 }
-
-/**
- * Messages pushed over /ws (services/api/src/api/routes/ws.py). Until the client sends
- * {"type": "subscribe", "port": "<id>"}, it receives changes for every port.
- */
-export type LiveMessage =
-  | { type: "hello"; ports: string[] }
-  | { type: "ship"; ship: Ship }
-  | { type: "outlook"; port: string; slot: OutlookSlot }
-  | { type: "subscribed"; port: string | null }
-  | { type: "error"; detail: string };

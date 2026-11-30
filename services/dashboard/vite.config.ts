@@ -15,7 +15,6 @@ export default defineConfig(({ mode }) => ({
         target: "http://localhost:8000",
         rewrite: (path) => path.replace(/^\/api/, ""),
       },
-      "/ws": { target: "ws://localhost:8000", ws: true },
     },
   },
 }));

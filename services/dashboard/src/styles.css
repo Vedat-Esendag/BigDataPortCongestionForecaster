@@ -24,19 +24,6 @@ header h1 {
   margin: 0;
   font-size: 1.15rem;
 }
-.status {
-  margin-left: auto;
-  font-size: 0.9rem;
-}
-.status-open::before {
-  content: "\25CF  ";
-  color: #5dd37a;
-}
-.status-connecting::before,
-.status-closed::before {
-  content: "\25CF  ";
-  color: #f0b429;
-}
 main {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);

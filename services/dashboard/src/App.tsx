@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { ShipTable } from "./components/ShipTable";
-import { useLiveSocket } from "./hooks/useLiveSocket";
 import type { MovementBucket, PortInfo, Ship } from "./types";
 
 async function getJson<T>(path: string): Promise<T> {
@@ -18,7 +17,6 @@ export default function App() {
   const [bucket, setBucket] = useState<Bucket>("day");
   const [movements, setMovements] = useState<MovementBucket[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const { status, lastMessage } = useLiveSocket();
 
   // The first configured port is the default, so the map starts there.
   useEffect(() => {
@@ -30,7 +28,6 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  // First load of the selected port; the socket keeps it current afterwards.
   useEffect(() => {
     if (!portId) return;
     const query = `?port=${encodeURIComponent(portId)}`;
@@ -49,14 +46,6 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, [bucket]);
 
-  useEffect(() => {
-    if (!lastMessage) return;
-    if (lastMessage.type === "ship" && lastMessage.ship.port === portId) {
-      const { ship } = lastMessage;
-      setShips((current) => ({ ...current, [ship.mmsi]: ship }));
-    }
-  }, [lastMessage, portId]);
-
   const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
   const shipList = useMemo(() => Object.values(ships), [ships]);
 
@@ -74,7 +63,6 @@ export default function App() {
             ))}
           </select>
         </label>
-        <span className={`status status-${status}`}>live feed: {status}</span>
       </header>
 
       {error && <p role="alert">Could not reach the API: {error}</p>}
