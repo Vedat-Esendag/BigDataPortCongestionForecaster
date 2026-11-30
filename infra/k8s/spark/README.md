@@ -113,7 +113,9 @@ kubectl -n bd-gr-05 logs -f -l spark-role=driver,spark-job=clean-dma | grep clea
 
 Once it has finished, delete its driver pod, which takes the executors and all claims with it
 (Spark's own clean-up is refused, see Scratch space above). The Job itself goes a day after it
-finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it.
+finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it. The
+driver's log goes with the pod and is the only record of lost tasks and executor OOMs, so the
+target first saves it to `data/logs/dma/<driver pod>.log` and prints how many tasks were lost.
 
 ```bash
 make k8s-dma-cleanup
@@ -149,8 +151,7 @@ the file position (`line_no`, `chunk`).
 
 Each day's load log (rows in, kept, quarantined by reason, MMSI, seconds, shuffle) is a JSON
 line in `/lake/standardized/_loads/source=dma/day=<day>/`. Numbers for 2026-10-01 are in
-`docs/spark-milestones.md` (D1), and for the week of 1 to 7 October on school in
-`docs/school-deploy-2026-11-29.md`.
+`docs/spark-milestones.md` (D1), and for all of October on school in `docs/dma-october.md`.
 
 ### Why the recorders are StatefulSets
 
