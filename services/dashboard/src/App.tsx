@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { OutlookTimeline } from "./components/OutlookTimeline";
+import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { ShipTable } from "./components/ShipTable";
 import { useLiveSocket } from "./hooks/useLiveSocket";
-import type { Outlook, OutlookSlot, PortInfo, Ship } from "./types";
+import type { MovementBucket, PortInfo, Ship } from "./types";
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`/api${path}`);
@@ -15,7 +15,8 @@ export default function App() {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [portId, setPortId] = useState<string | null>(null);
   const [ships, setShips] = useState<Record<number, Ship>>({});
-  const [slots, setSlots] = useState<OutlookSlot[]>([]);
+  const [bucket, setBucket] = useState<Bucket>("day");
+  const [movements, setMovements] = useState<MovementBucket[]>([]);
   const [error, setError] = useState<string | null>(null);
   const { status, lastMessage } = useLiveSocket();
 
@@ -33,23 +34,26 @@ export default function App() {
   useEffect(() => {
     if (!portId) return;
     const query = `?port=${encodeURIComponent(portId)}`;
-    Promise.all([getJson<Ship[]>(`/ships${query}`), getJson<Outlook>(`/outlook${query}`)])
-      .then(([shipList, outlook]) => {
+    getJson<Ship[]>(`/ships${query}`)
+      .then((shipList) => {
         setShips(Object.fromEntries(shipList.map((ship) => [ship.mmsi, ship])));
-        setSlots(outlook.slots);
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
   }, [portId]);
+
+  // Arrivals and departures for the chart, again whenever the bucket size changes.
+  useEffect(() => {
+    getJson<MovementBucket[]>(`/movements?bucket=${bucket}`)
+      .then(setMovements)
+      .catch((e: Error) => setError(e.message));
+  }, [bucket]);
 
   useEffect(() => {
     if (!lastMessage) return;
     if (lastMessage.type === "ship" && lastMessage.ship.port === portId) {
       const { ship } = lastMessage;
       setShips((current) => ({ ...current, [ship.mmsi]: ship }));
-    } else if (lastMessage.type === "outlook" && lastMessage.port === portId) {
-      const { slot } = lastMessage;
-      setSlots((current) => [...current.filter((s) => s.slot_start !== slot.slot_start), slot]);
     }
   }, [lastMessage, portId]);
 
@@ -78,7 +82,7 @@ export default function App() {
       <main>
         <div className="map-column">{port ? <PortMap port={port} ships={shipList} /> : <p>Loading ports...</p>}</div>
         <div className="side-column">
-          <OutlookTimeline slots={slots} />
+          <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
           <ShipTable ships={shipList} />
         </div>
       </main>
