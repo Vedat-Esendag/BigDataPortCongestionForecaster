@@ -65,10 +65,12 @@ recorders were at batch 2792 (`ais.position`) and 2484 (`ais.static`).
 
 ## The DMA week, 2026-10-01 to 10-07
 
+The rest of October (10-08 to 10-31) followed on 30 Nov: [dma-october.md](dma-october.md).
+
 | Run | Took |
 |---|---|
 | `load-dma` 10-01 | 28 s (3,840,321,158 B at 170 MB/s) |
-| `load-dma` 10-02 to 10-07 | 116 s (24,473,894,401 B) |
+| `load-dma` 10-02 to 10-07 | 116 s (20,633,573,243 B; 24,473,894,401 B with 10-01) |
 | `clean-dma` 10-01 | 2 min 21 s |
 | `clean-dma` 10-02 to 10-07 | 7 min 17 s |
 | `week-count` 10-01 to 10-07 | 70 s |
