@@ -17,7 +17,7 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-        compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
+        compose-config run-producer spark-package spark-live spark-lake eta-prepare eta-compare eta-synthetic spark-image spark-push images-push images-build dashboard-build clean \
         k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
         k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count \
         local-up local-down local-check local-test-ksqldb \
@@ -130,11 +130,12 @@ fmt: ## Auto-fix lint problems and format the code
 run-producer: ## Run the AIS producer on the host (needs AISSTREAM_API_KEY in .env)
 	cd services/ais-producer && uv run --env-file ../../.env python -m ais_producer
 
-spark-package: ## Zip spark/common and spark/streaming for spark-submit --py-files
+spark-package: ## Zip Spark packages for spark-submit --py-files
 	mkdir -p spark/dist
-	rm -f spark/dist/common.zip spark/dist/streaming.zip
+	rm -f spark/dist/common.zip spark/dist/streaming.zip spark/dist/training.zip
 	cd spark && zip -rq dist/common.zip common -x '*/__pycache__/*'
 	cd spark && zip -rq dist/streaming.zip streaming -x '*/__pycache__/*'
+	cd spark && zip -rq dist/training.zip training -x '*/__pycache__/*'
 
 # Settings for Spark jobs on the compose stack. Its HDFS has one datanode, so write one copy of
 # each block (the client default is 3, which leaves every block under-replicated).
@@ -144,6 +145,30 @@ spark-live: spark-package ## Submit the live streaming job inside the spark cont
 	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
 		--py-files /opt/app/spark/dist/common.zip,/opt/app/spark/dist/streaming.zip \
 		/opt/app/spark/streaming/live_job.py
+
+ETA_ARGS ?=
+eta-compare: spark-package ## Compare ETA models with/without weather: pass ETA_ARGS="--samples ... --output ..."
+	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
+		--py-files /opt/app/spark/dist/training.zip \
+		/opt/app/spark/batch/compare_eta_models.py $(ETA_ARGS)
+
+ETA_PREP_ARGS ?=
+eta-prepare: spark-package ## Build ETA samples from normalized Parquet source tables
+	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
+		--py-files /opt/app/spark/dist/training.zip \
+		/opt/app/spark/batch/prepare_eta_samples.py $(ETA_PREP_ARGS)
+
+ETA_SYNTHETIC_ROOT ?= hdfs://namenode:8020/analysis/eta-synthetic
+ETA_SYNTHETIC_ARRIVALS ?= 40
+eta-synthetic: spark-package ## Run the synthetic ETA sample-prep and model-comparison demo
+	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
+		--py-files /opt/app/spark/dist/training.zip \
+		/opt/app/spark/batch/prepare_eta_samples.py --synthetic \
+		--synthetic-arrivals $(ETA_SYNTHETIC_ARRIVALS) --output $(ETA_SYNTHETIC_ROOT)/samples
+	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
+		--py-files /opt/app/spark/dist/training.zip \
+		/opt/app/spark/batch/compare_eta_models.py \
+		--samples $(ETA_SYNTHETIC_ROOT)/samples --output $(ETA_SYNTHETIC_ROOT)/comparison
 
 TOPIC ?= ais.position
 LAKE_ARGS ?=

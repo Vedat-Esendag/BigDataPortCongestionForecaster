@@ -42,6 +42,7 @@ COPY schemas/avro /opt/app/schemas/avro
 COPY scripts/send_ais_fixtures.py /opt/app/scripts/send_ais_fixtures.py
 RUN mkdir -p spark/dist && cd spark && python3 -m zipfile -c dist/common.zip common \
     && python3 -m zipfile -c dist/streaming.zip streaming \
+    && python3 -m zipfile -c dist/training.zip training \
     && chown -R spark:spark /opt/app
 
 USER spark
