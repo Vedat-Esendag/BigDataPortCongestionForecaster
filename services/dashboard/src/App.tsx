@@ -73,7 +73,7 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>Port Congestion Forecaster</h1>
+        <h1>Port Analysis Tool</h1>
         <label>
           Port{" "}
           <select value={portId ?? ""} onChange={(e) => setPortId(e.target.value)}>
