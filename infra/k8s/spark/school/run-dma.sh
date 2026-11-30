@@ -3,7 +3,9 @@
 #   run-dma.sh load-dma   FROM TO   DMA zips -> /lake/landing/dma (refreshes load-dma-script)
 #   run-dma.sh clean-dma  FROM TO   landing CSVs -> standardized + quarantine zones
 #   run-dma.sh week-count FROM TO   independent count of the cleaned days (week-count-script)
-#   run-dma.sh cleanup              delete finished clean-dma driver pods, executors and claims
+#   run-dma.sh port-insights FROM TO  port calls, insights and arrival model (docs/insights.md)
+#   run-dma.sh cleanup              delete finished clean-dma / port-insights driver pods,
+#                                   their executors and claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
 # FROM and TO are days (YYYY-MM-DD), both included. Usually through make, for example
 #   make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
@@ -17,7 +19,7 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,9p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,11p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
@@ -26,6 +28,7 @@ container_of() {
   case "$1" in
     load-dma) echo load ;;
     clean-dma) echo submit ;;
+    port-insights) echo submit ;;
     week-count) echo count ;;
     *) usage ;;
   esac
@@ -96,9 +99,9 @@ run() {
   local job="$1" from="$2" to="$3" rendered cm
   rendered="$(render "$job" "$from" "$to")"
   connect
-  if [[ "$job" == clean-dma ]] &&
-    [[ -n "$(kubectl -n "$NAMESPACE" get pod -l spark-role=driver,spark-job=clean-dma -o name)" ]]; then
-    echo "A clean-dma driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
+  if [[ "$job" == clean-dma || "$job" == port-insights ]] &&
+    [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$job" -o name)" ]]; then
+    echo "A $job driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
     exit 1
   fi
   replace_finished "$job"
@@ -113,6 +116,10 @@ run() {
   if [[ "$job" == clean-dma ]]; then
     echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=clean-dma | grep clean-dma"
     echo "and once it has finished: make k8s-dma-cleanup"
+  elif [[ "$job" == port-insights ]]; then
+    echo "  kubectl -n $NAMESPACE logs -f job/port-insights          (which step is running)"
+    echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=port-insights | grep -E '^\\[|\\|'"
+    echo "and once it has finished: make k8s-dma-cleanup"
   else
     echo "  kubectl -n $NAMESPACE logs -f job/$job"
   fi
@@ -123,15 +130,16 @@ run() {
 # and claims.
 cleanup() {
   connect
-  kubectl -n "$NAMESPACE" delete pod -l spark-role=driver,spark-job=clean-dma \
+  local sel='spark-role=driver,spark-job in (clean-dma,port-insights)'
+  kubectl -n "$NAMESPACE" delete pod -l "$sel" \
     --field-selector=status.phase!=Running,status.phase!=Pending
-  if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l spark-role=driver,spark-job=clean-dma -o name)" ]]; then
-    echo "A clean-dma driver is still running; it was left alone." >&2
+  if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "$sel" -o name)" ]]; then
+    echo "A clean-dma or port-insights driver is still running; it was left alone." >&2
   fi
 }
 
 case "${1:-}" in
-  load-dma | clean-dma | week-count)
+  load-dma | clean-dma | week-count | port-insights)
     [[ $# -eq 3 ]] || usage
     run "$@"
     ;;

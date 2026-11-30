@@ -1,0 +1,102 @@
+# The processing and insight chain (docs/insights.md), in cluster mode, one step after the other:
+#   1. jobs/load_weather.py      /lake/landing/weather/dkebj/*.json -> /lake/standardized/weather
+#   2. jobs/port_calls.py        standardized positions + weather -> /lake/curated/port_calls
+#   3. batch/port_insights.py    port calls -> /lake/curated/insights/<name>
+#   4. training/train_arrival.py port calls -> /models/arrival/v=<UTC timestamp>
+# Each spark-submit waits for its driver to finish before the next starts, and the chain stops at
+# the first failure (set -e). Before the first run, put the weather files in the lake:
+#   infra/k8s/spark/school/put-weather.sh data/weather/dkebj
+# Then, for days that clean-dma has already cleaned:
+#   make k8s-insights FROM=2026-10-01 TO=2026-10-07
+# and once it has finished:  make k8s-dma-cleanup (deletes the drivers of both jobs)
+#
+# Sizes: a month of Esbjerg rows is about 10 million rows (300 MB of Parquet) and a few million
+# after thinning to one report per ship per minute, so the clean-dma sizes are enough. The model
+# has a few hundred training rows; it trains in the driver in seconds.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: port-insights
+  labels:
+    one-off: port-insights
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        spark-job: port-insights
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set -euo pipefail
+              submit() {
+                local name="$1"; shift
+                echo "=== $name $*"
+                /opt/spark/bin/spark-submit \
+                  --name "$name" \
+                  --conf spark.kubernetes.container.image="$SPARK_IMAGE" \
+                  --conf spark.kubernetes.driverEnv.HDFS_URI="$HDFS_URI" \
+                  --conf spark.driver.memory=2g \
+                  --conf spark.executor.memory=1g \
+                  --conf spark.executor.memoryOverhead=1g \
+                  --conf spark.executor.instances=2 \
+                  --conf spark.executor.cores=2 \
+                  --conf spark.kubernetes.executor.request.cores=1 \
+                  --conf spark.kubernetes.executor.limit.cores=2 \
+                  --conf spark.driver.extraJavaOptions=-Duser.timezone=UTC \
+                  --conf spark.executor.extraJavaOptions=-Duser.timezone=UTC \
+                  --conf spark.kubernetes.driver.label.spark-job=port-insights \
+                  --conf spark.kubernetes.executor.label.spark-job=port-insights \
+                  --py-files local:///opt/app/spark/dist/common.zip \
+                  "$@"
+              }
+              submit load-weather local:///opt/app/spark/jobs/load_weather.py
+              submit port-calls local:///opt/app/spark/jobs/port_calls.py --from "$DMA_FROM" --to "$DMA_TO"
+              submit port-insights local:///opt/app/spark/batch/port_insights.py
+              submit train-arrival local:///opt/app/spark/training/train_arrival.py
+              echo "=== done: results in /lake/curated/insights, model in /models/arrival"
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf

@@ -1,6 +1,6 @@
 # One-off Jobs for the school cluster: the smoke job, the test sender, the lake check, the
 # scratch-space check, the DMA loader and cleaning job (#10) and the independent count of the
-# cleaned days (week-count).
+# cleaned days (week-count), and the port calls, insights and arrival model (port-insights).
 # Kept out of ../ on purpose, so deploying ../ never runs them (send-fixtures would put test rows
 # into the real ais.position and ais.static topics). Apply one at a time, by hand:
 #   kubectl apply -k infra/k8s/spark/school/one-off -l one-off=<name>
@@ -27,6 +27,7 @@ resources:
   - job-load-dma.yaml
   - job-clean-dma.yaml
   - job-week-count.yaml
+  - job-port-insights.yaml
 
 components:
   - ../image # the IMAGE setting, shared with ../
@@ -51,5 +52,10 @@ replacements:
       - select:
           kind: Job
           name: clean-dma
+        fieldPaths:
+          - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
+      - select:
+          kind: Job
+          name: port-insights
         fieldPaths:
           - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value

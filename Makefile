@@ -19,7 +19,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
         compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
         k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-        k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count \
+        k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-insights \
         local-up local-down local-check local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -72,6 +72,9 @@ k8s-dma-load: ## Load DMA days into the school lake: make k8s-dma-load FROM=2026
 
 k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows: make k8s-dma-clean FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh clean-dma "$(FROM)" "$(TO)"
+
+k8s-insights: ## Port calls, insights and arrival model on school: make k8s-insights FROM=... TO=...
+	infra/k8s/spark/school/run-dma.sh port-insights "$(FROM)" "$(TO)"
 
 k8s-dma-cleanup: ## After k8s-dma-clean: delete its finished driver pod, executors and claims
 	infra/k8s/spark/school/run-dma.sh cleanup
