@@ -34,6 +34,11 @@ RUN set -eu; \
     done; \
     rm -rf /tmp/ivy /tmp/noop.py
 
+# For jobs/load_cassandra.py (#21), which writes the visits to Cassandra from the driver: the
+# Spark Cassandra connector has no Spark 4 release. Same version as services/api/uv.lock. Here,
+# before the code is copied, so the layer is cached across code changes.
+RUN pip3 install --no-cache-dir cassandra-driver==3.30.1
+
 WORKDIR /opt/app
 COPY spark /opt/app/spark
 COPY config /opt/app/config
