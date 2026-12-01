@@ -1,11 +1,12 @@
 # One-off Jobs for the school cluster: the smoke job, the test sender, the lake check, the
 # scratch-space check, the DMA loader and cleaning job (#10) and the independent count of the
-# cleaned days (week-count), and the visits job (#20).
+# cleaned days (week-count), the visits job (#20) and the Cassandra load (#21).
 # Kept out of ../ on purpose, so deploying ../ never runs them (send-fixtures would put test rows
 # into the real ais.position and ais.static topics). Apply one at a time, by hand:
 #   kubectl apply -k infra/k8s/spark/school/one-off -l one-off=<name>
 # except load-dma, clean-dma, week-count and visits, which take days: make k8s-dma-load /
-# k8s-dma-clean / k8s-week-count / k8s-visits FROM=... TO=... (run-dma.sh).
+# k8s-dma-clean / k8s-week-count / k8s-visits FROM=... TO=... (run-dma.sh), and load-cassandra:
+# make k8s-load-cassandra.
 # Needs the settings ConfigMaps from ../. How to use: ../../README.md.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -28,6 +29,7 @@ resources:
   - job-clean-dma.yaml
   - job-week-count.yaml
   - job-visits.yaml
+  - job-load-cassandra.yaml
 
 components:
   - ../image # the IMAGE setting, shared with ../
@@ -57,5 +59,10 @@ replacements:
       - select:
           kind: Job
           name: visits
+        fieldPaths:
+          - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
+      - select:
+          kind: Job
+          name: load-cassandra
         fieldPaths:
           - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
