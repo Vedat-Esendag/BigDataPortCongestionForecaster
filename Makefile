@@ -17,9 +17,9 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-        compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
-        k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-        k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count \
+	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
+	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count \
         local-up local-down local-check local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -81,6 +81,9 @@ k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FR
 
 k8s-secrets: ## Create or update the Kubernetes Secrets from the keys in .env
 	scripts/create_k8s_secrets.sh
+
+k8s-weather-connectors: ## Deploy only the Open-Meteo and DMI weather source connectors to the school cluster
+	bash infra/k8s/deploy-weather-connectors.sh
 
 local-up: ## The whole stack on a local kind cluster, in one command (infra/k8s/overlays/local/README.md)
 	infra/k8s/local-up.sh up
