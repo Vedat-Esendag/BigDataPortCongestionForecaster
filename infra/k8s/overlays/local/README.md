@@ -40,12 +40,13 @@ first real run showed (details and error messages in
 | `dmi-wind-dkebj-<station>` | DMI API | `weather.observation` | works (fixed 26 Nov), no key needed since DMI dropped API keys in Dec 2025 |
 | `webhook-sink` | `alerts` | your webhook | only with `ALERT_WEBHOOK_URL` in `.env` |
 
-Because of the two open sinks, `make local-up` currently ends with *"The local stack is up, with
-problems listed above"*: the smoke test lists `hdfs-parquet-sink` as failing. (The Cassandra sink
-was removed in #21: the visits are loaded by `spark/jobs/load_cassandra.py`.) Everything else is up and usable. Whether to fix or drop those
-two is proposed in [docs/decisions.md](../../../../docs/decisions.md#which-kafka-connect-connectors-stay-proposal-for-15).
+Because of the open HDFS sink, `make local-up` currently ends with *"The local stack is up, with
+problems listed above"*: the smoke test lists `hdfs-parquet-sink` as failing. Everything else is
+up and usable. (The Cassandra sink was removed in #21: the visits are loaded by
+`spark/jobs/load_cassandra.py`.) Whether to fix or drop the HDFS sink is proposed in
+[docs/decisions.md](../../../../docs/decisions.md#which-kafka-connect-connectors-stay-proposal-for-15).
 
-Not here yet, because they have no Kubernetes manifests: the Spark live job, the API and the
+Not here yet, because they have no Kubernetes manifests: the Spark live job and the
 dashboard. Run those from docker compose for now (see the main README).
 
 ## What you need
