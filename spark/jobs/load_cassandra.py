@@ -23,7 +23,7 @@ import argparse
 import os
 import sys
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from pyspark.sql import DataFrame, SparkSession
@@ -67,7 +67,7 @@ def to_rows(visits: DataFrame) -> list[tuple[Any, ...]]:
 def _utc(micros: int | None) -> datetime | None:
     if micros is None:
         return None
-    return datetime.fromtimestamp(micros / 1_000_000, tz=UTC)
+    return datetime.fromtimestamp(micros / 1_000_000, tz=timezone.utc)
 
 
 def load(

@@ -17,7 +17,7 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
+	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra \
         local-up local-down local-check local-test-ksqldb \
@@ -228,6 +228,11 @@ spark-push: ## Build spark-jobs:<git sha> for linux/amd64, push to SPARK_REGISTR
 		$(SPARK_BUILD_ARGS) \
 		-f spark/Dockerfile -t $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag . && \
 	echo "pushed $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag (linux/amd64)"
+
+# The standard check before a tag goes into infra/k8s/spark/school/image/kustomization.yaml:
+# anonymous pull, cassandra-driver, and --help of every job in spark/jobs inside the image.
+spark-image-check: ## Check a pushed Spark image: make spark-image-check TAG=<git sha> (default HEAD)
+	scripts/check_spark_image.sh $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$(or $(TAG),$(shell git rev-parse --short HEAD))
 
 # All our images for the school cluster (one amd64 node), each pushed as $(REGISTRY)/<name>:<git
 # sha>, the same tag for all. Build args and contexts are the ones docker compose uses
