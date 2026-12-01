@@ -80,7 +80,7 @@ designed **from the dashboard's questions**, not from the shape of the data:
 - **`mmsi` is the partition key** of `stays_by_vessel`, with `arrival DESC` as clustering order,
   so one ship's history is one partition read, newest first, with no sorting.
 - **Departures in a range** can't be read directly, because the table is ordered by arrival. The
-  API reads the arrival months that can hold them (up to 31 days before the range) and filters on
+  API reads the arrival months that can hold them (up to 120 days before the range) and filters on
   `departure`.
 
 Writing the same visit to two tables is the normal Cassandra way (denormalisation): disk is cheap,
@@ -91,7 +91,8 @@ and each read then hits exactly one partition.
 In Cassandra, writing a row whose primary key already exists **replaces** that row. On top of
 that, the load truncates both tables first, so a visit that disappeared from the lake (for
 example after the rules changed) also disappears from Cassandra. Running the load twice leaves
-the same rows. `TRUNCATE` is the simple, safe choice at this size: deleting partitions by MMSI
+the same rows. Because it truncates first, both tables are empty while a load runs, so
+`/visits` can briefly answer with nothing. `TRUNCATE` is the simple, safe choice at this size: deleting partitions by MMSI
 would also delete that ship's rows from months that are not being reloaded.
 
 ### Why Cassandra: benefits and trade-offs
@@ -141,8 +142,8 @@ serves a sample file instead, for development and tests).
 
 | Endpoint | Table | Query |
 |---|---|---|
-| `GET /visits?from=&to=&quality=&ship_type=` | `visits_by_port_month` | one partition per month in the range, `arrival >= ? AND arrival < ?`; quality and type filtered in the API |
-| `GET /movements?from=&to=&bucket=day\|hour` | `visits_by_port_month` | as above, from 31 days before `from`; arrivals and departures counted per bucket and quality |
+| `GET /visits?from=&to=&quality=&ship_type=&large=` | `visits_by_port_month` | one partition per month in the range, `arrival >= ? AND arrival < ?`; quality, type and `large` filtered in the API |
+| `GET /movements?from=&to=&bucket=day\|hour&large=` | `visits_by_port_month` | as above, from 120 days before `from`; arrivals and departures counted per bucket and quality |
 | `GET /vessels/{mmsi}/stays?from=&to=` | `stays_by_vessel` | one partition, newest first |
 | `GET /ready` | `visits_by_port_month` | 200 if the `SELECT DISTINCT` answers, 503 if not |
 
@@ -193,6 +194,27 @@ ConfigMap from it through [cassandra/kustomization.yaml](../cassandra/kustomizat
 To **change** an existing table, add an `ALTER TABLE` statement to `schema.cql`. Editing a
 `CREATE TABLE ... IF NOT EXISTS` does nothing to a table that already exists. Since both visits
 tables are rebuilt by the load job, dropping and recreating them is also fine.
+
+### What deletes data
+
+The visits in Cassandra are derived, so what matters most is what deletes the data they are
+rebuilt from.
+
+- **Kafka** keeps messages 7 days (the broker default; no topic sets its own `retention.ms`).
+  After that a live message exists only if it was written to HDFS.
+- **HDFS** (`/lake`) keeps everything until a job replaces it. Cleaning a day again
+  (`make k8s-dma-clean`) deletes that day's folder in `standardized` first and writes it anew
+  (`replace_day_partitions` in `common/esbjerg_r1.py`). The visits job replaces whole months in
+  `/lake/curated/visits` and leaves the other months alone.
+- **Quarantine** (`/lake/quarantine/ais_positions/source=dma/day=<day>`) is never cleaned up on
+  its own. It changes only when its day is cleaned again, which replaces the day's rejects the
+  same way, so a day's old rejects go with its old rows.
+- **Cassandra**: every load truncates both visits tables (above). `kubectl delete pvc
+  data-cassandra-0` deletes the tables for good; `make k8s-load-cassandra` refills them from the
+  lake.
+- Restarting or deleting a **pod** loses nothing. `kubectl delete -k infra/k8s/overlays/school`
+  keeps the Kafka, HDFS and Cassandra claims, because Kubernetes never deletes claims created by
+  a StatefulSet.
 
 ### Looking inside
 
