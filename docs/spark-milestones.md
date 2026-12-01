@@ -772,3 +772,43 @@ What the numbers show about the method:
   Dredging 121, Undefined 87, Port tender 83. `large` picks out the merchant calls: 668 of the
   2,232 visits.
 - **`block` is 0 for every visit:** no day is missing from 1 August to 27 November.
+
+### October 2026: 473 visits against the 547 arrivals of the old analysis
+
+The two numbers count different things over different days, so 547 is not October's arrival
+count. The 547 arrivals (R1 above) cover 84 days, days 8 to 14 of each month from November 2025 to
+October 2026, from the `portarea` files. They count one first entry per ship per 7-day block, and
+skip a ship that starts its block inside the port. The 473 visits cover the 31 days of October
+2026 from the DMA days in the lake, and count every visit.
+
+Like for like, on the same October 2026 DMA rows, the old rules (`esbjerg_r1.detect`, October as
+one block of 31 days) give **113 arrivals** (71 large). Every one of the 113 has a visit with the
+same ship and the same arrival time. `scripts/reconcile_visits_r1.py --month 2026-10` checks this
+on a local copy of all 119 standardized days (the job reads them all), which reproduces the 473
+visits of the school run exactly. The 473 visits split into:
+
+| Visits | Why the old rules don't count them |
+|---|---|
+| 113 | counted by both: the ship's first entry in October |
+| 195 | repeat visits: the old rules count only the first entry per ship and block |
+| 155 | later visits of the 75 ships whose first October message is already inside the harbour: the old rules skip those ships for the whole block |
+| 10 | ships first seen inside the harbour (`already inside at window start`): skipped by the old rules, kept as `incomplete` here |
+| **473** | none left unexplained |
+
+The rules the gap could come from:
+- **Repeat visits and ships that start inside** explain all of it (195 + 155 + 10 = 360 visits).
+- **Merged exits under 30 min** work the other way: without the merge, October has 491 visits, so
+  the merge removes 18. The old rules have no such merge, but it never changes a ship's first
+  entry, so all 113 arrivals still match.
+- **Visits across month edges:** a visit that arrives in September and leaves in October counts in
+  September, and the old rules skip that ship in October (it is inside on 1 October), so its
+  later October visits are part of the 155. A visit that arrives in October and leaves in
+  November counts in October on both sides.
+- **The Nordby exclusion** changes nothing here: visits and arrivals both use `in_zone`
+  (`PORT_ZONE`) from `flag_rows`, and the old rules use `NORDBY_ZONE` only for waiting rows, not
+  for arrivals.
+
+The week the old analysis used, 8 to 14 October 2026, on the DMA rows: 35 arrivals under the old
+rules (25 large) and 87 visits arriving that week (35 large, 79 complete). The 547 spread over 12
+such weeks is about 46 a week. The old analysis' own count for this week (from `portarea`) is not
+in these docs, so the 35 is not checked against it.
