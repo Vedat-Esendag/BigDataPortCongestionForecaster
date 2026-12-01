@@ -12,8 +12,8 @@ gives the same rows. Afterwards both tables are counted; a count that doesn't ma
 fails the job.
 
 Example:  spark-submit jobs/load_cassandra.py
-          (CASSANDRA_CONTACT_POINTS, default "cassandra"; CASSANDRA_KEYSPACE, default
-          "portcongestion")
+          (CASSANDRA_CONTACT_POINTS, default "cassandra"; CASSANDRA_PORT, default 9042;
+          CASSANDRA_KEYSPACE, default "portcongestion")
 Exit codes: 0 loaded and counted, 1 failed.
 """
 
@@ -89,11 +89,11 @@ def load(
     return {table: session.execute(f"SELECT count(*) FROM {table}").one()[0] for table in TABLES}
 
 
-def connect(contact_points: list[str], keyspace: str) -> tuple[Any, Any]:
+def connect(contact_points: list[str], port: int, keyspace: str) -> tuple[Any, Any]:
     """A cluster and a session on the keyspace. Imported here so tests need no driver."""
     from cassandra.cluster import Cluster
 
-    cluster = Cluster(contact_points, connect_timeout=10)
+    cluster = Cluster(contact_points, port=port, connect_timeout=10)
     return cluster, cluster.connect(keyspace)
 
 
@@ -105,6 +105,7 @@ def main() -> int:
         default=os.environ.get("CASSANDRA_CONTACT_POINTS", "cassandra"),
         help="contact points, comma-separated",
     )
+    p.add_argument("--port", type=int, default=int(os.environ.get("CASSANDRA_PORT", "9042")))
     p.add_argument("--keyspace", default=os.environ.get("CASSANDRA_KEYSPACE", "portcongestion"))
     args = p.parse_args()
 
@@ -116,7 +117,7 @@ def main() -> int:
 
     from cassandra.concurrent import execute_concurrent
 
-    cluster, session = connect(args.cassandra.split(","), args.keyspace)
+    cluster, session = connect(args.cassandra.split(","), args.port, args.keyspace)
     try:
         counts = load(session, rows, execute_concurrent)
     finally:
