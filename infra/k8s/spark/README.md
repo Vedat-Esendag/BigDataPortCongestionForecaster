@@ -30,6 +30,7 @@ lake. On the school cluster, run one with
 | `load-dma` | Job, in `one-off/` | DMA zips to `/lake/landing/dma`, script from the `load-dma-script` ConfigMap |
 | `clean-dma` | Job, in `one-off/` | landing CSVs to the Esbjerg rows in `/lake/standardized/ais_positions/source=dma` |
 | `week-count` | Job, in `one-off/` | independent count of cleaned days, script from the `week-count-script` ConfigMap |
+| `visits` | Job, in `one-off/` | standardized rows to one row per visit in `/lake/curated/visits/month=YYYY-MM` (#20), whole months: `make k8s-visits FROM=... TO=...` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):

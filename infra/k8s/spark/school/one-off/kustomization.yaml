@@ -1,11 +1,11 @@
 # One-off Jobs for the school cluster: the smoke job, the test sender, the lake check, the
 # scratch-space check, the DMA loader and cleaning job (#10) and the independent count of the
-# cleaned days (week-count).
+# cleaned days (week-count), and the visits job (#20).
 # Kept out of ../ on purpose, so deploying ../ never runs them (send-fixtures would put test rows
 # into the real ais.position and ais.static topics). Apply one at a time, by hand:
 #   kubectl apply -k infra/k8s/spark/school/one-off -l one-off=<name>
-# except load-dma, clean-dma and week-count, which take days: make k8s-dma-load / k8s-dma-clean /
-# k8s-week-count FROM=... TO=... (run-dma.sh).
+# except load-dma, clean-dma, week-count and visits, which take days: make k8s-dma-load /
+# k8s-dma-clean / k8s-week-count / k8s-visits FROM=... TO=... (run-dma.sh).
 # Needs the settings ConfigMaps from ../. How to use: ../../README.md.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -27,6 +27,7 @@ resources:
   - job-load-dma.yaml
   - job-clean-dma.yaml
   - job-week-count.yaml
+  - job-visits.yaml
 
 components:
   - ../image # the IMAGE setting, shared with ../
@@ -51,5 +52,10 @@ replacements:
       - select:
           kind: Job
           name: clean-dma
+        fieldPaths:
+          - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
+      - select:
+          kind: Job
+          name: visits
         fieldPaths:
           - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
