@@ -1,0 +1,107 @@
+# spark/jobs/esbjerg_visits.py in cluster mode (#20): the standardized DMA rows in
+# /lake/standardized/ais_positions/source=dma -> one row per visit to the harbour in
+# /lake/curated/visits/month=YYYY-MM. Every month that FROM..TO touches is done whole (the month
+# plus 2 days on each side are read), and a rerun replaces only its months. Don't apply this file
+# directly and don't edit the days in it: run
+#   make k8s-visits FROM=2026-08-01 TO=2026-11-30
+# (infra/k8s/spark/school/run-dma.sh sets DMA_FROM / DMA_TO), then, once it has finished,
+#   make k8s-dma-cleanup
+# which saves the driver log and deletes the driver pod, and with it the executors and claims.
+#
+# Sizes are the clean-dma ones: a month of Esbjerg rows is about 210 MB of Parquet (829 MB for
+# the 119 days of August to November 2026), and far less after thinning to one row per ship and
+# minute, so 2 executors with a 1 GiB heap and 1g overhead are enough.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: visits
+  labels:
+    one-off: visits
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        spark-job: visits
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - visits
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.driver.memory=1g
+            - --conf
+            - spark.executor.memory=1g
+            - --conf
+            - spark.executor.memoryOverhead=1g # as clean-dma (#32)
+            - --conf
+            - spark.executor.instances=2
+            - --conf
+            - spark.executor.cores=2
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.kubernetes.executor.limit.cores=2
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=visits
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=visits
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip
+            - local:///opt/app/spark/jobs/esbjerg_visits.py
+            - --from
+            - $(DMA_FROM)
+            - --to
+            - $(DMA_TO)
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
