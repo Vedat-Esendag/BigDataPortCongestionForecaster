@@ -366,15 +366,12 @@ services:
         UV_VERSION: ${UV_VERSION}
     image: portcongestion/api:latest
     profiles: [apps]
-    depends_on:
-      redis:
-        condition: service_healthy
-        required: false
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
-      REDIS_URL: redis://redis:6379/0
+      # fixture: the sample shipped in the image. cassandra: the visits tables, once loaded (#21).
+      VISITS_SOURCE: ${VISITS_SOURCE:-fixture}
       CASSANDRA_CONTACT_POINTS: cassandra
       CASSANDRA_PORT: "9042"
       CASSANDRA_KEYSPACE: portcongestion
