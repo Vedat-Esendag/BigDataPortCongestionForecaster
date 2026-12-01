@@ -1,0 +1,13 @@
+# The API inside the namespace. The dashboard's nginx proxies /api/ to http://api:8000, and looks
+# the name up once at start-up, so apply this Service before (or with) the dashboard.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
