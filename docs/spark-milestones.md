@@ -295,8 +295,14 @@ Image:
 - `ghcr.io/vedat-esendag/spark-jobs:ce054a9` (digest
   `sha256:80d8bb375b6e8de2a7daf61bc02c8496e2b23d63688257d9d689c3239a3daaa0`), pushed 1 Dec from
   main after #43, adds the visits job (`jobs/esbjerg_visits.py`, `common/visits.py`, V1).
-  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`. All four pull
-  anonymously, so no pull secret
+  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`
+- `ghcr.io/vedat-esendag/spark-jobs:1d621a9` (digest
+  `sha256:b41d974852ca8872c4dc1b5e31c1b6aae2e0b024adc85a08875532817b950869`), pushed 1 Dec from
+  main after #48, #46, #47 and #49: the visits job reading every day (#48), the Cassandra load
+  (`jobs/load_cassandra.py`, `cassandra-driver` 3.30.1) and its Python 3.10 fix (#49). Mapped in
+  `school/image/kustomization.yaml` in place of `ce054a9`. `make spark-image-check` passes:
+  every job in `spark/jobs` answers `--help` in the image. All five pull anonymously, so no pull
+  secret
 
 On the school cluster (`bd-gr-05`):
 - Smoke job: `rows 20`
