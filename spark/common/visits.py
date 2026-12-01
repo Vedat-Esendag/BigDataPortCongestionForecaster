@@ -22,7 +22,6 @@ PORT_ID = "dkebj"
 SHORT_EXIT_MIN = 30  # an exit shorter than this is edge jitter: the visit goes on
 AMBIGUOUS_GAP_MIN = 6 * 60  # a silence longer than this inside a visit makes it ambiguous
 MIN_STAY_MIN = 10  # a stay shorter than this is ambiguous
-PAD_DAYS = 2  # days read on each side of a month, so visits across its edges are found whole
 
 COMPLETE, INCOMPLETE, AMBIGUOUS = "complete", "incomplete", "ambiguous"
 QUALITIES = (COMPLETE, INCOMPLETE, AMBIGUOUS)

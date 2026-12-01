@@ -1,4 +1,4 @@
-"""jobs/esbjerg_visits.py: whole months, padding, month partitions and reruns, on a tmp lake."""
+"""jobs/esbjerg_visits.py: every day read, month partitions and reruns, on a tmp lake."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def rows_of(spark, out):
     return sorted((r.asDict() for r in got.collect()), key=lambda r: r["visit_id"])
 
 
-def test_months_between_and_the_padded_window():
+def test_months_between():
     assert job.months_between(date(2026, 8, 15), date(2026, 11, 2)) == [
         "2026-08",
         "2026-09",
@@ -42,12 +42,11 @@ def test_months_between_and_the_padded_window():
         "2026-11",
     ]
     assert job.months_between(date(2026, 12, 1), date(2027, 1, 1)) == ["2026-12", "2027-01"]
-    assert job.read_window("2026-11") == ("2026-10-30", "2026-12-02")
 
 
 def test_visit_across_the_month_edge_is_written_once_to_its_arrival_month(spark, lake):
     std, out = lake
-    job.run_months(spark, std, ["2026-11"], out)  # sees 31 Oct in its padding, writes nothing of it
+    job.run_months(spark, std, ["2026-11"], out)  # reads 31 Oct too, writes nothing of it
     assert [r["mmsi"] for r in rows_of(spark, out)] == [219000103]
 
     job.run_months(spark, std, ["2026-10"], out)
@@ -58,7 +57,7 @@ def test_visit_across_the_month_edge_is_written_once_to_its_arrival_month(spark,
         (219000103, "2026-11"),
     ]
     edge = next(r for r in got if r["mmsi"] == 219000102)
-    assert edge["departure"] == datetime(2026, 11, 1, 1, 9)  # found whole thanks to the padding
+    assert edge["departure"] == datetime(2026, 11, 1, 1, 9)  # found whole: every day is read
     assert edge["quality"] == "complete"
     folders = sorted(p.name for p in Path(out).glob("month=*"))
     assert folders == ["month=2026-10", "month=2026-11"]

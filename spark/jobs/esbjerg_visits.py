@@ -3,10 +3,12 @@
     in   /lake/standardized/ais_positions/source=dma/day=<day>/   clean_dma.py
     out  /lake/curated/visits/month=<YYYY-MM>/                    Parquet, VISITS_SCHEMA
 
-The rules are in common/visits.py, the contract in docs/spark-milestones.md (V1). Every month
-that --from..--to touches is done whole: its days plus PAD_DAYS on each side are read, and the
-visits whose arrival is in the month are written. Writing uses dynamic partition overwrite, so
-running a month again replaces only that month.
+The rules are in common/visits.py, the contract in docs/spark-milestones.md (V1). Visits are
+found once over every day in the standardized table, so a stay is one visit however many months
+it spans, and "the window" of the rules is all the data: a visit is cut only at the first and
+last day there is. Then the visits arriving in the months that --from..--to touches are written,
+with dynamic partition overwrite, so running a month again replaces only that month. Its rows
+depend on the whole table: after loading new days, run every month again.
 
 Example:  spark-submit jobs/esbjerg_visits.py --from 2026-08-01 --to 2026-11-30
 Exit codes: 0 all months written, 1 failed (a month with no standardized days fails).
@@ -16,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
-from datetime import date, timedelta
+from datetime import date
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -39,31 +41,32 @@ def month_days(month: str) -> tuple[date, date]:
     return date(y, m, 1), date(y, m, calendar.monthrange(y, m)[1])
 
 
-def read_window(month: str, pad_days: int = V.PAD_DAYS) -> tuple[str, str]:
-    """First and last day to read for a month: the month plus pad_days on each side."""
-    first, last = month_days(month)
-    pad = timedelta(days=pad_days)
-    return (first - pad).isoformat(), (last + pad).isoformat()
+def lake_days(std: DataFrame) -> list[str]:
+    """Every day the standardized table has, in order."""
+    return sorted(r["day"] for r in std.select("day").distinct().collect())
 
 
-def visits_for_month(std: DataFrame, month: str, pad_days: int = V.PAD_DAYS) -> DataFrame:
-    """The visits that arrive in `month`, found in the month's rows and the padding around it."""
-    lo, hi = read_window(month, pad_days)
-    first, last = (d.isoformat() for d in month_days(month))
-    days = [
-        r["day"] for r in std.where(F.col("day").between(lo, hi)).select("day").distinct().collect()
-    ]
-    if not any(first <= d <= last for d in days):
-        raise ValueError(f"no standardized days in {month}")
-    found = V.find_visits(std.where(F.col("day").between(lo, hi)), days)
-    return found.where(F.col("month") == month)
+def visits_for_months(std: DataFrame, months: list[str]) -> DataFrame:
+    """The visits that arrive in `months`, found over every day of `std`.
+
+    Reading every day, not just the months and a margin around them, is what keeps a stay from
+    being counted twice: with a margin, a ship silent at the start of a month's margin and still
+    inside became a new "already inside" visit in that month, while the month before counted the
+    same messages as its own open visit. docs/decisions.md has the trade-off.
+    """
+    days = lake_days(std)
+    for month in months:
+        first, last = (d.isoformat() for d in month_days(month))
+        if not any(first <= d <= last for d in days):
+            raise ValueError(f"no standardized days in {month}")
+    return V.find_visits(std, days).where(F.col("month").isin(months))
 
 
-def write_month(visits: DataFrame, out: str) -> None:
-    """Replace the month partition(s) in `visits`, leave every other month alone."""
+def write_months(visits: DataFrame, out: str) -> None:
+    """Replace the month partitions in `visits` (one file each), leave every other month alone."""
     (
-        visits.repartition(1)
-        .sortWithinPartitions("arrival", "mmsi")
+        visits.repartition("month")
+        .sortWithinPartitions("month", "arrival", "mmsi")
         .write.mode("overwrite")
         .option("partitionOverwriteMode", "dynamic")
         .partitionBy("month")
@@ -77,8 +80,8 @@ def read_visits(spark: SparkSession, out: str) -> DataFrame:
 
 
 def run_months(spark: SparkSession, std: DataFrame, months: list[str], out: str) -> None:
+    write_months(visits_for_months(std, months), out)
     for month in months:
-        write_month(visits_for_month(std, month), out)
         got = read_visits(spark, out).where(F.col("month") == month)
         counts = {r["quality"]: r["count"] for r in got.groupBy("quality").count().collect()}
         total = sum(counts.values())
