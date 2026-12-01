@@ -6,7 +6,7 @@ No Cassandra is needed: a fake session records what the job sends.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -85,8 +85,8 @@ def test_rows_come_out_in_contract_order_with_utc_timestamps(spark):
 
     assert len(rows[0]) == len(V.VISITS_COLUMNS)
     first = dict(zip(V.VISITS_COLUMNS, rows[0], strict=True))
-    assert first["arrival"] == datetime(2026, 10, 1, 6, 10, tzinfo=UTC)
-    assert first["departure"] == datetime(2026, 10, 1, 14, 40, tzinfo=UTC)
+    assert first["arrival"] == datetime(2026, 10, 1, 6, 10, tzinfo=timezone.utc)
+    assert first["departure"] == datetime(2026, 10, 1, 14, 40, tzinfo=timezone.utc)
     assert first["stay_min"] == 510.0
     second = dict(zip(V.VISITS_COLUMNS, rows[1], strict=True))
     assert second["departure"] is None
