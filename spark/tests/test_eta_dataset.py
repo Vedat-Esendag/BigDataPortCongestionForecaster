@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -218,11 +219,77 @@ def _training_table(spark: SparkSession, arrivals: int = 30):
         "lead_bucket int, lat double, lon double, distance_to_port_nm double, sog double, "
         "sog_mean_30min double, cog double, length double, draught double, "
         "broadcast_minutes_to_arrival double, hour_of_day double, day_of_week double, "
-        "type string, nav string, large boolean, eta_broadcast timestamp, eta_sent_ts timestamp, "
-        "distance_speed_minutes double, minutes_to_arrival double, delay_minutes double, "
-        "month string"
+        "distance_speed_minutes double, minutes_since_departure double, "
+        "closing_speed_kn double, closing_minutes double, "
+        "type string, nav string, wind_speed_kn double, wind_gust_kn double, "
+        "wave_height_m double, wave_period_s double, "
+        "large boolean, eta_broadcast timestamp, eta_sent_ts timestamp, "
+        "minutes_to_arrival double, delay_minutes double, month string"
     )
     return spark.createDataFrame([tuple(r[c] for c in eta.OUTPUT_COLUMNS) for r in rows], schema)
+
+
+def test_residual_target_learns_the_correction_to_distance_speed(spark):
+    """Every ship takes 20 min longer than distance / speed: the residual model gets that right,
+    and its predictions come back in minutes, not as a correction."""
+    from training import train_eta
+
+    data = _training_table(spark, arrivals=40).withColumn(
+        "minutes_to_arrival", F.col("distance_speed_minutes") + 20.0
+    )
+    model = train_eta.fit_model(data, "minutes_to_arrival", target="residual")
+    out = train_eta.predict(model, data, "residual").select(
+        (F.col("prediction") - F.col("minutes_to_arrival")).alias("err")
+    )
+
+    assert max(abs(r.err) for r in out.collect()) < 1.0
+
+
+def test_near_port_switch_only_answers_ships_heading_in_close(spark):
+    """Heading in and close: distance / closing speed. Too far, too slow, sailing away or no
+    heading known: the model's answer stays."""
+    from training import train_eta
+
+    data = _training_table(spark, arrivals=40)
+    model = train_eta.fit_model(data, "minutes_to_arrival")
+    probe = spark.createDataFrame(
+        [
+            (1, 40.0, 8.0),  # heading in, 40 min out: switched
+            (2, 300.0, 8.0),  # heading in, but 5 h out: model
+            (3, 40.0, 1.0),  # creeping: model
+            (4, 2880.0, -9.0),  # sailing away: model
+            (5, None, None),  # no course: model
+        ],
+        "id int, closing_minutes double, closing_speed_kn double",
+    )
+    rows = (
+        data.limit(5)
+        .drop("closing_minutes", "closing_speed_kn")
+        .withColumn("id", F.monotonically_increasing_id().cast("int") % 5 + 1)
+    )
+    rows = rows.join(probe, "id")
+
+    plain = {r.id: r.prediction for r in train_eta.predict(model, rows).collect()}
+    switched = {r.id: r.prediction for r in train_eta.predict(model, rows, switch=True).collect()}
+
+    assert switched[1] == 40.0
+    assert all(switched[i] == plain[i] for i in (2, 3, 4, 5))
+
+
+def test_residual_target_needs_minutes_to_arrival(spark):
+    from training import train_eta
+
+    with pytest.raises(ValueError, match="residual"):
+        train_eta.fit_model(_training_table(spark), "delay_minutes", target="residual")
+
+
+def test_baseline_is_capped_for_ships_lying_still(spark):
+    from training import train_eta
+
+    df = spark.createDataFrame([(30.0,), (1e6,), (None,)], "distance_speed_minutes double")
+    got = [r.b for r in df.select(train_eta.baseline().alias("b")).collect()]
+
+    assert got == [30.0, train_eta.BASELINE_CAP_MIN, train_eta.BASELINE_CAP_MIN]
 
 
 def test_training_path_fits_scores_and_saves_a_complete_version(spark, tmp_path: Path):
@@ -261,9 +328,125 @@ def test_training_path_fits_scores_and_saves_a_complete_version(spark, tmp_path:
     assert metadata["label"] == "minutes_to_arrival"
 
 
-def test_build_works_on_the_arrivals_analysis_output(spark):
-    """End to end on standardized rows: the R1 arrival rules, then the training table."""
+def _std_rows(r1, track: list[tuple[datetime, tuple[float, float]]], mmsi: str, shiptype: str):
+    rows = []
+    for k, (ts, pos) in enumerate(track):
+        row = {c: None for c in r1.STANDARDIZED_SCHEMA.fieldNames()}
+        row.update(
+            ts=ts,
+            mobile="Class A",
+            mmsi=mmsi,
+            lat=pos[0],
+            lon=pos[1],
+            sog=0.0 if pos == IN_HARBOUR else 10.0,
+            name="SHIP",
+            shiptype=shiptype,
+            length=150.0,
+            draught=8.0,
+            day=ts.strftime("%Y-%m-%d"),
+            line_no=k,
+            chunk=0,
+        )
+        rows.append(row)
+    return rows
+
+
+def test_every_visit_is_an_arrival_and_harbour_craft_are_left_out(spark):
+    """Two visits of one ship on consecutive days both count; a pilot boat and a ship already
+    inside at the start do not."""
     from common import esbjerg_r1 as r1
+    from common import visits as V
+
+    day1, day2 = datetime(2026, 10, 3, 12), datetime(2026, 10, 4, 12)
+
+    def visit(arrival):  # 2 h at sea, then 3 h inside, then back out at sea
+        t0 = arrival - timedelta(hours=2)
+        return [
+            (t0 + timedelta(minutes=10 * k), SEA if k < 12 else IN_HARBOUR if k < 30 else SEA)
+            for k in range(36)
+        ]
+
+    in_at_start = [(day1 + timedelta(minutes=10 * k), IN_HARBOUR) for k in range(30)]
+    in_at_start += [(day1 + timedelta(hours=6), SEA)]
+    rows = (
+        _std_rows(r1, visit(day1) + visit(day2), "219000001", "Cargo")
+        + _std_rows(r1, visit(day1), "219000002", "Pilot")
+        + _std_rows(r1, in_at_start, "219000003", "Cargo")
+    )
+    std = spark.createDataFrame(rows, r1.STANDARDIZED_SCHEMA)
+    days = ["2026-10-03", "2026-10-04"]
+
+    arrivals = eta.arrivals_from_visits(V.find_visits(std, days)).collect()
+
+    assert sorted((r.mmsi, r.arrival) for r in arrivals) == [
+        ("219000001", day1),
+        ("219000001", day2),
+    ]
+    assert {r.type for r in arrivals} == {"Cargo"}
+    # the second visit knows when the ship left after the first: its last inside row, 14:50
+    by_arrival = {r.arrival: r for r in arrivals}
+    assert by_arrival[day1].previous_departure is None
+    assert by_arrival[day2].previous_departure == day1 + timedelta(hours=2, minutes=50)
+
+
+def test_bearing_to_port_points_the_right_way(spark):
+    # Esbjerg's centre is north-east of SEA, due north of a point south of it
+    df = spark.createDataFrame(
+        [SEA, (PORT.center_lat - 0.5, PORT.center_lon)], "lat double, lon double"
+    )
+    got = [
+        r.b
+        for r in df.select(
+            eta.bearing_to_port_deg(F.col("lat"), F.col("lon"), PORT).alias("b")
+        ).collect()
+    ]
+    assert 30 < got[0] < 80
+    assert got[1] == pytest.approx(0.0, abs=0.01)
+
+
+def test_a_ship_sailing_away_is_not_closing_in(spark):
+    """Same place and speed: heading for the port closes in at about sog, heading away does not,
+    and closing_minutes then falls back to the cap."""
+    df = spark.createDataFrame(
+        [(10.0, 90.0, 60.0, 30.0), (10.0, 240.0, 60.0, 30.0), (None, None, 60.0, 30.0)],
+        "sog double, cog double, bearing double, distance double",
+    )
+    closing = eta.closing_speed_kn(F.col("sog"), F.col("cog"), F.col("bearing"))
+    rows = df.select(
+        closing.alias("c"), eta.closing_minutes(F.col("distance"), closing).alias("m")
+    ).collect()
+
+    assert rows[0].c == pytest.approx(10.0 * math.cos(math.radians(30)))
+    assert rows[0].m == pytest.approx(30.0 / rows[0].c * 60.0)
+    assert rows[1].c == pytest.approx(-10.0)
+    assert rows[1].m == eta.CLOSING_CAP_MIN
+    assert rows[2].c is None
+    assert rows[2].m == eta.CLOSING_CAP_MIN
+
+
+def test_minutes_since_departure_is_counted_from_the_last_departure(spark):
+    left = ARRIVAL - timedelta(hours=10)
+    arrivals = spark.createDataFrame(
+        [(1, "219000001", "SHIP", "HSC", 25.0, False, ARRIVAL, left)],
+        ARRIVAL_DDL + ", previous_departure timestamp",
+    )
+    snaps = eta.snapshots(_positions(spark, _approach("219000001", ARRIVAL, 2)), arrivals, PORT)
+
+    last = snaps.orderBy("lead_bucket").first()
+    assert last.minutes_since_departure == pytest.approx(10 * 60 - 10)  # 10 min before arrival
+
+    without = eta.snapshots(
+        _positions(spark, _approach("219000001", ARRIVAL, 2)),
+        _arrivals(spark, [(1, "219000001", "SHIP", "HSC", 25.0, False, ARRIVAL)]),
+        PORT,
+    )
+    assert without.first().minutes_since_departure is None
+
+
+def test_build_works_on_the_visits(spark):
+    """End to end on standardized rows: the visits, then the training table."""
+    from common import esbjerg_r1 as r1
+    from common import visits as V
 
     arrival = datetime(2026, 10, 3, 12, 0)
     rows = []
@@ -293,7 +476,7 @@ def test_build_works_on_the_arrivals_analysis_output(spark):
     days = ["2026-10-03"]
 
     positions = r1.class_a_thinned(std, days)
-    arrivals, _, _ = r1.detect(positions)
+    arrivals = eta.arrivals_from_visits(V.find_visits(std, days))
     table = eta.build(positions, arrivals, r1.eta_messages(std, days), PORT)
     out = table.orderBy("lead_bucket").collect()
 

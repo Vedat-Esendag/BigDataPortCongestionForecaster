@@ -3,8 +3,10 @@
 Reads  /lake/standardized/ais_positions/source=<source>  (and its quarantine, for ETAs only)
 Writes /lake/curated/eta_training/month=<yyyy-MM>/  Parquet, common.eta_dataset.OUTPUT_COLUMNS
 
-Arrivals are found with the same rules as the arrivals analysis (common.esbjerg_r1.detect), so
-"arrival" means the same thing in the analysis and in the model. The days come either from the
+Arrivals are the visits of common.visits (the same visits the dashboard shows), so a ship that
+comes back counts again; eta_dataset.arrivals_from_visits says which visits are left out. The
+visits read only the days given, so a ship already inside on the first day is left out, and a
+stay is not joined across a gap in the days. The days come either from the
 October day list (--days-file, source portarea) or from a range (--from/--to, source dma, or
 dma_history for the wider history box).
 Months that are written are replaced completely; other months stay.
@@ -24,6 +26,8 @@ from pyspark.sql import functions as F
 
 from common import esbjerg_r1 as r1
 from common import eta_dataset as eta
+from common import visits as V
+from common import weather as wx
 from common.config import get_port, lake_path, load_ports
 
 
@@ -45,6 +49,11 @@ def main() -> None:
     p.add_argument("--every-minutes", type=int, default=eta.DEFAULT_EVERY_MINUTES)
     p.add_argument("--max-lead-hours", type=int, default=eta.DEFAULT_MAX_LEAD_HOURS)
     p.add_argument("--output", default=lake_path("curated", "eta_training"))
+    p.add_argument(
+        "--weather-dir",
+        help="folder with Open-Meteo wind.json and waves.json (common/weather.py); "
+        "without it the weather columns are null",
+    )
     args = p.parse_args()
 
     if args.start and args.end:
@@ -65,9 +74,14 @@ def main() -> None:
         F.col("day").isin(days)
     )
     positions = r1.class_a_thinned(std, days).persist(StorageLevel.MEMORY_AND_DISK)
-    arrivals, _, _ = r1.detect(positions)
-    arrivals = arrivals.persist()
+    visits = V.find_visits(std, days).persist(StorageLevel.MEMORY_AND_DISK)
+    arrivals = eta.arrivals_from_visits(visits).persist()
+    print(f"[eta] visits {visits.count():,}, used as arrivals {arrivals.count():,}")
     etas = r1.eta_messages(std.unionByName(quar.drop("reject_reason")), days)
+    weather = None
+    if args.weather_dir:
+        base = args.weather_dir.rstrip("/")
+        weather = wx.read_open_meteo(spark, f"{base}/wind.json", f"{base}/waves.json")
 
     table = eta.build(
         positions,
@@ -76,6 +90,7 @@ def main() -> None:
         port,
         every_minutes=args.every_minutes,
         max_lead_hours=args.max_lead_hours,
+        weather=weather,
     ).persist(StorageLevel.MEMORY_AND_DISK)
 
     n_arrivals = arrivals.count()
@@ -96,6 +111,16 @@ def main() -> None:
             f"[eta]   {row['prediction']:<30} bucket {bucket!s:>4}  n {row['n']:>8,}"
             f"  MAE {row['mae_min']:>9.1f}  median {row['median_ae_min']:>9.1f}"
         )
+    if weather is not None:
+        with_wx = table.where(F.col("wave_height_m").isNotNull()).count()
+        print(f"[eta] snapshots with weather {with_wx:,} of {n_rows:,}")
+        print("[eta] medians per wave height at the snapshot, minutes:")
+        for row in wx.delay_by_waves(table).collect():
+            print(
+                f"[eta]   {row['waves']:<9} arrivals {row['arrivals']:>6,}"
+                f"  crew ETA late by {row['crew_eta_late_min']!s:>7}"
+                f"  slower than distance/speed by {row['slower_than_distance_speed_min']!s:>7}"
+            )
     spark.stop()
 
 
