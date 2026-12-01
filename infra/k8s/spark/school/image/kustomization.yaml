@@ -3,12 +3,12 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 # >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`.
-# The tag is the git commit it was built from (91da1bd, digest
-# sha256:31ec3d1179312cb3169e59200306b64d0e4db44e7976f20281322ee0d92e7298). To move to a new
+# The tag is the git commit it was built from (ce054a9, digest
+# sha256:80d8bb375b6e8de2a7daf61bc02c8496e2b23d63688257d9d689c3239a3daaa0). To move to a new
 # build, push it and change newTag here; the replacements copy it to the executors. Applying
 # ../ after a change restarts both recorders (they resume from their checkpoints).
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
-    newTag: 91da1bd
+    newTag: ce054a9
 # <<< IMAGE
