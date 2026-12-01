@@ -18,13 +18,18 @@ from api.stores import in_range
 router = APIRouter(tags=["visits"])
 
 # A departure inside the range can belong to a ship that arrived before it. Visits arriving up
-# to this long before `from` are read too, so their departures are counted.
-DEPARTURE_LOOKBACK = timedelta(days=31)
+# to this long before `from` are read too, so their departures are counted. A stay is one visit
+# however long it lasts (the visits job reads every day, #48), and the data covers August to
+# November, so 120 days reaches back to the first month.
+DEPARTURE_LOOKBACK = timedelta(days=120)
 
 From = Annotated[datetime | None, Query(alias="from", description="Start, inclusive (UTC)")]
 To = Annotated[datetime | None, Query(alias="to", description="End, exclusive (UTC)")]
 Port = Annotated[
     str | None, Query(description="Port id from config/ports.yaml. Default: the first")
+]
+Large = Annotated[
+    bool | None, Query(description="true: only large ships (merchant calls), false: only small")
 ]
 
 
@@ -54,6 +59,7 @@ async def list_visits(
     port: Port = None,
     quality: Quality | None = None,
     ship_type: str | None = None,
+    large: Large = None,
 ) -> list[Visit]:
     """Visits with an arrival in the range, oldest first, each with its quality."""
     start, end = _range(start, end)
@@ -63,6 +69,7 @@ async def list_visits(
         for v in visits
         if (quality is None or v.quality == quality)
         and (ship_type is None or v.ship_type == ship_type)
+        and (large is None or v.large == large)
     ]
 
 
@@ -73,6 +80,7 @@ async def movements(
     end: To = None,
     port: Port = None,
     bucket: Literal["day", "hour"] = "day",
+    large: Large = None,
 ) -> list[MovementBucket]:
     """Arrivals and departures per day or hour in the range, counted per quality value.
 
@@ -94,6 +102,8 @@ async def movements(
         return rows[key]
 
     for v in visits:
+        if large is not None and v.large != large:
+            continue
         if in_range(v.arrival, start, end):
             counts = row(v.arrival).arrivals
             setattr(counts, v.quality, getattr(counts, v.quality) + 1)
