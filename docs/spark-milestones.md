@@ -17,7 +17,7 @@ Each milestone: plan, implement, show real output, review, commit.
 | R2 | Method fixes: repeat visits, ETA at a fixed lead time, the R1 decisions to review | Planned |
 | R3 | Fresh full DMA days, cut to Esbjerg in Spark, then the R1 pipeline on them | Planned |
 | D1 | DMA days into the lake: loader and cleaning job (#10) | Built, one day proven locally (27 Nov) |
-| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | In progress |
+| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | Done on school, 3 Dec: 2,232 visits, Aug to Nov 2026 |
 | PR | One pull request to `main` | After S3a and S4, or once S3b runs |
 
 ## S1a: Fix the Spark image (done)
@@ -716,3 +716,59 @@ leaving an old partition in place. A month's visits depend on every day of data,
 days are loaded every month has to be run again. `scripts/check_visits.py` fails a table mixed
 from runs over different days: a visit with no departure must be the ship's last, and a visit
 "already inside at window start" its first.
+
+### August to November 2026 on the school cluster (3 Dec)
+
+`make k8s-visits FROM=2026-08-01 TO=2026-11-30` with `spark-jobs:1d621a9` (#48, #50), which
+reads every standardized day: the 119 cleaned DMA days, 2026-08-01 to 2026-11-27 (`source=dma`).
+The Job took 3 min 21 s, with 2 executors, 0 lost tasks and 0 OOM, and the driver exited 0
+(driver logs in `data/logs/dma/`, not in git).
+
+| Month | Visits | Complete | Incomplete | Ambiguous |
+|---|---|---|---|---|
+| 2026-08 | 751 | 637 | 92 | 22 |
+| 2026-09 | 537 | 512 | 11 | 14 |
+| 2026-10 | 473 | 435 | 19 | 19 |
+| 2026-11 | 471 | 394 | 65 | 12 |
+| **Total** | **2,232** | **1,978** | **187** | **67** |
+
+`scripts/check_visits.py` on a local copy of the four Parquet files (the same bytes as on HDFS)
+finds 0 failures for every rule: 2,232 distinct `visit_id`; `month` is the month of `arrival`;
+`visit_id` is `<mmsi>-<arrival>`; `departure` is never before `arrival`; `stay_min` is
+`departure - arrival`; every empty `departure` is `incomplete`; quality and `quality_reason`
+agree with the rules; no required column is empty; every visit has a message inside the harbour;
+no ship has two visits that overlap; a visit "already inside at window start" is the ship's first,
+and a visit with no departure its last. With `--against`, all four months have the same rows as a
+local run of the same code on the same 119 days.
+
+The same table is in Cassandra: `make k8s-load-cassandra` (#52) wrote 2,232 rows to
+`visits_by_port_month` and to `stays_by_vessel`, and `visits_by_port_month` holds 751, 537, 473
+and 471 rows for the four months.
+
+**Against the first run (1 Dec, `spark-jobs:ce054a9`, each month read with 2 days of padding):**
+that run had 2,284 visits. The 52 it has and this run doesn't are all "already inside at window
+start": the second half of a stay that the padding cut in two (see Months and reruns above). This
+run has no visit the first one lacks. 76 visits are in both and gained a departure, because a
+stay now ends where the ship is seen leaving, however long it is: 46 of them are now complete, 13
+ambiguous, and 17 stay incomplete because they began before the data. Three ships as examples:
+ESVAGT FRB 72 (219016601), inside from 18 August to the end of the data, was four visits (one per
+month) and is one; FRB 58 (219012478) was two and is one; ESVAGT FRB 106 (219030123) was three and
+is one.
+
+Reasons: of the 187 incomplete visits, 58 are "already inside at window start; no exit seen
+before window end", 53 "already inside at window start" and 76 "no exit seen before window end".
+Of the 67 ambiguous ones, 60 have a gap over 6 h and 7 a stay under 10 min. Complete stays run
+from 11 min to 2,113 h (median 13.6 h); 15 are longer than 591 h, the longest the first run could
+find.
+
+What the numbers show about the method:
+- **August and November are cut by the data:** August starts with ships already in the harbour
+  on 1 August (86 visits "already inside at window start"), and November ends on the 27th (65
+  visits with no exit), so both have more incomplete visits than September and October.
+- **"Already inside at window start" after August** (25 visits in September to November) are
+  ships whose first message in all the data is inside the harbour, most likely AIS switched on at
+  the quay. A reason like "first seen inside the harbour" would describe these better.
+- **Most visits are harbour craft:** Cargo 463, Pilot 411, Other 319, HSC 312, SAR 133,
+  Dredging 121, Undefined 87, Port tender 83. `large` picks out the merchant calls: 668 of the
+  2,232 visits.
+- **`block` is 0 for every visit:** no day is missing from 1 August to 27 November.
