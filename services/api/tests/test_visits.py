@@ -10,6 +10,9 @@ import json
 import re
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
+from api.main import create_app
 from api.models import Visit
 from api.settings import DEFAULT_FIXTURE
 
@@ -77,6 +80,16 @@ def test_open_visits_have_no_departure_and_say_why(client):
     assert all(v["quality_reason"] for v in open_visits)
 
 
+def test_visits_filter_on_large(client):
+    large = client.get("/visits", params={"large": "true"}).json()
+    small = client.get("/visits", params={"large": "false"}).json()
+
+    assert len(large) == 5
+    assert all(v["large"] for v in large)
+    assert len(small) == 11
+    assert not any(v["large"] for v in small)
+
+
 # ---------------------------------------------------------------- /movements
 
 
@@ -101,6 +114,40 @@ def test_movements_count_departures_of_ships_that_arrived_before_the_range(clien
     assert rows[0]["arrivals"] == zero(complete=2, ambiguous=1)
     # Two of these ships arrived on 1 October: their departures still count on the 2nd.
     assert rows[0]["departures"] == zero(complete=4, ambiguous=1)
+
+
+def test_movements_filter_on_large(client):
+    days = {r["bucket"]: r for r in client.get("/movements", params={"large": "true"}).json()}
+
+    assert days["2026-10-01"]["arrivals"] == zero(complete=2)
+    assert days["2026-10-04"]["arrivals"] == zero(incomplete=1)
+    total_arrivals = sum(sum(d["arrivals"].values()) for d in days.values())
+    total_departures = sum(sum(d["departures"].values()) for d in days.values())
+    assert (total_arrivals, total_departures) == (5, 4)  # 538007000 was never seen leaving
+
+
+def test_movements_count_the_departure_of_a_stay_that_began_months_before(tmp_path, monkeypatch):
+    # A stay is one visit however long it is (#48), so a ship that arrived in August can leave
+    # in October. Its departure must still count in October.
+    row = json.loads(DEFAULT_FIXTURE.read_text())[0] | {
+        "visit_id": "219000999-2026-08-03T10:00:00Z",
+        "mmsi": 219000999,
+        "arrival": "2026-08-03T10:00:00Z",
+        "departure": "2026-10-02T12:00:00Z",
+        "stay_min": 86520.0,
+        "quality": "complete",
+        "quality_reason": None,
+        "month": "2026-08",
+    }
+    fixture = tmp_path / "visits.json"
+    fixture.write_text(json.dumps([row]))
+    monkeypatch.setenv("VISITS_FIXTURE", str(fixture))
+    day = {"from": "2026-10-02T00:00:00Z", "to": "2026-10-03T00:00:00Z"}
+
+    with TestClient(create_app()) as client:
+        rows = client.get("/movements", params=day).json()
+
+    assert rows == [{"bucket": "2026-10-02", "arrivals": zero(), "departures": zero(complete=1)}]
 
 
 def test_movements_per_hour(client):
