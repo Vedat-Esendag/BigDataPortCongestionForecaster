@@ -22,7 +22,14 @@ fi
 
 CONNECT_URL="${CONNECT_URL:-http://localhost:8083}"
 VALIDATE_ONLY=0
-[[ "${1:-}" == "--validate-only" ]] && VALIDATE_ONLY=1
+WEATHER_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --validate-only) VALIDATE_ONLY=1 ;;
+    --weather-only) WEATHER_ONLY=1 ;;
+    *) echo "usage: $0 [--validate-only] [--weather-only]" >&2; exit 2 ;;
+  esac
+done
 
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
@@ -48,6 +55,9 @@ curl -fsS "$CONNECT_URL/connectors" >/dev/null || { echo "Kafka Connect is not r
 
 failed=0
 while IFS=$'\t' read -r name class file; do
+  if [[ "$WEATHER_ONLY" -eq 1 && "$name" != open-meteo-* && "$name" != dmi-* ]]; then
+    continue
+  fi
   validate_out="$OUT/$name.validate.json"
   curl -fsS -X PUT -H 'Content-Type: application/json' --data @"$file" \
     "$CONNECT_URL/connector-plugins/$class/config/validate" >"$validate_out" \
