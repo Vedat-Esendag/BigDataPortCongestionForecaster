@@ -19,7 +19,7 @@ INVALID_DOCUMENTS = Counter(
 
 
 class StoreUnavailable(Exception):
-    """Redis or Cassandra can't be reached. The API turns this into HTTP 503.
+    """The visits store (Cassandra) can't be reached. The API turns this into HTTP 503.
 
     503 rather than 500 tells the dashboard (and Kubernetes) that this is temporary and that
     nothing is wrong with the request itself.
@@ -36,7 +36,7 @@ def parse_documents[Model: BaseModel](
 ) -> list[Model]:
     """Turn stored records into response models, skipping the ones that don't fit.
 
-    One broken record (a missing field, a wrong type) should not take down the whole ship list.
+    One broken record (a missing field, a wrong type) should not take down the whole list.
     It is skipped, logged and counted in api_invalid_documents_total. The project rule is that
     bad records are counted, never silently dropped.
     """

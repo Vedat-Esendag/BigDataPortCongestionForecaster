@@ -1,25 +1,18 @@
-"""Every route answers, with fake stores in place of Redis and Cassandra (see conftest.py)."""
+"""Health, readiness, ports, metrics, and what happens when the store is down."""
 
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime
+
 import pytest
-from conftest import FakeHistory, FakeLiveStore, outlook_doc, ship_doc
+from conftest import DownStore
 from fastapi.testclient import TestClient
 
 from api.main import create_app
-
-
-def make_client(live: FakeLiveStore | None = None, history: FakeHistory | None = None):
-    app = create_app()
-    app.state.live = live or FakeLiveStore()
-    app.state.history = history or FakeHistory()
-    return TestClient(app)
-
-
-@pytest.fixture
-def client():
-    with make_client() as test_client:
-        yield test_client
+from api.settings import load_settings
+from api.stores import create_store
+from api.stores.cassandra import CassandraStore, _month_overlaps
 
 
 def test_health(client):
@@ -36,91 +29,95 @@ def test_ports_come_from_the_config_file(client):
     assert ports[0]["center"] == {"lat": 55.47, "lon": 8.43}
 
 
-def test_empty_stores_give_empty_results(client):
-    assert client.get("/ships", params={"port": "dkebj"}).json() == []
-    assert client.get("/outlook", params={"port": "dkebj"}).json() == {"port": "dkebj", "slots": []}
-    day = {"port": "dkebj", "day": "2026-10-01"}
-    assert client.get("/history/ships", params=day).json() == []
-    assert client.get("/history/outlook", params=day).json() == []
+def test_ready_on_the_fixture_store(client):
+    response = client.get("/ready")
 
-
-def test_ships_and_outlook_come_from_redis():
-    live = FakeLiveStore(ships=[ship_doc(219000001)], slots=[outlook_doc()])
-    with make_client(live=live) as client:
-        ships = client.get("/ships", params={"port": "dkebj"}).json()
-        outlook = client.get("/outlook", params={"port": "dkebj"}).json()
-        one = client.get("/ships/219000001")
-
-    assert [s["mmsi"] for s in ships] == [219000001]
-    # Epoch milliseconds from Redis come out as ISO timestamps in UTC.
-    assert ships[0]["predicted_eta"] == "2026-11-16T16:00:00Z"
-    assert ships[0]["processing_time"] == "2026-11-16T13:00:00Z"
-    assert outlook["slots"][0]["expected_arrivals"] == 4
-    assert one.status_code == 200
-
-
-def test_history_comes_from_cassandra_with_the_requested_limit():
-    history = FakeHistory(ships=[ship_doc(219000001), ship_doc(219000002)])
-    with make_client(history=history) as client:
-        query = {"port": "dkebj", "day": "2026-11-16", "limit": 1}
-        rows = client.get("/history/ships", params=query)
-
-    assert len(rows.json()) == 1
-    assert history.calls == [("ships", "dkebj", "2026-11-16", 1)]
-
-
-def test_unknown_port_and_unknown_ship_are_404(client):
-    assert client.get("/ships", params={"port": "zzzzz"}).status_code == 404
-    assert client.get("/ships/219000001").status_code == 404
-
-
-def test_bad_day_and_bad_limit_are_rejected(client):
-    bad_day = {"port": "dkebj", "day": "yesterday"}
-    assert client.get("/history/ships", params=bad_day).status_code == 422
-    too_many = {"port": "dkebj", "day": "2026-11-16", "limit": 100000}
-    assert client.get("/history/ships", params=too_many).status_code == 422
+    assert (response.status_code, response.json()) == (200, {"store": "fixture", "ready": True})
 
 
 def test_a_store_that_is_down_gives_503_not_500():
-    with make_client(live=FakeLiveStore(down=True), history=FakeHistory(down=True)) as client:
-        ships = client.get("/ships", params={"port": "dkebj"})
-        old = client.get("/history/ships", params={"port": "dkebj", "day": "2026-11-16"})
+    app = create_app()
+    app.state.store = DownStore()
+    with TestClient(app) as client:
+        visits = client.get("/visits")
+        ready = client.get("/ready")
+        ports = client.get("/ports")
 
-    assert ships.status_code == 503
-    assert ships.json()["store"] == "redis"
-    assert old.status_code == 503
-    assert old.json()["store"] == "cassandra"
-
-
-def test_ready_depends_on_redis_only():
-    with make_client(history=FakeHistory(down=True)) as client:
-        up = client.get("/ready")
-    with make_client(live=FakeLiveStore(down=True)) as client:
-        down = client.get("/ready")
-
-    assert (up.status_code, up.json()) == (200, {"redis": True, "cassandra": False})
-    assert down.status_code == 503
-
-
-def test_websocket_says_hello_and_answers_ping(client):
-    with client.websocket_connect("/ws") as socket:
-        assert socket.receive_json() == {"type": "hello", "ports": ["dkebj"]}
-        socket.send_text("ping")
-        assert socket.receive_text() == "pong"
-
-
-def test_websocket_subscribe_to_a_port(client):
-    with client.websocket_connect("/ws") as socket:
-        socket.receive_json()  # hello
-        socket.send_json({"type": "subscribe", "port": "dkebj"})
-        assert socket.receive_json() == {"type": "subscribed", "port": "dkebj"}
-        socket.send_json({"type": "subscribe", "port": "zzzzz"})
-        assert socket.receive_json()["type"] == "error"
+    assert visits.status_code == 503
+    assert visits.json()["store"] == "cassandra"
+    assert (ready.status_code, ready.json()) == (503, {"store": "cassandra", "ready": False})
+    assert ports.status_code == 200  # /ports needs no store
 
 
 def test_metrics_are_exposed(client):
-    text = client.get("/metrics").text
+    assert "api_invalid_documents_total" in client.get("/metrics").text
 
-    assert "api_websocket_connections" in text
-    assert "api_live_feed_connected" in text
-    assert "api_invalid_documents_total" in text
+
+def test_visits_source_picks_the_store(monkeypatch):
+    monkeypatch.setenv("VISITS_SOURCE", "cassandra")
+    # Created without connecting: the API starts while Cassandra is still down.
+    assert isinstance(create_store(load_settings()), CassandraStore)
+
+    monkeypatch.setenv("VISITS_SOURCE", "redis")
+    with pytest.raises(ValueError, match="VISITS_SOURCE"):
+        load_settings()
+
+
+def utc(*parts: int) -> datetime:
+    return datetime(*parts, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("month", "start", "end", "expected"),
+    [
+        ("2026-10", None, None, True),
+        ("2026-10", utc(2026, 10, 15), None, True),
+        ("2026-09", utc(2026, 10, 1), None, False),
+        ("2026-10", None, utc(2026, 10, 1), False),  # the end is exclusive
+        ("2026-09", None, utc(2026, 10, 1), True),
+        ("2026-11", utc(2026, 10, 1), utc(2026, 11, 1, 0, 1), True),
+    ],
+)
+def test_which_months_a_range_reads(month, start, end, expected):
+    assert _month_overlaps(month, start, end) is expected
+
+
+def test_cassandra_store_reads_one_partition_per_month_in_the_range(monkeypatch):
+    monkeypatch.setenv("VISITS_SOURCE", "cassandra")
+    store = CassandraStore(load_settings())
+    calls = []
+
+    def fake_run(cql: str, params: tuple) -> list[dict]:
+        calls.append(params[:2])
+        if "DISTINCT" in cql:
+            return [{"port": "dkebj", "month": m} for m in ("2026-09", "2026-10", "2026-11")]
+        return [visit_row(params[1])]
+
+    monkeypatch.setattr(store, "_run", fake_run)
+    visits = asyncio.run(store.visits("dkebj", utc(2026, 10, 20), utc(2026, 11, 5)))
+
+    # The DISTINCT read first, then October and November; September is outside the range.
+    assert calls[1:] == [("dkebj", "2026-10"), ("dkebj", "2026-11")]
+    assert [v.month for v in visits] == ["2026-10", "2026-11"]
+
+
+def visit_row(month: str) -> dict:
+    """A row as the driver returns it: timestamps naive, but UTC. _run marks them before this."""
+    return {
+        "port": "dkebj",
+        "month": month,
+        "arrival": utc(2026, int(month[-2:]), 1, 6),
+        "mmsi": 219000123,
+        "visit_id": f"219000123-{month}-01T06:00:00Z",
+        "name": "NORDIC STAR",
+        "ship_type": "Cargo",
+        "length": 120.5,
+        "large": True,
+        "departure": None,
+        "stay_min": None,
+        "quality": "incomplete",
+        "quality_reason": "no exit seen before window end",
+        "messages": 10,
+        "max_gap_min": 4.0,
+        "block": 0,
+    }
