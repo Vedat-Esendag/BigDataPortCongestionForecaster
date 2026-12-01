@@ -187,9 +187,11 @@ def snapshots(
 ) -> DataFrame:
     """The last position in each `every_minutes` bucket before each arrival.
 
-    positions: mmsi, ts, lat, lon, sog, cog, nav, draught (the standardized columns).
-    arrivals:  block, mmsi, name, type, length, large, arrival (arrivals_from_visits), and
-               optionally previous_departure for minutes_since_departure.
+    positions: mmsi, ts, lat, lon, sog, cog, nav, draught, shiptype, length (the standardized
+               columns). type, length and large are what the ship had reported by the snapshot
+               (known_at). Without shiptype and length the arrival's type and length are used.
+    arrivals:  block, mmsi, name, arrival (arrivals_from_visits), optionally type and length,
+               and optionally previous_departure for minutes_since_departure.
     Only positions strictly before the arrival and at most `max_lead_hours` before it are used,
     none from before the ship's previous arrival, and none inside the harbour zone (the ship is
     still in port from an earlier visit there, not approaching).
@@ -199,10 +201,14 @@ def snapshots(
     previous = F.lag("arrival").over(Window.partitionBy("mmsi").orderBy("arrival"))
     if "previous_departure" not in arrivals.columns:
         arrivals = arrivals.withColumn("previous_departure", F.lit(None).cast("timestamp"))
-    a = arrivals.select(
-        "block", "mmsi", "name", "type", "length", "large", "arrival", "previous_departure"
-    ).withColumn("_previous_arrival", previous)
+    known = "shiptype" in positions.columns and "length" in positions.columns
+    a_cols = ["block", "mmsi", "name", "arrival", "previous_departure"]
+    a = arrivals.select(*a_cols, *([] if known else ["type", "length"])).withColumn(
+        "_previous_arrival", previous
+    )
     p = positions.select("mmsi", "ts", "lat", "lon", "sog", "cog", "nav", "draught")
+    if known:
+        p = p.join(known_at(positions), ["mmsi", "ts"], "left")
     lead_s = _seconds(F.col("arrival")) - _seconds(F.col("ts"))
     after_previous = F.col("_previous_arrival").isNull() | (
         F.col("ts") > F.col("_previous_arrival")
@@ -247,7 +253,29 @@ def snapshots(
             "closing_minutes",
             closing_minutes(F.col("distance_to_port_nm"), F.col("closing_speed_kn")),
         )
+        .withColumn("large", r1.large_ship(F.col("type"), F.col("length")))
     )
+
+
+def known_at(positions: DataFrame) -> DataFrame:
+    """mmsi, ts, type and length as the ship had reported them at or before ts.
+
+    The last type other than null or "Undefined" ("Undefined" if none yet) and the last
+    non-null length, so a snapshot never uses what the ship reports later on. The visits take
+    the most common type over all their days instead, which can come from after the snapshot.
+    """
+    so_far = (
+        Window.partitionBy("mmsi")
+        .orderBy("ts")
+        .rowsBetween(Window.unboundedPreceding, Window.currentRow)
+    )
+    told = F.when(F.col("shiptype") != "Undefined", F.col("shiptype"))
+    return positions.select(
+        "mmsi",
+        "ts",
+        F.coalesce(F.last(told, ignorenulls=True).over(so_far), F.lit("Undefined")).alias("type"),
+        F.last("length", ignorenulls=True).over(so_far).alias("length"),
+    ).dropDuplicates(["mmsi", "ts"])
 
 
 def with_broadcast_eta(snaps: DataFrame, etas: DataFrame) -> DataFrame:

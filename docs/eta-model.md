@@ -47,9 +47,13 @@ Four features carry most of the gain over the first version:
 - `closing_speed_kn`: how fast the ship gets closer to the port, which is SOG times the cosine of the angle between its course and the direction to the port. It's negative for a ship sailing away, such as one that just left.
 - `closing_minutes`: distance divided by closing speed, capped at 48 h for ships that aren't heading in.
 
-**No look-ahead.** The broadcast ETA is the last one the ship sent *at or before* the snapshot, and no more than 3 days earlier. A test checks that a later ETA is never used.
+**No look-ahead.** The broadcast ETA is the last one the ship sent *at or before* the snapshot, and no more than 3 days earlier. `type` and `length` are likewise the last ones the ship had reported by the snapshot (`known_at`), and `large` is derived from them. The visits use the most common type over all their days, which can come from later. Tests check both.
 
-**Baselines.** A model is only worth anything if it beats both baselines in the same lead bucket. The dataset job prints both baselines' errors. The training job writes the model's errors and both baselines' errors into the model metadata.
+**Days before the range.** The job also reads the days before each given day: 48 h for the snapshots plus 3 days for the ETAs. So an arrival early on the first day gets its full approach and the crew's earlier ETA. Only arrivals on the given days go into the table.
+
+**Months are replaced whole.** Every month the given days touch is deleted and written again, also when it gets no rows, so no stale rows survive.
+
+**Baselines.** A model is only worth anything if it beats both baselines in the same lead bucket. The dataset job prints both baselines' errors. The training job writes the model's errors and both baselines' errors into the model metadata. The crew's ETA only exists on some snapshots, so the model is also scored on just those rows (`<model>_on_eta_rows`). That is the number to compare with the crew's ETA.
 
 ## How to run it
 

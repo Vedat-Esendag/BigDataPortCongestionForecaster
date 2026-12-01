@@ -199,15 +199,23 @@ def residual_window(scored: DataFrame, label: str, coverage: float) -> tuple[flo
 def validation_errors(
     scored: DataFrame, label: str, name: str = "model_minutes_to_arrival"
 ) -> list[dict]:
-    """The model (as `name`) and both baselines on the same validation rows, in minutes."""
+    """The model (as `name`) and both baselines on the validation rows, in minutes.
+
+    The crew's ETA only has the rows where one was sent, so the model is also scored on just
+    those rows, as `<name>_on_eta_rows`: that one compares with the crew's ETA like for like.
+    """
     if label == "delay_minutes":
         # A predicted delay becomes a time to arrival by adding it to the crew's ETA.
         scored = scored.withColumn(name, F.col("broadcast_minutes_to_arrival") + F.col(PREDICTION))
     else:
         scored = scored.withColumn(name, F.col(PREDICTION))
+    on_eta_rows = f"{name}_on_eta_rows"
+    scored = scored.withColumn(
+        on_eta_rows, F.when(F.col("broadcast_minutes_to_arrival").isNotNull(), F.col(name))
+    )
     table = eta.baseline_errors(
         scored,
-        predictions=(name, "broadcast_minutes_to_arrival", "distance_speed_minutes"),
+        predictions=(name, on_eta_rows, "broadcast_minutes_to_arrival", "distance_speed_minutes"),
     )
     return [row.asDict() for row in table.collect()]
 
@@ -237,7 +245,7 @@ def compare_weather(
         for row in validation_errors(
             predict(model_wx, validation, target, switch), label, "model_with_weather"
         )
-        if row["prediction"] == "model_with_weather"
+        if row["prediction"].startswith("model_with_weather")
     ]
     return model_base, model_wx, errors, with_wx
 

@@ -309,10 +309,16 @@ def test_training_path_fits_scores_and_saves_a_complete_version(spark, tmp_path:
     overall = {r["prediction"]: r for r in errors if r["lead_bucket"] is None}
     assert set(overall) == {
         "model_minutes_to_arrival",
+        "model_minutes_to_arrival_on_eta_rows",
         "broadcast_minutes_to_arrival",
         "distance_speed_minutes",
     }
     assert overall["broadcast_minutes_to_arrival"]["mae_min"] == pytest.approx(30.0)
+    # Judged like for like with the crew's ETA: the same rows.
+    assert (
+        overall["model_minutes_to_arrival_on_eta_rows"]["n"]
+        == overall["broadcast_minutes_to_arrival"]["n"]
+    )
 
     root = tmp_path / "models"
     saved = train_eta.save_model(
@@ -486,3 +492,66 @@ def test_build_works_on_the_visits(spark):
     assert out[0].delay_minutes == pytest.approx(-60.0)  # it said 13:00 and came at 12:00
     assert out[0].type == "Cargo"
     assert out[0].month == "2026-10"
+
+
+def test_type_and_length_are_what_the_ship_had_reported_by_the_snapshot(spark):
+    # Undefined and no length while approaching; it reports Cargo, 120 m only after arriving.
+    rows = [
+        (*r, "Undefined" if k % 2 else None, None)
+        for k, r in enumerate(_approach("219000001", ARRIVAL, hours=2))
+    ]
+    rows.append(
+        ("219000001", ARRIVAL + timedelta(minutes=5), *SEA, 1.0, 90.0, None, 7.0, "Cargo", 120.0)
+    )
+    positions = spark.createDataFrame(rows, POSITION_DDL + ", shiptype string, length double")
+    arrivals = _arrivals(spark, [(1, "219000001", "A", "Cargo", 120.0, True, ARRIVAL)])
+
+    snaps = eta.snapshots(positions, arrivals, PORT).collect()
+
+    assert snaps
+    assert {(r.type, r.length, r.large) for r in snaps} == {("Undefined", None, False)}
+
+
+def test_type_is_the_last_one_reported_before_the_snapshot(spark):
+    rows = _approach("219000001", ARRIVAL, hours=2)
+    rows = [(*r, "Tanker" if r[1] < ARRIVAL - timedelta(hours=1) else None, 200.0) for r in rows]
+    positions = spark.createDataFrame(rows, POSITION_DDL + ", shiptype string, length double")
+    arrivals = _arrivals(spark, [(1, "219000001", "A", "Undefined", None, False, ARRIVAL)])
+
+    snaps = eta.snapshots(positions, arrivals, PORT).collect()
+
+    assert {(r.type, r.length, r.large) for r in snaps} == {("Tanker", 200.0, True)}
+
+
+def test_months_given_are_cleared_even_without_new_rows(spark, tmp_path: Path):
+    from common import esbjerg_r1 as r1
+
+    base = f"file://{tmp_path / 'eta_training'}"
+    old = spark.createDataFrame([(1, "2026-10"), (2, "2026-11")], "x int, month string")
+    old.write.partitionBy("month").parquet(base)
+
+    r1.replace_partitions(spark, None, base, "month", ["2026-10"])
+
+    assert [r.month for r in spark.read.parquet(base).collect()] == ["2026-11"]
+    new = spark.createDataFrame([(3, "2026-11")], "x int, month string")
+    r1.replace_partitions(spark, new, base, "month", ["2026-11"])
+    assert [r.x for r in spark.read.parquet(base).collect()] == [3]
+
+
+def test_job_reads_the_days_before_and_prints_a_prediction_without_rows():
+    from jobs import build_eta_dataset as job
+
+    days = job.days_with_margin(["2026-10-03", "2026-10-05"], max_lead_hours=48)
+    # 48 h of snapshots plus 3 days of ETA lookback: 5 days before each
+    assert days[0] == "2026-09-28"
+    assert days[-1] == "2026-10-05"
+    assert len(days) == len(set(days)) == 8
+
+    row = {
+        "prediction": "broadcast_minutes_to_arrival",
+        "lead_bucket": None,
+        "n": 0,
+        "mae_min": None,
+        "median_ae_min": None,
+    }
+    assert job.format_error_row(row).endswith("no errors")

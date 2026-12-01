@@ -120,7 +120,9 @@ def test_compare_weather_fits_both_models_on_the_same_rows(spark):
     overall = {r["prediction"]: r for r in errors if r["lead_bucket"] is None}
     assert set(overall) == {
         "model_without_weather",
+        "model_without_weather_on_eta_rows",
         "model_with_weather",
+        "model_with_weather_on_eta_rows",
         "broadcast_minutes_to_arrival",
         "distance_speed_minutes",
     }
