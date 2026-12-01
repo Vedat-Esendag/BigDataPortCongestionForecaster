@@ -17,6 +17,7 @@ Each milestone: plan, implement, show real output, review, commit.
 | R2 | Method fixes: repeat visits, ETA at a fixed lead time, the R1 decisions to review | Planned |
 | R3 | Fresh full DMA days, cut to Esbjerg in Spark, then the R1 pipeline on them | Planned |
 | D1 | DMA days into the lake: loader and cleaning job (#10) | Built, one day proven locally (27 Nov) |
+| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | In progress |
 | PR | One pull request to `main` | After S3a and S4, or once S3b runs |
 
 ## S1a: Fix the Spark image (done)
@@ -630,3 +631,63 @@ transponder and anchoring off Rømø / Lister Dyb.
 Download full DMA day files and cut them to the Esbjerg box in Spark (replacing the pandas
 `scan_dma_ports` step that made the portarea caches), then run R1a-R1c on them and compare with
 the cache-based run.
+
+## V1: visits (#20)
+
+`spark/jobs/esbjerg_visits.py` turns the standardized DMA positions into one row per visit of a
+ship to the harbour, in `/lake/curated/visits/month=YYYY-MM/` (Parquet). The rules are in
+`spark/common/visits.py`; the thresholds are named constants there.
+
+### Contract
+
+The columns of `Visit` in `services/dashboard/src/types.ts` (branch `feat/dashboard-views`).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `port` | string | `dkebj`, the id in `config/ports.yaml` |
+| `visit_id` | string | `<mmsi>-<arrival as yyyy-MM-ddTHH:mm:ssZ>`, stable across reruns |
+| `mmsi` | long | cast from the standardized string (clean_dma already quarantines bad MMSI) |
+| `name` | string | first non-empty name of the ship's messages inside the harbour during the visit |
+| `ship_type` | string | the most common type of the ship over the rows read, as in the arrivals analysis; `Undefined` when unknown |
+| `length` | double | largest length reported during the visit |
+| `large` | boolean | `large_ship` of the arrivals analysis: Cargo or Tanker, or 90 m and up and not a service type |
+| `arrival` | timestamp, UTC | first message inside the harbour |
+| `departure` | timestamp, UTC, nullable | last message inside the harbour before the ship is seen outside; empty if it is never seen outside |
+| `stay_min` | double, nullable | `departure - arrival` in minutes |
+| `quality` | string | `complete`, `incomplete` or `ambiguous` |
+| `quality_reason` | string, nullable | why a visit is not complete, for example `no exit seen before window end` |
+| `messages` | int | messages inside the harbour during the visit, after thinning to one per ship and minute |
+| `max_gap_min` | double | longest silence between two messages of the ship during the visit |
+| `block` | int | block of consecutive days the arrival falls in, counted over the days the job read (0 unless a day is missing) |
+| `month` | string | `YYYY-MM` of `arrival`; the partition column |
+
+### Rules
+
+- **Rows:** Class A, one message per ship and minute (`class_a_thinned` of the arrivals analysis).
+- **Inside the harbour:** inside `PORT_ZONE` (`in_zone` of `flag_rows` in
+  `spark/common/esbjerg_r1.py`). The Fanø ferry harbour (`NORDBY_ZONE`) outside `PORT_ZONE` is
+  outside.
+- **A visit** starts at the first message inside the harbour after a message outside it, and ends
+  at the last message inside before the ship is seen outside for good.
+- **Exits:** an exit lasts from the first message outside to the next message inside. An exit
+  under `SHORT_EXIT_MIN` (30 min) is edge jitter: the visits on both sides are one visit. Only a
+  seen exit of 30 min or more splits a stay into two visits.
+- **Silence is not an exit:** a ship that goes quiet inside the harbour stays in the same visit,
+  however long the gap. A gap over `AMBIGUOUS_GAP_MIN` (6 h) makes the visit `ambiguous`.
+- **`incomplete`:** the ship is already inside at its first message of the window (no message
+  outside before), or it is never seen outside before the window ends (`departure` is empty).
+- **`ambiguous`:** not incomplete, and the longest gap is over 6 h or the stay is under
+  `MIN_STAY_MIN` (10 min).
+- **`complete`:** everything else.
+
+### Months, padding and reruns
+
+The job takes `--from` and `--to` days and processes every month they touch, whole. For each
+month it reads the days of the month plus `PAD_DAYS` (2) days on each side, finds the visits in
+those rows, and keeps the visits whose arrival is in the month. So a visit from 31 October to
+1 November is found from either side but written once, to `month=2026-10`. A visit is cut by the
+window only if it is longer than the padding, or at the first and last day of data.
+
+Each month is written with dynamic partition overwrite, so running a month again replaces that
+month and leaves the others alone. A month with no standardized days fails the job instead of
+leaving an old partition in place.
