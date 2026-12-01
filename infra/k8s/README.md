@@ -12,8 +12,7 @@ Kafka, HDFS, Cassandra and Redis keep their data on persistent volumes. The HDFS
 Cassandra keyspace and tables are created by init Jobs on every deploy (see
 [docs/storage.md](../../docs/storage.md)). The AIS producer (`apps/ais-producer`) is part of
 the school overlay; it needs the `aisstream-secret` Secret (`make k8s-secrets`). Kafka Connect
-(`apps/connect`) runs locally only so far: its image is on ghcr.io and mapped in
-`overlays/school` (see Images), but the overlay does not list it yet.
+(`apps/connect`) is also in the school overlay for the weather HTTP sources.
 
 If the producer pod is not Ready, this shows its state and last exit code:
 
@@ -87,6 +86,7 @@ then run `kubectl kustomize infra/k8s/overlays/school` to see the result.
 | `redis` | Deployment, volume `data-redis`, AOF and keyspace events on | `redis:6379` |
 | `hdfs-namenode`, `hdfs-datanode` | StatefulSets, headless Services | `hdfs://hdfs-namenode:8020`, web UI on 9870 |
 | `cassandra` | StatefulSet, 1 node, volume `data-cassandra-0` | `cassandra:9042` |
+| `kafka-connect` | Deployment, Connect REST API | `http://kafka-connect:8083` |
 | `cassandra-init` | Job, runs `cassandra/schema.cql` | removes itself 5 minutes after finishing |
 | `pf-config` | ConfigMap, empty | shared settings, filled in later |
 | `spark` | ServiceAccount, Role, RoleBinding | lets Spark drivers start executor pods |
@@ -130,6 +130,36 @@ a tree with uncommitted or untracked files, so a tag always names a pushed commi
 a subset, for example `make images-push IMAGES=pf/ais-producer`; `REGISTRY=` changes the
 registry. You need `docker login ghcr.io` first, and a new package must be made public once on
 GitHub.
+
+## Weather ingestion
+
+The Open-Meteo and DMI source connectors poll independently of the continuous AIS WebSocket:
+Open-Meteo wind and marine forecasts hourly, DMI wind observations every 10 minutes. Neither
+weather API needs a key. Connector configs publish to `weather.forecast` and
+`weather.observation`; the Spark recorders archive those topics as Parquet under
+`/lake/raw/weather_forecast` and `/lake/raw/weather_observation`.
+
+Deploy the Connect worker and weather recorders, then register only the weather connectors:
+
+```bash
+make k8s-apply
+kubectl apply -k infra/k8s/spark/school
+make k8s-weather-connectors
+```
+
+The final command uses the school-cluster kubeconfig and temporarily port-forwards the Connect
+REST API. It validates and deploys only the Open-Meteo/DMI source configs; it does not deploy the
+other Connect sinks. Check connector tasks at `http://localhost:18083/connectors?expand=status`
+while the port-forward is active, and check storage with:
+
+```bash
+kubectl exec -n bd-gr-05 hdfs-namenode-0 -- hdfs dfs -du -s -h \
+  /lake/raw/weather_forecast /lake/raw/weather_observation
+```
+
+This enables weather ingestion and archival. It does **not** yet make the live predictor
+weather-aware: `spark/streaming/live_job.py` currently passes `weather=None`, and the feature
+builder still needs a timestamp-aware weather join before predictions consume these records.
 
 ## Secrets
 

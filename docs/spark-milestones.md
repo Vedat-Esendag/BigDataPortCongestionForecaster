@@ -17,6 +17,7 @@ Each milestone: plan, implement, show real output, review, commit.
 | R2 | Method fixes: repeat visits, ETA at a fixed lead time, the R1 decisions to review | Planned |
 | R3 | Fresh full DMA days, cut to Esbjerg in Spark, then the R1 pipeline on them | Planned |
 | D1 | DMA days into the lake: loader and cleaning job (#10) | Built, one day proven locally (27 Nov) |
+| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | In progress |
 | PR | One pull request to `main` | After S3a and S4, or once S3b runs |
 
 ## S1a: Fix the Spark image (done)
@@ -285,7 +286,16 @@ Image:
 - `ghcr.io/vedat-esendag/spark-jobs:e02b0e0` (digest
   `sha256:27507ed94411dc132ba52b59d2a6ea6eb99f298bef09666d7f0ebfd8da3e0be2`), pushed 29 Nov, adds
   `clean_dma.py`. Mapped in `school/image/kustomization.yaml` since #32, so the next apply of
-  `infra/k8s/spark/school` moves the recorders to it (their code is the same). Both pull
+  `infra/k8s/spark/school` moves the recorders to it (their code is the same)
+- `ghcr.io/vedat-esendag/spark-jobs:91da1bd` (digest
+  `sha256:31ec3d1179312cb3169e59200306b64d0e4db44e7976f20281322ee0d92e7298`), pushed 30 Nov, adds
+  #36 (`clean-dma` numbers lines per split, no day-wide window). Mapped in
+  `school/image/kustomization.yaml` in place of `e02b0e0`; only the 5 app-code layers differ
+  (188,221 B)
+- `ghcr.io/vedat-esendag/spark-jobs:ce054a9` (digest
+  `sha256:80d8bb375b6e8de2a7daf61bc02c8496e2b23d63688257d9d689c3239a3daaa0`), pushed 1 Dec from
+  main after #43, adds the visits job (`jobs/esbjerg_visits.py`, `common/visits.py`, V1).
+  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`. All four pull
   anonymously, so no pull secret
 
 On the school cluster (`bd-gr-05`):
@@ -626,3 +636,77 @@ transponder and anchoring off Rømø / Lister Dyb.
 Download full DMA day files and cut them to the Esbjerg box in Spark (replacing the pandas
 `scan_dma_ports` step that made the portarea caches), then run R1a-R1c on them and compare with
 the cache-based run.
+
+## V1: visits (#20)
+
+`spark/jobs/esbjerg_visits.py` turns the standardized DMA positions into one row per visit of a
+ship to the harbour, in `/lake/curated/visits/month=YYYY-MM/` (Parquet). The rules are in
+`spark/common/visits.py`; the thresholds are named constants there.
+
+### Contract
+
+The columns of `Visit` in `services/dashboard/src/types.ts` (branch `feat/dashboard-views`).
+
+| Column | Type | Meaning |
+|---|---|---|
+| `port` | string | `dkebj`, the id in `config/ports.yaml` |
+| `visit_id` | string | `<mmsi>-<arrival as yyyy-MM-ddTHH:mm:ssZ>`, stable across reruns |
+| `mmsi` | long | cast from the standardized string (clean_dma already quarantines bad MMSI) |
+| `name` | string | first non-empty name of the ship's messages inside the harbour during the visit |
+| `ship_type` | string | the most common type of the ship over the rows read, as in the arrivals analysis; `Undefined` when unknown |
+| `length` | double | largest length reported during the visit |
+| `large` | boolean | `large_ship` of the arrivals analysis: Cargo or Tanker, or 90 m and up and not a service type |
+| `arrival` | timestamp, UTC | first message inside the harbour |
+| `departure` | timestamp, UTC, nullable | last message inside the harbour before the ship is seen outside; empty if it is never seen outside |
+| `stay_min` | double, nullable | `departure - arrival` in minutes |
+| `quality` | string | `complete`, `incomplete` or `ambiguous` |
+| `quality_reason` | string, nullable | why a visit is not complete, for example `no exit seen before window end` |
+| `messages` | int | messages inside the harbour during the visit, after thinning to one per ship and minute |
+| `max_gap_min` | double | longest silence between two messages of the ship during the visit |
+| `block` | int | block of consecutive days the arrival falls in, counted over the days the job read (0 unless a day is missing) |
+| `month` | string | `YYYY-MM` of `arrival`; the partition column |
+
+### Rules
+
+- **Rows:** Class A, one message per ship and minute (`class_a_thinned` of the arrivals analysis).
+- **Inside the harbour:** inside `PORT_ZONE` (`in_zone` of `flag_rows` in
+  `spark/common/esbjerg_r1.py`). The Fanø ferry harbour (`NORDBY_ZONE`) outside `PORT_ZONE` is
+  outside.
+- **A visit** starts at the first message inside the harbour after a message outside it, and ends
+  at the last message inside before the ship is seen outside for good.
+- **Exits:** an exit lasts from the first message outside to the next message inside. An exit
+  under `SHORT_EXIT_MIN` (30 min) is edge jitter: the visits on both sides are one visit. Only a
+  seen exit of 30 min or more splits a stay into two visits.
+- **Silence is not an exit:** a ship that goes quiet inside the harbour stays in the same visit,
+  however long the gap. A gap over `AMBIGUOUS_GAP_MIN` (6 h) makes the visit `ambiguous`.
+- **The window** is all the data the job reads, which is every standardized day: today
+  2026-08-01 to 2026-11-27. "Window start" and "window end" in the reasons are the first and last
+  day of data, not the edges of a month.
+- **`incomplete`:** the ship is already inside at its first message of the window (no message
+  outside before), or it is never seen outside before the window ends (`departure` is empty).
+- **`ambiguous`:** not incomplete, and the longest gap is over 6 h or the stay is under
+  `MIN_STAY_MIN` (10 min).
+- **`complete`:** everything else.
+
+### Months and reruns
+
+The job takes `--from` and `--to` days. It finds the visits once over every standardized day,
+then writes the visits that arrive in the months `--from..--to` touch, each month whole. So a
+visit from 31 October to 1 November, or a ship moored from August to November, is one visit,
+written once, to the month of its arrival. A visit is cut only at the first and last day of data.
+
+Until 1 Dec 2026 the job read each month plus 2 days on each side. A ship silent at the start of that
+window and still inside then became a second visit, "already inside at window start", while the
+month before counted the same messages as its own open visit: 53 such visits on school, 7 of them
+sharing messages for certain (`spark/tests/test_esbjerg_visits.py` reproduces it). Reading every
+day trades that double counting for merging when a ship leaves unseen: a ship that goes out and
+comes back with no message outside is one visit, and the silence makes it `ambiguous` when it is
+over 6 h. The trade-off against carrying open visits from month to month is in
+[decisions.md](decisions.md) (section 2, item 9).
+
+Each month is written with dynamic partition overwrite, so running a month again replaces that
+month and leaves the others alone. A month with no standardized days fails the job instead of
+leaving an old partition in place. A month's visits depend on every day of data, so after new
+days are loaded every month has to be run again. `scripts/check_visits.py` fails a table mixed
+from runs over different days: a visit with no departure must be the ship's last, and a visit
+"already inside at window start" its first.

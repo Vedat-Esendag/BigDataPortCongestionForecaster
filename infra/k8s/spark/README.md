@@ -30,6 +30,7 @@ lake. On the school cluster, run one with
 | `load-dma` | Job, in `one-off/` | DMA zips to `/lake/landing/dma`, script from the `load-dma-script` ConfigMap |
 | `clean-dma` | Job, in `one-off/` | landing CSVs to the Esbjerg rows in `/lake/standardized/ais_positions/source=dma` |
 | `week-count` | Job, in `one-off/` | independent count of cleaned days, script from the `week-count-script` ConfigMap |
+| `visits` | Job, in `one-off/` | standardized rows to one row per visit in `/lake/curated/visits/month=YYYY-MM` (#20), whole months: `make k8s-visits FROM=... TO=...` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -151,7 +152,8 @@ the file position (`line_no`, `chunk`).
 
 Each day's load log (rows in, kept, quarantined by reason, MMSI, seconds, shuffle) is a JSON
 line in `/lake/standardized/_loads/source=dma/day=<day>/`. Numbers for 2026-10-01 are in
-`docs/spark-milestones.md` (D1), and for all of October on school in `docs/dma-october.md`.
+`docs/spark-milestones.md` (D1), and for August to November 2026 on school in `docs/dma-october.md` and
+`docs/dma-august-to-november.md`.
 
 ### Why the recorders are StatefulSets
 

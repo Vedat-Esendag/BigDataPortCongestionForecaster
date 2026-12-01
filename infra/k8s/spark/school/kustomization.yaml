@@ -18,6 +18,8 @@ labels:
 resources:
   - recorder-ais-position.yaml
   - recorder-ais-static.yaml
+  - recorder-weather-forecast.yaml
+  - recorder-weather-observation.yaml
 
 configMapGenerator:
   - name: spark-school-conf # spark-submit reads it through SPARK_CONF_DIR

@@ -6,6 +6,7 @@ All 31 days of October 2026 are loaded into `/lake/landing/dma` and cleaned into
 10-08 to 10-31 on 30 Nov, the first run of `make k8s-dma-load` / `k8s-dma-clean` /
 `k8s-week-count` / `k8s-dma-cleanup` (`infra/k8s/spark/school/run-dma.sh`, #32) on the cluster.
 Times are UTC. Image `spark-jobs:e02b0e0` for all three Jobs.
+August, September and November followed the same day: [dma-august-to-november.md](dma-august-to-november.md).
 
 ## How it ran (30 Nov)
 
