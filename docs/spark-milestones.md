@@ -291,7 +291,12 @@ Image:
   `sha256:31ec3d1179312cb3169e59200306b64d0e4db44e7976f20281322ee0d92e7298`), pushed 30 Nov, adds
   #36 (`clean-dma` numbers lines per split, no day-wide window). Mapped in
   `school/image/kustomization.yaml` in place of `e02b0e0`; only the 5 app-code layers differ
-  (188,221 B). All three pull anonymously, so no pull secret
+  (188,221 B)
+- `ghcr.io/vedat-esendag/spark-jobs:ce054a9` (digest
+  `sha256:80d8bb375b6e8de2a7daf61bc02c8496e2b23d63688257d9d689c3239a3daaa0`), pushed 1 Dec from
+  main after #43, adds the visits job (`jobs/esbjerg_visits.py`, `common/visits.py`, V1).
+  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`. All four pull
+  anonymously, so no pull secret
 
 On the school cluster (`bd-gr-05`):
 - Smoke job: `rows 20`
