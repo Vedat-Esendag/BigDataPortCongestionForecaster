@@ -21,12 +21,15 @@ NORDBY_STRIP = (55.45, 8.400)  # inside NORDBY_ZONE, outside PORT_ZONE: outside 
 SILENT = None  # a leg with no reports: the ship is quiet, time goes on
 
 
-def track(mmsi: str, legs, start: datetime = T0, shiptype: str = "Cargo", length=120.0):
-    """legs: (position, minutes); one standardized row per minute of each leg."""
+def track(
+    mmsi: str, legs, start: datetime = T0, shiptype: str = "Cargo", length=120.0, step: int = 1
+):
+    """legs: (position, minutes); one standardized row every `step` minutes of each leg (the
+    leg's first minute always has one)."""
     rows, t = [], start
     for pos, minutes in legs:
-        for _ in range(minutes):
-            if pos is not SILENT:
+        for i in range(minutes):
+            if pos is not SILENT and i % step == 0:
                 row = {c: None for c in r1.STANDARDIZED_SCHEMA.fieldNames()}
                 still = pos == QUAY
                 row.update(

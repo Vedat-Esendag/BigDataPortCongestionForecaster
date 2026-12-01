@@ -679,20 +679,34 @@ The columns of `Visit` in `services/dashboard/src/types.ts` (branch `feat/dashbo
   seen exit of 30 min or more splits a stay into two visits.
 - **Silence is not an exit:** a ship that goes quiet inside the harbour stays in the same visit,
   however long the gap. A gap over `AMBIGUOUS_GAP_MIN` (6 h) makes the visit `ambiguous`.
+- **The window** is all the data the job reads, which is every standardized day: today
+  2026-08-01 to 2026-11-27. "Window start" and "window end" in the reasons are the first and last
+  day of data, not the edges of a month.
 - **`incomplete`:** the ship is already inside at its first message of the window (no message
   outside before), or it is never seen outside before the window ends (`departure` is empty).
 - **`ambiguous`:** not incomplete, and the longest gap is over 6 h or the stay is under
   `MIN_STAY_MIN` (10 min).
 - **`complete`:** everything else.
 
-### Months, padding and reruns
+### Months and reruns
 
-The job takes `--from` and `--to` days and processes every month they touch, whole. For each
-month it reads the days of the month plus `PAD_DAYS` (2) days on each side, finds the visits in
-those rows, and keeps the visits whose arrival is in the month. So a visit from 31 October to
-1 November is found from either side but written once, to `month=2026-10`. A visit is cut by the
-window only if it is longer than the padding, or at the first and last day of data.
+The job takes `--from` and `--to` days. It finds the visits once over every standardized day,
+then writes the visits that arrive in the months `--from..--to` touch, each month whole. So a
+visit from 31 October to 1 November, or a ship moored from August to November, is one visit,
+written once, to the month of its arrival. A visit is cut only at the first and last day of data.
+
+Until 1 Dec 2026 the job read each month plus 2 days on each side. A ship silent at the start of that
+window and still inside then became a second visit, "already inside at window start", while the
+month before counted the same messages as its own open visit: 53 such visits on school, 7 of them
+sharing messages for certain (`spark/tests/test_esbjerg_visits.py` reproduces it). Reading every
+day trades that double counting for merging when a ship leaves unseen: a ship that goes out and
+comes back with no message outside is one visit, and the silence makes it `ambiguous` when it is
+over 6 h. The trade-off against carrying open visits from month to month is in
+[decisions.md](decisions.md) (section 2, item 9).
 
 Each month is written with dynamic partition overwrite, so running a month again replaces that
 month and leaves the others alone. A month with no standardized days fails the job instead of
-leaving an old partition in place.
+leaving an old partition in place. A month's visits depend on every day of data, so after new
+days are loaded every month has to be run again. `scripts/check_visits.py` fails a table mixed
+from runs over different days: a visit with no departure must be the ship's last, and a visit
+"already inside at window start" its first.
