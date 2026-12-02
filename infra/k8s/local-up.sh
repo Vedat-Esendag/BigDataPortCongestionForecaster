@@ -107,8 +107,11 @@ docker build -q -t "pf/api:$TAG" \
   --build-arg PYTHON_VERSION --build-arg UV_VERSION \
   -f services/api/Dockerfile . >/dev/null
 note "built pf/api:$TAG"
-kind load docker-image --name "$CLUSTER" "pf/kafka-connect:$TAG" "pf/ais-producer:$TAG" "pf/api:$TAG" >/dev/null
-note "loaded all three into kind"
+docker build -q -t "pf/dashboard:$TAG" --build-arg NODE_VERSION services/dashboard >/dev/null
+note "built pf/dashboard:$TAG"
+kind load docker-image --name "$CLUSTER" "pf/kafka-connect:$TAG" "pf/ais-producer:$TAG" "pf/api:$TAG" \
+  "pf/dashboard:$TAG" >/dev/null
+note "loaded all four into kind"
 
 # The overlay plus the image tags, in a throwaway layer: the repo's files stay untouched.
 cat >"$LAYER/kustomization.yaml" <<EOF
@@ -122,6 +125,8 @@ images:
   - name: pf/ais-producer
     newTag: "$TAG"
   - name: pf/api
+    newTag: "$TAG"
+  - name: pf/dashboard
     newTag: "$TAG"
 EOF
 kubectl kustomize "$LAYER" >"$LAYER/rendered.yaml"

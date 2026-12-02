@@ -3,7 +3,7 @@
 # Start it with ONE command from the repo root:   make local-up     (README.md in this folder)
 #
 # Don't `kubectl apply -k` this folder by hand for the stack: our own images (pf/kafka-connect,
-# pf/ais-producer, pf/api) get their tag, the git commit they were built from, from local-up.sh, which
+# pf/ais-producer, pf/api, pf/dashboard) get their tag, the git commit they were built from, from local-up.sh, which
 # builds them, loads them into kind and adds the tag in a temporary layer on top of this one.
 #
 # Same namespace as the school cluster (bd-gr-05), so every command and Spark setting is the same
@@ -22,7 +22,7 @@ labels:
 resources:
   - namespace.yaml # a local cluster is ours, so we create the namespace (never on school)
   - ../../base # Kafka, Schema Registry, ksqlDB, Redis, HDFS, Cassandra, Spark RBAC
-  - ../../apps # Kafka Connect, the AIS producer and the API (our own images)
+  - ../../apps # Kafka Connect, the AIS producer, the API and the dashboard (our own images)
   # Spark test jobs (spark-job label). local-up.sh leaves them out; run one by hand, see README.md.
   - job-spark-pi.yaml
   - job-smoke-count.yaml
