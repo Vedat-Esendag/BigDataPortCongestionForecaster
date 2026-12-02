@@ -43,9 +43,13 @@ the pyspark pin and `versions.env` drift apart.
 3. **Weather payloads stay raw JSON.** An HTTP source cannot unpack Open-Meteo's columnar hourly
    arrays into one record per hour, so `weather.*` carry `port`, `product`, `fetched_at` and the
    raw `payload`; Spark parses it (`common/features.py`, TODO(F6)).
-4. **Batch results go through Kafka.** `spark-cassandra-connector` is not used (it supports only
-   Spark 3.5). The batch jobs write to `analytics.weather_delay` and `eval.metrics` and the
-   Cassandra sink stores them, the same way as the live results.
+4. **Batch results go from Spark to Cassandra directly, with the Python driver** (changed in #21).
+   `spark-cassandra-connector` is not used: it has no release for Spark 4, and our image runs
+   4.2.0. `spark/jobs/load_cassandra.py` collects the curated visits on the driver (a few
+   thousand rows) and writes them with `cassandra-driver` as a full reload. The earlier route,
+   Spark to Kafka to the Cassandra sink, was dropped with the prediction design: the DataStax sink
+   never wrote a row on Kafka 4 (`docs/connectors.md`), and going through Kafka added two hops
+   for data that is computed once a day in batch.
 5. **Latest state in Redis is one JSON document per key**, written by the Redis sink, and live
    push uses Redis keyspace events because that sink cannot PUBLISH (`docs/connectors.md`).
    Redis 8 includes the JSON type, so no module is needed.
@@ -84,6 +88,19 @@ the pyspark pin and `versions.env` drift apart.
     The code is not tied to one port, so adding another is an entry in `config/ports.yaml` (and its
     DMI station id); the tests use invented ports to keep that case covered. Esbjerg's polygons and
     DMI station `06080` are still placeholders to replace with real values.
+9. **The visits job reads every day of data on each run** (`spark/jobs/esbjerg_visits.py`, #20).
+   A stay must be one visit even when it spans months, so the job needs to know, at the start of
+   each month, whether a ship is still inside from before. Reading each month with a margin of a
+   few days counted a stay twice when the ship was silent across the margin (53 visits on
+   August to November 2026). Two ways out: **read every day on each run**, or **carry open
+   visits forward**, where each month starts from the previous month's open visits and their
+   last message. Carrying forward is the one that scales: a run reads one month, whatever the
+   history. We read every day because the lake holds 829 MB of Esbjerg rows for 119 days, which
+   one run reads in minutes, and because it keeps the job stateless: no stored state between
+   runs, no order in which months must be run, and a rerun of one month gives the same rows as
+   long as the lake is the same. The cost is that every month's rows depend on the whole lake,
+   so all months are rerun after a load. Switch to carrying forward when a full read stops
+   being comfortable on the school cluster (years of data, or more ports).
 
 ## 3. Open decisions
 

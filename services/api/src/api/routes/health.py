@@ -8,19 +8,17 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 async def health() -> dict[str, str]:
-    """Liveness: the process is up. Does not touch Redis or Cassandra."""
+    """Liveness: the process is up. Does not touch the store."""
     return {"status": "ok"}
 
 
 @router.get("/ready")
 async def ready(request: Request) -> JSONResponse:
-    """Readiness: should this pod get traffic? 200 if it can reach Redis, 503 if not.
+    """Readiness: should this pod get traffic? 200 if the visits store answers, 503 if not.
 
-    Only Redis decides. Without Redis the pod can serve neither the live view nor the push, so
-    Kubernetes should send dashboards to another pod. Without Cassandra the live view still
-    works and only history is missing, which is exactly the degraded mode the project wants,
-    so the pod stays in service. The Cassandra status is reported for information.
+    Without its store the pod can serve nothing but /ports, so Kubernetes should send
+    dashboards elsewhere until it answers again.
     """
-    redis_ok = await request.app.state.live.ping()
-    body = {"redis": redis_ok, "cassandra": request.app.state.history.is_connected()}
-    return JSONResponse(body, status_code=200 if redis_ok else 503)
+    store = request.app.state.store
+    ok = await store.ready()
+    return JSONResponse({"store": store.name, "ready": ok}, status_code=200 if ok else 503)

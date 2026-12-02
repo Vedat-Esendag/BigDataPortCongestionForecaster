@@ -17,9 +17,9 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-        compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
-        k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-        k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count \
+	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra \
         local-up local-down local-check local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -73,14 +73,26 @@ k8s-dma-load: ## Load DMA days into the school lake: make k8s-dma-load FROM=2026
 k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows: make k8s-dma-clean FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh clean-dma "$(FROM)" "$(TO)"
 
-k8s-dma-cleanup: ## After k8s-dma-clean: delete its finished driver pod, executors and claims
+k8s-dma-cleanup: ## After k8s-dma-clean or k8s-visits: delete its finished driver pod, executors and claims
 	infra/k8s/spark/school/run-dma.sh cleanup
 
 k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh week-count "$(FROM)" "$(TO)"
 
+k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits: make k8s-visits FROM=... TO=...
+	infra/k8s/spark/school/run-dma.sh visits "$(FROM)" "$(TO)"
+
+k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits (after k8s-visits)
+	bash -c 'source infra/k8s/cluster/env.sh >/dev/null && \
+	  kubectl delete job load-cassandra --ignore-not-found && \
+	  kubectl apply -k infra/k8s/spark/school/one-off -l one-off=load-cassandra'
+	@echo "follow it: kubectl logs -f -l spark-role=driver,spark-job=load-cassandra | grep load-cassandra"
+
 k8s-secrets: ## Create or update the Kubernetes Secrets from the keys in .env
 	scripts/create_k8s_secrets.sh
+
+k8s-weather-connectors: ## Deploy only the Open-Meteo and DMI weather source connectors to the school cluster
+	bash infra/k8s/deploy-weather-connectors.sh
 
 local-up: ## The whole stack on a local kind cluster, in one command (infra/k8s/overlays/local/README.md)
 	infra/k8s/local-up.sh up
@@ -216,6 +228,11 @@ spark-push: ## Build spark-jobs:<git sha> for linux/amd64, push to SPARK_REGISTR
 		$(SPARK_BUILD_ARGS) \
 		-f spark/Dockerfile -t $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag . && \
 	echo "pushed $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag (linux/amd64)"
+
+# The standard check before a tag goes into infra/k8s/spark/school/image/kustomization.yaml:
+# anonymous pull, cassandra-driver, and --help of every job in spark/jobs inside the image.
+spark-image-check: ## Check a pushed Spark image: make spark-image-check TAG=<git sha> (default HEAD)
+	scripts/check_spark_image.sh $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$(or $(TAG),$(shell git rev-parse --short HEAD))
 
 # All our images for the school cluster (one amd64 node), each pushed as $(REGISTRY)/<name>:<git
 # sha>, the same tag for all. Build args and contexts are the ones docker compose uses

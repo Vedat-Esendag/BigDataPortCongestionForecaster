@@ -3,7 +3,8 @@
 #   run-dma.sh load-dma   FROM TO   DMA zips -> /lake/landing/dma (refreshes load-dma-script)
 #   run-dma.sh clean-dma  FROM TO   landing CSVs -> standardized + quarantine zones
 #   run-dma.sh week-count FROM TO   independent count of the cleaned days (week-count-script)
-#   run-dma.sh cleanup              delete finished clean-dma driver pods, executors and claims
+#   run-dma.sh visits     FROM TO   standardized rows -> /lake/curated/visits, whole months (#20)
+#   run-dma.sh cleanup              save finished clean-dma / visits driver logs, then delete them
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
 # FROM and TO are days (YYYY-MM-DD), both included. Usually through make, for example
 #   make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
@@ -17,7 +18,7 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,9p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,10p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
@@ -25,7 +26,7 @@ usage() {
 container_of() {
   case "$1" in
     load-dma) echo load ;;
-    clean-dma) echo submit ;;
+    clean-dma | visits) echo submit ;;
     week-count) echo count ;;
     *) usage ;;
   esac
@@ -96,9 +97,9 @@ run() {
   local job="$1" from="$2" to="$3" rendered cm
   rendered="$(render "$job" "$from" "$to")"
   connect
-  if [[ "$job" == clean-dma ]] &&
-    [[ -n "$(kubectl -n "$NAMESPACE" get pod -l spark-role=driver,spark-job=clean-dma -o name)" ]]; then
-    echo "A clean-dma driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
+  if [[ "$job" == clean-dma || "$job" == visits ]] &&
+    [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$job" -o name)" ]]; then
+    echo "A $job driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
     exit 1
   fi
   replace_finished "$job"
@@ -113,6 +114,9 @@ run() {
   if [[ "$job" == clean-dma ]]; then
     echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=clean-dma | grep clean-dma"
     echo "and once it has finished: make k8s-dma-cleanup"
+  elif [[ "$job" == visits ]]; then
+    echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=visits | grep '\[visits\]'"
+    echo "and once it has finished: make k8s-dma-cleanup"
   else
     echo "  kubectl -n $NAMESPACE logs -f job/$job"
   fi
@@ -120,18 +124,30 @@ run() {
 
 # Spark's own clean-up needs deletecollection, which the spark Role can't have (base/spark/role.yaml).
 # Deleting the driver pod removes everything it owns: executor pods, their Services, ConfigMaps
-# and claims.
+# and claims. The driver's log goes with it, and it is the only record of lost tasks and executor
+# OOMs (the load logs in the lake don't have them), so it is saved first, under data/ (not in git).
+LOG_DIR=data/logs/dma
+
 cleanup() {
+  local drivers='spark-role=driver,spark-job in (clean-dma,visits)'
+  local finished=(-l "$drivers"
+    --field-selector=status.phase!=Running,status.phase!=Pending) pod log
   connect
-  kubectl -n "$NAMESPACE" delete pod -l spark-role=driver,spark-job=clean-dma \
-    --field-selector=status.phase!=Running,status.phase!=Pending
-  if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l spark-role=driver,spark-job=clean-dma -o name)" ]]; then
-    echo "A clean-dma driver is still running; it was left alone." >&2
+  for pod in $(kubectl -n "$NAMESPACE" get pod "${finished[@]}" -o name); do
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/${pod#pod/}.log"
+    kubectl -n "$NAMESPACE" logs "$pod" >"$log"
+    echo "Saved $log: $(grep -c 'Lost task' "$log" || true) lost tasks," \
+      "$(grep -c 'Lost task.*OutOfMemoryError' "$log" || true) of them OOM."
+  done
+  kubectl -n "$NAMESPACE" delete pod "${finished[@]}"
+  if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "$drivers" -o name)" ]]; then
+    echo "A clean-dma or visits driver is still running; it was left alone." >&2
   fi
 }
 
 case "${1:-}" in
-  load-dma | clean-dma | week-count)
+  load-dma | clean-dma | week-count | visits)
     [[ $# -eq 3 ]] || usage
     run "$@"
     ;;

@@ -61,6 +61,8 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-load-dma.yaml",
         "job-clean-dma.yaml",
         "job-week-count.yaml",
+        "job-visits.yaml",
+        "job-load-cassandra.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 

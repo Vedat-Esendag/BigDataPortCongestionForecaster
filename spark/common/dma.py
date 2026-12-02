@@ -11,8 +11,8 @@ million rows of a day for Esbjerg):
    no possible position. Everything else is dropped here.
 3. `port_rows`: the rows inside the box, plus the rows without a possible position of the ships
    seen inside the box that day (a broadcast semi-join, so the large side is not shuffled).
-4. `standardize`: typed columns, reasons, the file order (`line_no`) and exact duplicates. The
-   two windows here are the only shuffles, and they see only the rows of step 3.
+4. `standardize`: typed columns, reasons, the file order (`line_no`) and exact duplicates. Its
+   windows (and a count per split) are the only shuffles, and they see only the rows of step 3.
 
 A row goes to quarantine with every reason that applies, joined by ";":
     mmsi_invalid         not nine digits starting with 2 to 7 (a ship's MMSI)
@@ -163,9 +163,24 @@ def standardize(rows: DataFrame) -> DataFrame:
     the rows of one area in DMA file order. chunk = line_no // 500,000, as there.
     """
     first = Window.partitionBy("day", *DMA_COLUMNS).orderBy(*ORDER)
-    in_file = Window.partitionBy("day").orderBy(*ORDER)
-    rows = rows.withColumn("_copy", F.row_number().over(first)).withColumn(
-        "line_no", (F.row_number().over(in_file) - 1).cast("long")
+    # line_no counts over the whole day (chunk and the arrivals thinning read it), so it cannot
+    # be numbered per MMSI. A day-wide window would sort all of a day's rows in one task, so it
+    # is numbered per split instead: (_block, _seq) is unique and in file order, so a row's
+    # position in the day is the number of rows in earlier splits (a small per-split count) plus
+    # its position in its own split. The same numbers, with one split's rows per sort.
+    in_block = Window.partitionBy("day", "_block").orderBy("_seq")
+    earlier = Window.partitionBy("day").orderBy("_block").rowsBetween(Window.unboundedPreceding, -1)
+    before = F.coalesce(F.sum("count").over(earlier), F.lit(0))
+    offsets = rows.groupBy("day", "_block").count().select("day", "_block", before.alias("_offset"))
+    rows = (
+        rows.withColumn("_copy", F.row_number().over(first))
+        .join(F.broadcast(offsets), ["day", "_block"])
+        .withColumn("line_no", (F.col("_offset") + F.row_number().over(in_block) - 1).cast("long"))
+        # One task per day, rows in the order the day-wide windows used to leave them in, so a
+        # day is still written as one Parquet file per zone, byte for byte as before. A plain
+        # sort, which spills to disk when memory is short, not a window over the whole day.
+        .repartition("day")
+        .sortWithinPartitions("day", *DMA_COLUMNS, *ORDER)
     )
 
     def text(c: str) -> Column:
