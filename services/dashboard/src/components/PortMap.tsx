@@ -1,7 +1,14 @@
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+// MapLibre 6 runs its tile work in a separate worker file, loaded by URL. Vite doesn't copy that
+// file into the build by itself, so without this the browser gets index.html instead (nginx's
+// fallback), the worker fails and the map stays blank. `?url` makes Vite emit it and gives us
+// its hashed path.
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
 import type { PortInfo } from "../types";
+
+maplibregl.setWorkerUrl(workerUrl);
 
 // OpenFreeMap: free vector tiles, no API key and no sign-up. Data from OpenStreetMap.
 // Attribution is shown by the map itself, keep it. See docs/decisions.md.
