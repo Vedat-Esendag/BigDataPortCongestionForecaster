@@ -16,6 +16,11 @@ function bucketOf(iso: string, bucket: string): string {
   return bucket === "hour" ? `${iso.slice(0, 13)}:00:00Z` : iso.slice(0, 10);
 }
 
+// Keeps large ships only for `large=true`, small ones for `large=false`, all without it.
+function sizeMatches(v: Visit, large: string | null): boolean {
+  return large === null || v.large === (large === "true");
+}
+
 // Keeps visits that arrive between `from` and `to`. Either may be missing.
 function inRange(v: Visit, from: string | null, to: string | null): boolean {
   const t = Date.parse(v.arrival);
@@ -56,11 +61,15 @@ export function mockApi(): Plugin {
           body = visits.filter(
             (v) =>
               inRange(v, from, to) &&
+              sizeMatches(v, q.get("large")) &&
               (!q.get("quality") || v.quality === q.get("quality")) &&
               (!q.get("ship_type") || v.ship_type === q.get("ship_type")),
           );
         } else if (url.pathname === "/movements") {
-          body = movements(visits.filter((v) => inRange(v, from, to)), q.get("bucket") ?? "day");
+          body = movements(
+            visits.filter((v) => inRange(v, from, to) && sizeMatches(v, q.get("large"))),
+            q.get("bucket") ?? "day",
+          );
         } else {
           const stays = url.pathname.match(/^\/vessels\/(\d+)\/stays$/);
           if (stays) {

@@ -10,6 +10,13 @@ async function getJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+// `large=true` asks the API for merchant calls only (Cargo, Tanker, or 90 m and up); most visits
+// are harbour craft such as pilots, tugs and ferries.
+function withLarge(path: string, merchantOnly: boolean): string {
+  if (!merchantOnly) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}large=true`;
+}
+
 // An MMSI always has 9 digits. Shorter input filters the loaded visits as you type.
 const FULL_MMSI = /^\d{9}$/;
 
@@ -17,6 +24,7 @@ export default function App() {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [portId, setPortId] = useState<string | null>(null);
   const [bucket, setBucket] = useState<Bucket>("day");
+  const [merchantOnly, setMerchantOnly] = useState(false);
   const [movements, setMovements] = useState<MovementBucket[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
   const [mmsi, setMmsi] = useState("");
@@ -33,21 +41,21 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  // Arrivals and departures for the chart, again whenever the bucket size changes.
+  // Arrivals and departures for the chart, again whenever the bucket size or the filter changes.
   useEffect(() => {
-    getJson<MovementBucket[]>(`/movements?bucket=${bucket}`)
+    getJson<MovementBucket[]>(withLarge(`/movements?bucket=${bucket}`, merchantOnly))
       .then(setMovements)
       .catch((e: Error) => setError(e.message));
-  }, [bucket]);
+  }, [bucket, merchantOnly]);
 
   useEffect(() => {
-    getJson<Visit[]>("/visits")
+    getJson<Visit[]>(withLarge("/visits", merchantOnly))
       .then((list) => {
         setVisits(list);
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
-  }, []);
+  }, [merchantOnly]);
 
   // A full MMSI asks the API for that vessel's stays, newest first.
   useEffect(() => {
@@ -65,9 +73,12 @@ export default function App() {
   }, [mmsi]);
 
   const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
+  // One vessel's stays come from their own endpoint, which has no large filter, so filter here.
   const shown = useMemo(
-    () => stays ?? visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
-    [stays, visits, mmsi],
+    () =>
+      stays?.filter((v) => !merchantOnly || v.large) ??
+      visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
+    [stays, visits, mmsi, merchantOnly],
   );
 
   return (
@@ -83,6 +94,14 @@ export default function App() {
               </option>
             ))}
           </select>
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={merchantOnly}
+            onChange={(e) => setMerchantOnly(e.target.checked)}
+          />{" "}
+          Merchant ships only
         </label>
       </header>
 
