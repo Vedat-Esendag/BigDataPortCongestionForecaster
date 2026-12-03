@@ -18,7 +18,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
 	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
-	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	k8s-diff k8s-apply k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
         local-up local-down local-check local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
@@ -53,6 +53,9 @@ k8s-apply: ## Deploy infra/k8s/overlays/school to the school cluster (namespace 
 
 k8s-check: ## Smoke test: check every service on the school cluster answers (read-only)
 	infra/k8s/check.sh
+
+k8s-health: ## Read-only health check, two rounds GAP seconds apart (default 60), exits 1 on a FAIL: make k8s-health GAP=60
+	GAP="$(GAP)" infra/k8s/health.sh
 
 k8s-up: k8s-apply k8s-check ## Deploy to the school cluster and wait until every service answers
 
