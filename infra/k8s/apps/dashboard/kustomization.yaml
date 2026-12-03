@@ -1,0 +1,17 @@
+# Not listed in ../kustomization.yaml or overlays/school yet. Add it there together with the API
+# manifest (#12): nginx crash-loops without the `api` Service, and local-up.sh does not build
+# pf/dashboard yet, so listing it now would stop `make local-up` at the rollout wait.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: dashboard
+      app.kubernetes.io/part-of: port-forecaster
+      app.kubernetes.io/component: dashboard
+      layer: serve
+    includeTemplates: true
+
+resources:
+  - deployment.yaml
+  - service.yaml

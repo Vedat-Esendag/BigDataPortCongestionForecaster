@@ -24,19 +24,6 @@ header h1 {
   margin: 0;
   font-size: 1.15rem;
 }
-.status {
-  margin-left: auto;
-  font-size: 0.9rem;
-}
-.status-open::before {
-  content: "\25CF  ";
-  color: #5dd37a;
-}
-.status-connecting::before,
-.status-closed::before {
-  content: "\25CF  ";
-  color: #f0b429;
-}
 main {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
@@ -63,6 +50,12 @@ h2 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
 }
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -73,6 +66,33 @@ td {
   text-align: left;
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid #e3e6ea;
+}
+/* Seven columns don't fit a narrow side column: scroll the table, not the page. */
+.table-scroll {
+  overflow-x: auto;
+}
+.side-column input[type="search"] {
+  width: 10rem;
+}
+/* Quality badges: green trusted, amber missing an end, red unclear. */
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.badge-complete {
+  background: #dff3e4;
+  color: #1e6b34;
+}
+.badge-incomplete {
+  background: #fdf0d5;
+  color: #8a5a00;
+}
+.badge-ambiguous {
+  background: #fbe0de;
+  color: #9b1c14;
 }
 .empty {
   color: #5b6570;

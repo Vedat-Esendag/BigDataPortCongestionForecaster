@@ -14,6 +14,7 @@ resources:
   - ../../apps/ais-producer # the live AIS producer; Kafka Connect (apps/connect) is not deployed
   - ../../apps/connect
   - ../../apps/api # the visits API, reading Cassandra (#12, #21)
+  - ../../apps/dashboard # the analyst views (#13); needs the api Service above
 
 # Our own images, public on ghcr.io (no pull secret), linux/amd64, pushed with
 # `make images-push` and tagged with the git commit they were built from. The AIS producer and
@@ -30,6 +31,10 @@ images:
   # API). Set the tag to the commit pushed in #26.
   - name: pf/api
     newName: ghcr.io/vedat-esendag/pf/api
+    newTag: set-in-26
+  # Not pushed yet either; set with the API's tag in #26.
+  - name: pf/dashboard
+    newName: ghcr.io/vedat-esendag/pf/dashboard
     newTag: set-in-26
 
 # Storage class for every volume claim. hostpath-custom is the cluster's default today
