@@ -1,0 +1,8 @@
+# Driver pod template for spark-submit (spark.kubernetes.driver.podTemplateFile), mounted from the
+# spark-pod-templates ConfigMap (kustomization.yaml). Spark starts the driver pod from this and adds
+# everything else itself. Its one setting: no service variables, so no Service can put a
+# CASSANDRA_PORT=tcp://... (or any other <SERVICE>_PORT) into the driver's environment.
+apiVersion: v1
+kind: Pod
+spec:
+  enableServiceLinks: false

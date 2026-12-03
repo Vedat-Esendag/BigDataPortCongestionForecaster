@@ -19,7 +19,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
 	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra \
+	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
         local-up local-down local-check local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -70,23 +70,23 @@ k8s-hdfs-report: ## HDFS health: datanodes, free space, block problems, size per
 k8s-dma-load: ## Load DMA days into the school lake: make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
 	infra/k8s/spark/school/run-dma.sh load-dma "$(FROM)" "$(TO)"
 
-k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows: make k8s-dma-clean FROM=... TO=...
+k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows, wait, fail unless the driver exits 0: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh clean-dma "$(FROM)" "$(TO)"
 
-k8s-dma-cleanup: ## After k8s-dma-clean or k8s-visits: delete its finished driver pod, executors and claims
+k8s-dma-cleanup: ## After clean-dma, visits or load-cassandra: save driver logs, delete drivers, executors, claims
 	infra/k8s/spark/school/run-dma.sh cleanup
 
 k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh week-count "$(FROM)" "$(TO)"
 
-k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits: make k8s-visits FROM=... TO=...
+k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits, wait, check the driver: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh visits "$(FROM)" "$(TO)"
 
-k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits (after k8s-visits)
-	bash -c 'source infra/k8s/cluster/env.sh >/dev/null && \
-	  kubectl delete job load-cassandra --ignore-not-found && \
-	  kubectl apply -k infra/k8s/spark/school/one-off -l one-off=load-cassandra'
-	@echo "follow it: kubectl logs -f -l spark-role=driver,spark-job=load-cassandra | grep load-cassandra"
+k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits, wait, check the driver
+	infra/k8s/spark/school/run-dma.sh load-cassandra
+
+k8s-spark-result: ## Fail unless a one-off Spark job's newest driver exited 0: make k8s-spark-result JOB=visits
+	infra/k8s/spark/school/run-dma.sh result "$(JOB)"
 
 k8s-secrets: ## Create or update the Kubernetes Secrets from the keys in .env
 	scripts/create_k8s_secrets.sh

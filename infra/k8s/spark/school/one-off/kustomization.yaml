@@ -31,6 +31,16 @@ resources:
   - job-visits.yaml
   - job-load-cassandra.yaml
 
+# The driver pod template of load-cassandra (no service links). Labelled like its Job, so
+# `-l one-off=load-cassandra` applies the two together; the hash in its name changes with the file.
+configMapGenerator:
+  - name: spark-pod-templates
+    files:
+      - no-service-links.yaml
+    options:
+      labels:
+        one-off: load-cassandra
+
 components:
   - ../image # the IMAGE setting, shared with ../
 
