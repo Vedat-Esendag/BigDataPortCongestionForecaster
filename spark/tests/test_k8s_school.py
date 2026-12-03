@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from pathlib import Path
 
 import yaml
@@ -204,3 +205,33 @@ def test_the_week_count_runs_in_local_mode_from_a_configmap():
     assert "/opt/week-count/week_count.py" in args
     assert volumes[mount["name"]]["configMap"]["name"] == "week-count-script"
     assert spec["automountServiceAccountToken"] is False
+
+
+def test_the_cassandra_load_driver_gets_no_service_variables():
+    """3 Dec 2026: the `cassandra` Service put CASSANDRA_PORT=tcp://<ip>:9042 into the driver pod,
+    and load_cassandra.py, which reads that name as a number, failed on its first line. As in the
+    API Deployment: no service links, and the port set explicitly."""
+    one_off = SCHOOL / "one-off"
+    spec = yaml.safe_load((one_off / "job-load-cassandra.yaml").read_text())["spec"]["template"][
+        "spec"
+    ]
+    container = spec["containers"][0]
+    args = container["args"]
+    confs = dict(arg.split("=", 1) for flag, arg in pairwise(args) if flag == "--conf")
+
+    assert spec["enableServiceLinks"] is False  # the spark-submit pod
+    assert confs["spark.kubernetes.driverEnv.CASSANDRA_PORT"] == "9042"
+
+    # The driver is created by Spark: its pod template is mounted from a ConfigMap that is
+    # applied together with the Job (`-l one-off=load-cassandra`).
+    folder, name = confs["spark.kubernetes.driver.podTemplateFile"].rsplit("/", 1)
+    volume_name = {m["mountPath"]: m["name"] for m in container["volumeMounts"]}[folder]
+    configmap = {v["name"]: v for v in spec["volumes"]}[volume_name]["configMap"]["name"]
+    kustomization = yaml.safe_load((one_off / "kustomization.yaml").read_text())
+    generator = {g["name"]: g for g in kustomization["configMapGenerator"]}[configmap]
+    assert generator["files"] == [name]
+    assert generator["options"]["labels"] == {"one-off": "load-cassandra"}
+
+    template = yaml.safe_load((one_off / name).read_text())
+    assert template["kind"] == "Pod"
+    assert template["spec"] == {"enableServiceLinks": False}

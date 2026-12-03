@@ -4,8 +4,16 @@
 # log ends with both table counts, and the job fails if they don't match the lake. Run it after
 # make k8s-visits, with:
 #   make k8s-load-cassandra
-# which deletes the previous run of this Job first (a Job can't be changed once created), then
-# applies it. Cassandra must have the tables: cassandra-init creates them from cassandra/schema.cql.
+# which deletes the previous run of this Job first (a Job can't be changed once created), applies
+# it, waits, and fails unless the driver exits 0 (run-dma.sh). Cassandra must have the tables:
+# cassandra-init creates them from cassandra/schema.cql.
+#
+# Service links are off, as in the API Deployment. Kubernetes otherwise gives every pod a variable
+# per Service in the namespace, and for the `cassandra` Service that is
+# CASSANDRA_PORT=tcp://<cluster ip>:9042, the very name load_cassandra.py reads as a number (the
+# 3 Dec 2026 run failed on it). The driver is a pod Spark creates, so it gets the setting from a
+# pod template (no-service-links.yaml); CASSANDRA_PORT is also set explicitly, which wins over a
+# service variable whatever the template does.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -23,6 +31,7 @@ spec:
     spec:
       serviceAccountName: spark
       restartPolicy: Never
+      enableServiceLinks: false # this pod (spark-submit); the driver's is in its pod template
       securityContext: # the image says USER spark by name; Kubernetes needs the number
         runAsNonRoot: true
         runAsUser: 185
@@ -41,7 +50,11 @@ spec:
             - --conf
             - spark.kubernetes.driverEnv.CASSANDRA_CONTACT_POINTS=cassandra
             - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_PORT=9042
+            - --conf
             - spark.kubernetes.driverEnv.CASSANDRA_KEYSPACE=portcongestion
+            - --conf # enableServiceLinks: false for the driver pod
+            - spark.kubernetes.driver.podTemplateFile=/opt/spark/pod-templates/no-service-links.yaml
             - --conf
             - spark.driver.memory=1g
             - --conf
@@ -73,6 +86,9 @@ spec:
             - name: spark-conf
               mountPath: /opt/spark/conf-school
               readOnly: true
+            - name: pod-templates
+              mountPath: /opt/spark/pod-templates
+              readOnly: true
           resources:
             requests:
               cpu: 100m
@@ -88,3 +104,6 @@ spec:
         - name: spark-conf
           configMap:
             name: spark-school-conf
+        - name: pod-templates
+          configMap:
+            name: spark-pod-templates # one-off/kustomization.yaml, applied with this Job

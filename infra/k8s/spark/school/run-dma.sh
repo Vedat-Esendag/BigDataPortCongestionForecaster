@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Run a DMA one-off Job on the school cluster for a range of days, without editing any YAML.
+# Run a one-off Job on the school cluster, without editing any YAML.
 #   run-dma.sh load-dma   FROM TO   DMA zips -> /lake/landing/dma (refreshes load-dma-script)
-#   run-dma.sh clean-dma  FROM TO   landing CSVs -> standardized + quarantine zones
+#   run-dma.sh clean-dma  FROM TO   landing CSVs -> standardized + quarantine zones (waits)
 #   run-dma.sh week-count FROM TO   independent count of the cleaned days (week-count-script)
-#   run-dma.sh visits     FROM TO   standardized rows -> /lake/curated/visits, whole months (#20)
-#   run-dma.sh cleanup              save finished clean-dma / visits driver logs, then delete them
+#   run-dma.sh visits     FROM TO   standardized rows -> /lake/curated/visits, whole months (waits)
+#   run-dma.sh load-cassandra       /lake/curated/visits -> the Cassandra visits tables (waits)
+#   run-dma.sh result JOB           exit 1 unless JOB's newest Spark driver pod exited 0
+#   run-dma.sh cleanup              save the finished drivers' logs, delete them and their claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
 # FROM and TO are days (YYYY-MM-DD), both included. Usually through make, for example
 #   make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
 # The Jobs live in one-off/ with DMA_FROM / DMA_TO set to a placeholder; this script renders
 # the one Job, sets both, and applies it. A finished Job of the same name is replaced; a running
-# one is never touched.
+# one is never touched. The Spark jobs (clean-dma, visits, load-cassandra) wait for the driver and
+# fail unless it exited 0: their Job says Complete even when the driver failed.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 
@@ -18,7 +21,7 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,10p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,12p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
@@ -97,10 +100,8 @@ run() {
   local job="$1" from="$2" to="$3" rendered cm
   rendered="$(render "$job" "$from" "$to")"
   connect
-  if [[ "$job" == clean-dma || "$job" == visits ]] &&
-    [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$job" -o name)" ]]; then
-    echo "A $job driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
-    exit 1
+  if [[ "$job" == clean-dma || "$job" == visits ]]; then
+    no_driver_left "$job"
   fi
   replace_finished "$job"
   cm="$(script_of "$job")"
@@ -110,39 +111,121 @@ run() {
       --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
   fi
   kubectl -n "$NAMESPACE" apply -f - <<<"$rendered"
-  echo "Started $job for $from to $to. Follow it with:"
-  if [[ "$job" == clean-dma ]]; then
-    echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=clean-dma | grep clean-dma"
-    echo "and once it has finished: make k8s-dma-cleanup"
-  elif [[ "$job" == visits ]]; then
-    echo "  kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=visits | grep '\[visits\]'"
-    echo "and once it has finished: make k8s-dma-cleanup"
+  echo "Started $job for $from to $to."
+  if [[ "$job" == clean-dma || "$job" == visits ]]; then
+    wait_driver "$job"
   else
-    echo "  kubectl -n $NAMESPACE logs -f job/$job"
+    echo "Follow it with: kubectl -n $NAMESPACE logs -f job/$job"
   fi
 }
 
+# load-cassandra takes no days, but its pod template ConfigMap goes with it, so both are applied
+# from the kustomization by their label.
+load_cassandra() {
+  connect
+  no_driver_left load-cassandra
+  replace_finished load-cassandra
+  kubectl -n "$NAMESPACE" apply -k "$ONE_OFF" -l one-off=load-cassandra
+  echo "Started load-cassandra."
+  wait_driver load-cassandra
+}
+
+no_driver_left() {
+  if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$1" -o name)" ]]; then
+    echo "A $1 driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
+    exit 1
+  fi
+}
+
+# The result of a cluster-mode Spark job is its driver's exit code. The Job only runs
+# spark-submit, which ends 0 when the driver fails: on 3 Dec 2026 load-cassandra's driver exited 1
+# on its first line and the Job said Complete. So never read success from the Job.
+DRIVER_CONTAINER=spark-kubernetes-driver
+
+wait_driver() {
+  local job="$1" state
+  echo "Waiting for $job (Ctrl-C stops the waiting, not the job; then: make k8s-spark-result JOB=$job)."
+  echo "Its log: kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=$job | grep -F '[$job]'"
+  while :; do
+    state="$(kubectl -n "$NAMESPACE" get job "$job" \
+      -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' || true)"
+    [[ "$state" == *Complete* || "$state" == *Failed* ]] && break
+    sleep 10
+  done
+  result "$job"
+}
+
+result() {
+  local job="$1" pod code phase
+  pod="$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$job" \
+    --sort-by=.metadata.creationTimestamp -o name | tail -n 1)"
+  if [[ -z "$pod" ]]; then
+    fail "$job has no driver pod: spark-submit never started one, or it was cleaned up." \
+      "See: kubectl -n $NAMESPACE logs job/$job"
+  fi
+  code="$(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath="{.status.containerStatuses[?(@.name==\"$DRIVER_CONTAINER\")].state.terminated.exitCode}")"
+  if [[ -z "$code" ]]; then
+    phase="$(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath='{.status.phase}')"
+    if [[ "$phase" == Failed ]]; then # evicted or lost: a phase but no exit code
+      fail "$job FAILED: driver ${pod#pod/} is Failed without an exit code" \
+        "($(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath='{.status.reason}'))."
+    fi
+    echo "${pod#pod/} has not finished yet ($phase)." >&2
+    exit 1
+  fi
+  kubectl -n "$NAMESPACE" logs "$pod" | grep -F "[$job]" || true
+  if [[ "$code" != 0 ]]; then
+    kubectl -n "$NAMESPACE" logs "$pod" | tail -n 15 >&2
+    fail "$job FAILED: driver ${pod#pod/} exited $code (whatever the Job says)." \
+      "Its log is above; make k8s-dma-cleanup saves it under data/logs/dma/ and deletes the pod."
+  fi
+  echo "OK: $job driver ${pod#pod/} exited 0. Next: make k8s-dma-cleanup"
+}
+
+fail() {
+  {
+    echo
+    echo "########################################################################"
+    printf '#### %s\n' "$@"
+    echo "########################################################################"
+  } >&2
+  exit 1
+}
+
 # Spark's own clean-up needs deletecollection, which the spark Role can't have (base/spark/role.yaml).
-# Deleting the driver pod removes everything it owns: executor pods, their Services, ConfigMaps
-# and claims. The driver's log goes with it, and it is the only record of lost tasks and executor
-# OOMs (the load logs in the lake don't have them), so it is saved first, under data/ (not in git).
+# The driver pod owns its executor pods, their Services, ConfigMaps and claims, which all carry
+# its spark-app-selector label; the pods and claims are deleted here by that label, so no claim is
+# left waiting for the garbage collector. The driver's log goes with it, and it is the only record
+# of lost tasks and executor OOMs (the load logs in the lake don't have them), so it is saved
+# first, under data/ (not in git), with the driver's exit code.
 LOG_DIR=data/logs/dma
 
 cleanup() {
-  local drivers='spark-role=driver,spark-job in (clean-dma,visits)'
+  local drivers='spark-role=driver,spark-job in (clean-dma,visits,load-cassandra)'
   local finished=(-l "$drivers"
-    --field-selector=status.phase!=Running,status.phase!=Pending) pod log
+    --field-selector=status.phase!=Running,status.phase!=Pending) pod log code app
+  local failed=()
   connect
   for pod in $(kubectl -n "$NAMESPACE" get pod "${finished[@]}" -o name); do
     mkdir -p "$LOG_DIR"
     log="$LOG_DIR/${pod#pod/}.log"
     kubectl -n "$NAMESPACE" logs "$pod" >"$log"
-    echo "Saved $log: $(grep -c 'Lost task' "$log" || true) lost tasks," \
+    code="$(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath="{.status.containerStatuses[?(@.name==\"$DRIVER_CONTAINER\")].state.terminated.exitCode}")"
+    app="$(kubectl -n "$NAMESPACE" get "$pod" -o jsonpath='{.metadata.labels.spark-app-selector}')"
+    echo "Saved $log: exit code ${code:-unknown}, $(grep -c 'Lost task' "$log" || true) lost tasks," \
       "$(grep -c 'Lost task.*OutOfMemoryError' "$log" || true) of them OOM."
+    [[ "$code" == 0 ]] || failed+=("${pod#pod/} exited ${code:-unknown}, log in $log")
+    if [[ -n "$app" ]]; then
+      kubectl -n "$NAMESPACE" delete pod,pvc -l "spark-app-selector=$app" --wait
+    else
+      kubectl -n "$NAMESPACE" delete "$pod" --wait
+    fi
   done
-  kubectl -n "$NAMESPACE" delete pod "${finished[@]}"
   if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "$drivers" -o name)" ]]; then
-    echo "A clean-dma or visits driver is still running; it was left alone." >&2
+    echo "A clean-dma, visits or load-cassandra driver is still running; it was left alone." >&2
+  fi
+  if ((${#failed[@]})); then
+    fail "Cleaned up, but these drivers had FAILED:" "${failed[@]}"
   fi
 }
 
@@ -150,6 +233,15 @@ case "${1:-}" in
   load-dma | clean-dma | week-count | visits)
     [[ $# -eq 3 ]] || usage
     run "$@"
+    ;;
+  load-cassandra)
+    [[ $# -eq 1 ]] || usage
+    load_cassandra
+    ;;
+  result)
+    [[ $# -eq 2 ]] || usage
+    connect
+    result "$2"
     ;;
   render)
     [[ $# -eq 4 ]] || usage
