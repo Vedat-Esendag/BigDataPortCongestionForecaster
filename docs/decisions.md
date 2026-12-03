@@ -14,18 +14,18 @@ the pyspark pin and `versions.env` drift apart.
 | Confluent Platform | 8.4.0 | Newest release that ships Kafka 4.x (KRaft only). The docs list releases up to 8.3 (Kafka 4.3); 8.4.0 images appeared on Docker Hub on 2026-10-26 and the 8.4.x branches exist in the source repositories. 8.4 is taken to ship Kafka 4.4 (CP 8.N has shipped Kafka 4.N so far, and Kafka 4.4.0 is the newest Apache release); confirm with `make up-core`. It is one day old, so if it misbehaves, set `CP_VERSION=8.3.2` |
 | Spark | 4.2.0 | Latest on PyPI, Maven Central, Docker Hub and apache.org. There is no 4.2.x patch release yet. Scala 2.13, image `4.2.0-scala2.13-java21-python3-ubuntu` |
 | Java | 21 (Temurin) | Per the team. Spark 4.2 also runs on 17, and the tests accept 17+, but install 21 (steps per OS in `docs/setup.md`) |
-| Python | 3.12 | The team asked for 3.12+. Pinned to 3.12, not the newest (3.14), because PySpark requires the driver and the executors to run the same minor version and the Ubuntu-based Spark image ships 3.12 |
+| Python | 3.12, and 3.10 in the Spark image | The team asked for 3.12+, so the producer, the API and the tests use 3.12 (not the newest, 3.14). The Spark image (`apache/spark:4.2.0-scala2.13-java21-python3-ubuntu`) ships Python 3.10.12, and every Spark job runs inside it, driver and executors alike, so everything under `spark/` must run on 3.10 (item 17) |
 | Node | 24 (LTS "Krypton", 24.22.1) | Newest LTS. Node 26 is still "Current" on 2026-10-27, so it is not used; the local Node 26 builds the dashboard fine |
 | Hadoop (HDFS) | 3.5.0 | The `stable` link on downloads.apache.org points to it. The official image is amd64 only, so it runs emulated on Apple Silicon |
 | Cassandra | 5.0.9 | Latest GA. The Docker tag `latest` is 6.0 **alpha**, so the version is pinned explicitly |
-| Redis | 8.8.4 | Latest. Redis 8 includes the JSON type used for latest state |
+| Redis | 8.8.4 | Latest. Still deployed, but nothing uses it since the API reads only Cassandra (item 5) |
 | Redpanda Console | v3.13.1 | Latest |
 | Kafka lag exporter | danielqsj/kafka_exporter v1.11.0 | Latest. See decision 7 |
 | Prometheus / Grafana | v3.15.1 / 13.2.5 | Latest |
 | uv / ruff | 0.13.6 / 0.17.3 | Latest on PyPI (the local uv is older, 0.11.7; it works) |
 | Connect plugins | see `docs/connectors.md` | Chosen by license, Kafka 4 compatibility and release recency |
 | Dashboard | React 19.3.1, Vite 8.3.5, TypeScript 7.0.2, MapLibre GL JS 6.16.0, Recharts 3.10.1 | Latest from npm (`package-lock.json`) |
-| Python libraries | locked by `uv.lock` | FastAPI 0.162, websockets 17, confluent-kafka 2.16, redis-py 8.1 and so on |
+| Python libraries | locked by `uv.lock` | FastAPI 0.162 and cassandra-driver 3.30.1 (API), websockets 17 and confluent-kafka 2.16 (producer), and so on |
 
 ## 2. Choices made for the team
 
@@ -40,19 +40,27 @@ the pyspark pin and `versions.env` drift apart.
 2. **DMA replay needs one more topic.** A DMA row can hold a position, static data or both, and a
    connector writes to one topic. FilePulse writes every row to `ais.history.raw` and
    `ksql/history_split.sql` splits it into `ais.history.position` and `ais.history.static`.
+   The analysis doesn't use this route: its DMA history goes straight into HDFS (item 24).
 3. **Weather payloads stay raw JSON.** An HTTP source cannot unpack Open-Meteo's columnar hourly
    arrays into one record per hour, so `weather.*` carry `port`, `product`, `fetched_at` and the
-   raw `payload`; Spark parses it (`common/features.py`, TODO(F6)).
+   raw `payload`. The recorders archive them unchanged in `/lake/raw/weather_forecast` and
+   `/lake/raw/weather_observation` (#42); nothing parses the payload yet.
 4. **Batch results go from Spark to Cassandra directly, with the Python driver** (changed in #21).
    `spark-cassandra-connector` is not used: it has no release for Spark 4, and our image runs
    4.2.0. `spark/jobs/load_cassandra.py` collects the curated visits on the driver (a few
    thousand rows) and writes them with `cassandra-driver` as a full reload. The earlier route,
-   Spark to Kafka to the Cassandra sink, was dropped with the prediction design: the DataStax sink
-   never wrote a row on Kafka 4 (`docs/connectors.md`), and going through Kafka added two hops
-   for data that is computed once a day in batch.
-5. **Latest state in Redis is one JSON document per key**, written by the Redis sink, and live
-   push uses Redis keyspace events because that sink cannot PUBLISH (`docs/connectors.md`).
-   Redis 8 includes the JSON type, so no module is needed.
+   Spark to Kafka to the Cassandra sink, was dropped with the prediction design, and
+   `connect/cassandra-sink.json` with it (#47): the DataStax sink never wrote a row on Kafka 4
+   (`docs/connectors.md`), and going through Kafka added two hops for data that is computed in
+   batch. So no Cassandra sink connector runs anywhere.
+5. **No Redis in the read path** (#46). The API reads only the visits store that `VISITS_SOURCE`
+   picks: the Cassandra visits tables (`cassandra`, as on Kubernetes) or the sample file shipped in
+   the package (`fixture`, the default, for tests and compose). It keeps no state of its own, so
+   it runs as 2 replicas behind the `api` Service. The Redis client and the `redis` dependency
+   left the API in #46, and with them the earlier choice of latest state in Redis, written by the
+   Redis sink. Redis itself still runs: it is in `infra/k8s/base` and in compose, so the school
+   overlay deploys it, and the `redis` Deployment was Running on 3 Dec 2026. Nothing reads or
+   writes it; #15 left it in place (item 25).
 6. **Keys are plain strings** (MMSI or port id), values are Avro. No key schemas.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler
@@ -74,79 +82,126 @@ the pyspark pin and `versions.env` drift apart.
     our namespace `bd-gr-05`, as a Kustomize base plus a school overlay. Services are reached by
     short name inside the namespace (`kafka:9092`, `schema-registry:8081`, `hdfs-namenode:8020`).
     These differ from compose (`kafka:29092`, `namenode`), so app configs need per-environment
-    values. For now only the base services run there, with no topics, schemas or persistent
-    storage. See `infra/k8s/README.md`.
+    values. On 3 Dec 2026 the school namespace runs the base services with persistent volumes
+    (storage class `hostpath-custom`), the 12 topics of the topic Job, 12 subjects in Schema
+    Registry, our producer, Kafka Connect, API and dashboard, and the four Spark recorders. See
+    `infra/k8s/README.md` and [runbook.md](runbook.md).
 11. **FilePulse instead of spooldir** for the DMA CSV source, because spooldir has had no release
     since 2024-12 (see `docs/connectors.md`).
 12. **`day` columns are text** (`yyyy-MM-dd`, UTC) so no component has to convert a date type.
 13. **Redpanda Console, Prometheus and Grafana run without a healthcheck or with a simple one**;
     the Console image has no shell to run one with.
-14. **The dashboard container serves static files with nginx** (`nginx:stable-alpine`, a base
-    image only). Vite's own server is for development.
+14. **The dashboard container serves static files with nginx** (#51, #54). The image is
+    `nginxinc/nginx-unprivileged:stable-alpine`: nginx runs as user 101 with a read-only root,
+    listens on 8080 (ports below 1024 need root) and passes `/api/` on to the `api` Service. It
+    runs 2 nginx workers (#54): the stock `worker_processes auto` starts one worker per CPU nginx
+    sees, which is every CPU of the node (256 on school), not the pod's limit, and the first
+    dashboard pod on school was OOMKilled at its 64Mi limit. CI checks that the image starts
+    exactly 2 workers. Vite's own server is for development.
 15. **Region and port: Denmark, Esbjerg only (`dkebj`).** Chosen by the team. This also settles
     the Danish-or-Norwegian question: DMA history and DMI wind observations both cover Denmark.
     The code is not tied to one port, so adding another is an entry in `config/ports.yaml` (and its
-    DMI station id); the tests use invented ports to keep that case covered. Esbjerg's polygons and
-    DMI station `06080` are still placeholders to replace with real values.
-9. **The visits job reads every day of data on each run** (`spark/jobs/esbjerg_visits.py`, #20).
-   A stay must be one visit even when it spans months, so the job needs to know, at the start of
-   each month, whether a ship is still inside from before. Reading each month with a margin of a
-   few days counted a stay twice when the ship was silent across the margin (53 visits on
-   August to November 2026). Two ways out: **read every day on each run**, or **carry open
-   visits forward**, where each month starts from the previous month's open visits and their
-   last message. Carrying forward is the one that scales: a run reads one month, whatever the
-   history. We read every day because the lake holds 829 MB of Esbjerg rows for 119 days, which
-   one run reads in minutes, and because it keeps the job stateless: no stored state between
-   runs, no order in which months must be run, and a rerun of one month gives the same rows as
-   long as the lake is the same. The cost is that every month's rows depend on the whole lake,
-   so all months are rerun after a load. Switch to carrying forward when a full read stops
-   being comfortable on the school cluster (years of data, or more ports).
+    DMI station id); the tests use invented ports to keep that case covered. DMI station `06080`
+    is real: Esbjerg Lufthavn, 10.6 km from the port, checked in DMI's station list (#15). The
+    zone polygons in `config/ports.yaml` are still rough placeholders (`placeholder: true`). The
+    map draws them, but the visits job uses its own harbour zone, `PORT_ZONE` in
+    `spark/common/esbjerg_r1.py`.
+16. **The visits job reads every day of data on each run** (`spark/jobs/esbjerg_visits.py`, #20,
+    #48). A stay must be one visit even when it spans months, so the job needs to know, at the start
+    of each month, whether a ship is still inside from before. Reading each month with a margin of a
+    few days counted a stay twice when the ship was silent across the margin (53 visits on August to
+    November 2026). Two ways out: **read every day on each run**, or **carry open visits forward**,
+    where each month starts from the previous month's open visits and their last message. Carrying
+    forward is the one that scales: a run reads one month, whatever the history. We read every day
+    because the lake holds 829 MB of Esbjerg rows for 119 days, which one run reads in minutes, and
+    because it keeps the job stateless: no stored state between runs, no order in which months must
+    be run, and a rerun of one month gives the same rows as long as the lake is the same. The cost
+    is that every month's rows depend on the whole lake, so all months are rerun after a load.
+    Switch to carrying forward when a full read stops being comfortable on the school cluster (years
+    of data, or more ports).
+17. **Spark code runs on Python 3.10** (#49). The Spark image ships Python 3.10.12, while the
+    producer, the API and the tests run on 3.12, so a 3.11+ feature passes the tests and fails
+    only inside the image: `from datetime import UTC` in `jobs/load_cassandra.py` did exactly
+    that. So `spark/pyproject.toml` requires `>=3.10`, `ruff.toml` targets py310 for `spark/**`,
+    and `spark/tests/test_python310.py` fails on 3.11+ names (`datetime.UTC`, `tomllib`,
+    `typing.Self` and others). Before a Spark tag goes into
+    `infra/k8s/spark/school/image/kustomization.yaml`, `make spark-image-check TAG=<sha>` pulls the
+    pushed image anonymously and runs every job in `spark/jobs` with `--help` inside it.
+18. **Spark runs on Kubernetes, not YARN** (#6, #17). This settles the question that was open here:
+    everything runs on the course's Kubernetes cluster, in `bd-gr-05`, and nothing runs on YARN.
+    Spark 4.2 talks to Kubernetes itself (`spark.master k8s://https://kubernetes.default.svc:443` in
+    `infra/k8s/spark/school/spark-defaults.conf`). The four recorders are StatefulSets with one
+    replica each: the driver runs in the pod (client mode) with one executor pod, Kubernetes
+    restarts a driver that dies, and it resumes from its checkpoint in HDFS. The one-off jobs
+    (`clean-dma`, `visits`, `load-cassandra`) are Jobs that run spark-submit in cluster mode. Not
+    chosen: the Spark Operator, which needs cluster-wide CRDs that our token can't install
+    (`docs/spark-milestones.md`, S3a).
+19. **Our images are public on ghcr.io and tagged with the git commit** (#17). `make images-push`
+    builds `spark-jobs`, `pf/ais-producer`, `pf/kafka-connect`, `pf/api` and `pf/dashboard` for
+    linux/amd64 and pushes each as `ghcr.io/vedat-esendag/<image>:<short sha>`. It refuses a tree
+    with uncommitted or untracked files, so a tag always names a pushed commit, and no manifest
+    uses `latest`. The packages are public, so the school node pulls them without a pull secret.
+    The tags are set in `infra/k8s/overlays/school/kustomization.yaml` and
+    `infra/k8s/spark/school/image/kustomization.yaml`. An image is pushed again when its code
+    changes, so the tags differ per image: on 3 Dec 2026 school runs `pf/api:87d8276`,
+    `pf/dashboard:65a2f02`, `pf/kafka-connect:dede587`, `pf/ais-producer:issue14-fixes-8aef8a9`
+    (#31; this tag also names the branch it was built from), and `spark-jobs:e02b0e0` for the
+    recorders. Main maps `spark-jobs:1d621a9` (#50), which the one-off jobs ran on.
+20. **Spark temp and shuffle files go to the /data disk** (#28, for #22). The node's root disk is
+    shared by every group and nearly full, and a Spark job that writes scratch files there can
+    push the node into disk pressure and get pods evicted. Every Spark pod gets a claim of storage
+    class `hostpath-custom` (the node's /data disk) at `/spark-local`, and `SPARK_LOCAL_DIRS`,
+    `java.io.tmpdir` and `TMPDIR` point there. The driver owns the claims. Spark's own clean-up
+    deletes by label (`deletecollection`), which the `spark` Role doesn't have and our token can't
+    grant, so `make k8s-dma-cleanup` deletes a finished driver with its executors and claims. No
+    Spark pod has an ephemeral-storage limit: the scratch files would count against it.
+21. **A Spark one-off job worked only if its driver exited 0** (#52). The Job runs spark-submit,
+    which exits 0 even when the driver fails: on 3 Dec 2026 `load-cassandra`'s driver exited 1 and
+    its Job said Complete. `make k8s-dma-clean`, `make k8s-visits` and `make k8s-load-cassandra`
+    wait for the driver and fail unless it exited 0; `make k8s-spark-result JOB=<name>` checks a
+    job later.
+22. **No service links** (#52). Kubernetes gives every pod a `<SERVICE>_PORT=tcp://<ip>:<port>`
+    variable for each Service in the namespace. For the `cassandra` Service that is
+    `CASSANDRA_PORT`, which `load_cassandra.py` read as a port number and failed on. Our pods set
+    `enableServiceLinks: false`. The load-cassandra driver, which Spark creates, gets it from a pod
+    template (`infra/k8s/spark/school/one-off/no-service-links.yaml`), and its `CASSANDRA_PORT` is
+    also set to `9042` explicitly.
+23. **Kafka creates no topic on first use** (#18). The broker has
+    `auto.create.topics.enable=false`. Every topic comes from the `kafka-create-topics` Job
+    (`scripts/create_topics.sh` in compose), which also keeps `_schemas` compacted: a Schema
+    Registry left running through a Kafka reset had made the broker create `_schemas` with the
+    default delete policy, which would have dropped the schemas after 7 days. Checked on school on
+    3 Dec 2026: `auto.create.topics.enable=false` and `_schemas` with `cleanup.policy=compact`.
+24. **DMA history goes straight into HDFS** (#29, for #10). This settles "Kappa replay via Connect
+    versus loading DMA files straight into HDFS", which was open here. `scripts/load_dma.py` (Job
+    `load-dma`) streams each DMA day into `/lake/landing/dma`, and `spark/jobs/clean_dma.py` keeps
+    the Esbjerg rows in `/lake/standardized` and puts rejects in `/lake/quarantine`. A DMA day is 3
+    to 4 GB of CSV (406.8 GB for 119 days), which one FilePulse task would read row by row. The 119
+    days of August to November 2026 went in this way
+    ([dma-august-to-november.md](dma-august-to-november.md)). The FilePulse route (item 2) is still
+    in the repo; on school its two ksqlDB queries run, but no connector feeds them.
+25. **On school, Kafka Connect runs only the three weather sources** (#42). `open-meteo-wind-dkebj`
+    and `open-meteo-marine-dkebj` write `weather.forecast`, `dmi-wind-dkebj-06080` writes
+    `weather.observation` (deployed with `make k8s-weather-connectors`), and two more recorders
+    archive both topics in `/lake/raw`. This settles the connector proposal for #15 that was here
+    (Zubeyr, 26 Nov): the Cassandra sink is gone (item 4); the HDFS, Redis and webhook sinks and the
+    FilePulse source are still in `connect/`, and `make local-up` deploys them locally, but none of
+    them runs on school. #15 was closed on 1 Dec 2026 without removing them: what is left of the
+    first design (code, topics, connector configs, Redis) stays in the repo, unused, until after
+    9 Dec.
 
 ## 3. Open decisions
 
-### Kappa replay via Connect versus loading DMA files straight into HDFS
-
-- *Via Connect (what is scaffolded):* DMA files go through FilePulse into Kafka as `ais.history.*`
-  topics, and the HDFS sink lands them in the lake. One path for live and historical data; Spark
-  can replay history through the same code. Cost: DMA days are large (a CSV of 1 to 3 GB), a
-  single connector task reads a file in order, and the history split adds a ksqlDB step.
-- *Straight into HDFS:* `scripts/load_dma.py` streams each day into `/lake/landing/dma`, then
-  `spark/jobs/clean_dma.py` cleans the Esbjerg rows into `standardized` (#10). Faster and simpler for bulk history; it gives up
-  replaying history through Kafka.
-- Both can coexist. Decide based on how much history training needs and whether replaying through
-  Kafka is a course goal. The scaffold supports either.
-
-### Which Kafka Connect connectors stay (proposal for #15)
-
-Proposed by Zubeyr (Connect owner) on 26 Nov, for the group to decide in #15. Status is from
-the run on 26 Nov ([connectors.md](connectors.md#second-run-26-november-2026)).
-
-| Connector | Status | Proposal | Why |
-|---|---|---|---|
-| `dma-csv-source` (FilePulse) | works | **keep**, but don't use it for bulk history | It's the only way to replay history through Kafka and the ksqlDB split. A DMA day is about 3 GB and one task reads it row by row, so for #10 loading filtered files straight into HDFS is faster. Keep it for small replays and the demo. |
-| `open-meteo-*`, `dmi-wind-*` | work | **keep if weather stays in scope**, otherwise park | They're the weather side of the project (teacher's feedback: weather on stormy days). The MVP in #16 is the port analysis without weather, so if weather is dropped, remove them in one go with `weather.*`. If kept, something must write `weather.*` to the lake: the Spark recorders only cover `ais.position` and `ais.static` today. |
-| `hdfs-parquet-sink` | fails (Java 25) | **cut** | The Spark recorders already write `ais.position` and `ais.static` to `/lake/raw` and run on the school cluster. Fixing the sink needs an older Connect base image on Java 21 just for a second copy of the same data. If weather stays, add `weather.*` to a recorder instead. |
-| `cassandra-sink` | RUNNING, writes nothing | **cut** | It only reads `ship.prediction`, `port.outlook`, `analytics.weather_delay` and `eval.metrics`, which #15 removes. #12 fills Cassandra from `/lake/curated` with a Spark load job, not through Connect. |
-| `redis-sink` | works | **cut with the prediction topics** | It reads `ship.prediction` and `port.outlook` only. If the API later needs live state in Redis, point it at a new topic then. |
-| `webhook-sink` and `ksql/alerts.sql` | ksql works, sink not run | **park with `port.outlook`** | Both exist only to alert on the port outlook. |
-
-If the group agrees, the result is two or three connectors (FilePulse, plus the weather sources
-if weather stays), a smaller Connect image, and `make local-up` ending green. ksqlDB stays
-either way, for the DMA history split.
-
-### Spark on YARN versus Kubernetes
-
-- The stack already has HDFS, which points at YARN on a Hadoop cluster. The course also offers
-  a Kubernetes cluster, which is what `infra/k8s` targets.
-- On YARN the CronJobs are replaced by a scheduler on the cluster, `--master yarn`, and Spark
-  has to match the cluster's Hadoop version; Spark 4.2 needs Java 17 or 21 on every node.
-- On Kubernetes the only requirement is a registry for the images in `spark/Dockerfile`.
-- Needed from the course staff: the cluster's Hadoop, Spark, Kafka and Java versions.
+None on 3 Dec 2026. The three that were open here are decided: Spark on Kubernetes (item 18),
+DMA history straight into HDFS (item 24) and the connectors (item 25).
 
 ## 4. Known stubs
 
-Every stub carries a `TODO(Fx)` comment: `grep -rn "TODO(F" .` lists them. In short: cleaning
-(F4), port events (F5), features (F6), training (F7), the real predictor and model loading (F8),
-stateful outlook with waiting ships (F9), the API's Redis and Cassandra reads and the live push
-(F10), the weather-delay analytics (F5 in the original spec, which also labels port events F5)
-and the evaluation job (F12), and generating alert thresholds from `thresholds.yaml` (F13).
+Every stub carries a `TODO(Fx)` comment: `grep -rn "TODO(F" .` lists them. They belong to the
+project's first design: cleaning of live data (F4), port events (F5), features (F6), training
+(F7), the model and its loading (F8), the stateful port view (F9), the weather-delay analytics
+(F5 in the original spec, which also labels port events F5), the evaluation job (F12) and
+alert thresholds rendered from `thresholds.yaml` (F13), plus the FilePulse history mapping (F2).
+#15 left them in the repo, unused. The analysis chain (`scripts/load_dma.py`,
+`spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, the API and the dashboard)
+uses none of them.
