@@ -1,4 +1,4 @@
-# Port congestion forecaster. Run `make help` for the list of targets.
+# Port Analysis Tool. Run `make help` for the list of targets.
 # Versions come from versions.env (one place), secrets from .env (never committed).
 
 include versions.env
