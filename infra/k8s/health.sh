@@ -6,8 +6,12 @@
 # Exits 1 when any line is FAIL.
 #
 # Every read is here, and each is one of: kubectl get pods, or kubectl exec of a command that
-# only reads (HTTP GET from inside a pod, kafka-get-offsets, hdfs dfs -stat/-count/-cat).
-# scripts/tests/test_k8s_health.py fails if a command that changes something gets in.
+# only reads (HTTP GET from inside a pod, kafka-get-offsets, hdfs dfs -stat/-count/-cat). No data
+# is written anywhere. While they run, the in-pod JVMs keep their usual perf files under
+# /tmp/hsperfdata_*, and -cat may update the access time of the four checkpoint files it reads.
+# Every in-pod command runs under `timeout` (when the image has it), so a dropped connection to
+# the API server can't leave it running inside the pod.
+# scripts/tests/test_k8s_health.py allows exactly these commands and nothing else.
 # scripts/k8s_health.py turns the output into the table; it runs nothing itself.
 #
 # What each round reads:
@@ -51,6 +55,10 @@ section() { # round, name, then the command
   fi
   printf '@@ %s %s %s %s\n%s\n' "$round" "$name" "$rc" "$(date +%s)" "$last_output"
 }
+
+# Runs "$@" inside a pod under `timeout <seconds>`, or as it is if the image has no `timeout`.
+# Use: kubectl exec <pod> -- sh -c "$in_pod" _ <seconds> <command...>
+in_pod='s=$1; shift; if command -v timeout >/dev/null 2>&1; then exec timeout "$s" "$@"; fi; exec "$@"'
 
 # The Python of these images has urllib; both only send GET requests.
 producer_metrics='import urllib.request
@@ -98,26 +106,31 @@ read_round() { # round, its start time
   local round="$1" files=() file
   printf '@@ %s time 0\n%s\n' "$round" "$2"
   section "$round" producer \
-    kubectl exec deploy/ais-producer -c ais-producer -- python -B -c "$producer_metrics"
+    kubectl exec deploy/ais-producer -c ais-producer -- sh -c "$in_pod" _ 30 \
+    python -B -c "$producer_metrics"
   section "$round" offsets \
-    kubectl exec kafka-0 -c kafka -- \
+    kubectl exec kafka-0 -c kafka -- sh -c "$in_pod" _ 45 \
     kafka-get-offsets --bootstrap-server localhost:9092 --topic-partitions "$topic_list" --time -1
   section "$round" connect \
-    kubectl exec deploy/kafka-connect -c kafka-connect -- python3 -B -c "$connector_states"
+    kubectl exec deploy/kafka-connect -c kafka-connect -- sh -c "$in_pod" _ 60 \
+    python3 -B -c "$connector_states"
   section "$round" commits \
-    kubectl exec hdfs-namenode-0 -c namenode -- hdfs dfs -stat '%F|%n|%Y' "${commit_paths[@]}"
+    kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 \
+    hdfs dfs -stat '%F|%n|%Y' "${commit_paths[@]}"
   while read -r file; do
     [[ -n "$file" ]] && files+=("$file")
   done <<<"$(newest_offsets_files "$last_output")"
   section "$round" files \
-    kubectl exec hdfs-namenode-0 -c namenode -- hdfs dfs -count '/lake/raw/*/day=*'
+    kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 \
+    hdfs dfs -count '/lake/raw/*/day=*'
   if [[ ${#files[@]} -gt 0 ]]; then
     section "$round" checkpoint \
-      kubectl exec hdfs-namenode-0 -c namenode -- hdfs dfs -cat "${files[@]}"
+      kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 \
+      hdfs dfs -cat "${files[@]}"
   else
     printf '@@ %s checkpoint 1 %s\nno committed batch found\n' "$round" "$(date +%s)"
   fi
-  section "$round" pods kubectl get pods -o jsonpath="$pod_fields"
+  section "$round" pods kubectl get pods --request-timeout=30s -o jsonpath="$pod_fields"
 }
 
 collect() {
@@ -131,7 +144,7 @@ collect() {
   echo "Reading the ais.position offsets at the start of each of the last 4 UTC days..." >&2
   # For each time: the earliest offset per partition with a Kafka timestamp at or after it.
   section 0 daystarts \
-    kubectl exec kafka-0 -c kafka -- bash -c 'for t in "$@"; do
+    kubectl exec kafka-0 -c kafka -- sh -c "$in_pod" _ 90 bash -c 'for t in "$@"; do
       echo "T $t"
       kafka-get-offsets --bootstrap-server localhost:9092 --topic-partitions ais.position --time "$t"
     done' _ "${starts[@]}"

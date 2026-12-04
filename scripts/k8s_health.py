@@ -6,9 +6,11 @@ read, each starting with a header line:
     @@ <round> <name> <exit code of the read> <epoch seconds when the read ended>
 
 Round 0 holds what is read once (the settings and the day-start offsets), rounds 1 and 2 the
-reads that are repeated GAP seconds apart. Ages and gaps are counted from the time of each read.
-This module only parses that text and prints one line per check: it starts no process and opens
-no connection (scripts/tests/test_k8s_health.py). Exit code 1 if any line is FAIL, else 0.
+reads that are repeated GAP seconds apart. Ages and gaps are counted from the time of each read,
+on the clock of the machine that runs health.sh; a batch age compares that clock with the file
+times of the namenode, so it assumes both clocks are right. This module only parses that text
+and prints one line per check: it starts no process and opens no connection
+(scripts/tests/test_k8s_health.py). Exit code 1 if any line is FAIL, else 0.
 """
 
 from __future__ import annotations
@@ -36,7 +38,35 @@ WEATHER_SLACK_SECONDS = 5 * TRIGGER_SECONDS
 # Poll periods of connect/http-source-*.json, used only if the deployed configs can't be read.
 DEFAULT_POLL_SECONDS = {"weather.forecast": 3600, "weather.observation": 600}
 
-ROW_DAYS = 3  # complete UTC days in the rows-per-day lines, besides today
+# The three weather sources deployed on school (connect/http-source-*.json for port dkebj and
+# DMI station 06080; the tests keep this in step). A missing one is a FAIL.
+EXPECTED_CONNECTORS = ("dmi-wind-dkebj-06080", "open-meteo-marine-dkebj", "open-meteo-wind-dkebj")
+# The pods the analysis and the live chain need, as (what, pod name pattern, how many). Each must
+# have that many Running and ready pods. Redis and ksqlDB run too, but nothing of ours needs them.
+_RS = r"-[a-z0-9]{5,10}-[a-z0-9]{5}"  # a Deployment's pod: <name>-<replicaset hash>-<suffix>
+EXPECTED_PODS = (
+    ("ais-producer", r"ais-producer" + _RS, 1),
+    ("kafka", r"kafka-0", 1),
+    ("schema-registry", r"schema-registry" + _RS, 1),
+    ("kafka-connect", r"kafka-connect" + _RS, 1),
+    ("hdfs-namenode", r"hdfs-namenode-0", 1),
+    ("hdfs-datanode", r"hdfs-datanode-0", 1),
+    *(
+        item
+        for topic in ("ais-position", "ais-static", "weather-forecast", "weather-observation")
+        for item in (
+            (f"recorder {topic} driver", f"kafka-to-lake-{topic}-0", 1),
+            (f"recorder {topic} executor", f"kafka-to-lake-{topic}-[0-9a-f]+-exec-[0-9]+", 1),
+        )
+    ),
+    ("cassandra", r"cassandra-0", 1),
+    ("api", r"api" + _RS, 2),
+    ("dashboard", r"dashboard" + _RS, 1),
+)
+# The producer's websocket must be connected and its last message this recent.
+PRODUCER_SILENCE_SECONDS = 5 * 60
+
+ROW_DAYS = 3  # complete UTC days in the Kafka messages-per-day lines, besides today
 RESTART_WINDOW_SECONDS = 24 * 3600
 DAY_MS = 86_400_000
 
@@ -287,10 +317,16 @@ def check_producer(sections: Sections, t: dict[int, float]) -> list[Row]:
         return [Row(name, "?", "?", FAIL, _why(sections, key))]
     total1, total2 = sum(a.values()), sum(b.values())
     per_topic = ", ".join(f"{t} +{b.get(t, 0) - a.get(t, 0):.0f}" for t in sorted(b))
-    connected = "websocket " + ("connected" if m2.get("ais_websocket_connected") == 1 else "DOWN")
+    is_connected = m2.get("ais_websocket_connected") == 1
+    connected = "websocket " + ("connected" if is_connected else "DOWN")
     last = m2.get("ais_last_message_timestamp_seconds", 0)
-    note = f"{per_topic} in {t2 - t1:.0f} s; {connected}; last message {_age(t2 - last)} old"
-    if total2 > total1:
+    silence = t2 - last
+    note = f"{per_topic} in {t2 - t1:.0f} s; {connected}; last message {_age(silence)} old"
+    if total2 > total1 and (not is_connected or silence > PRODUCER_SILENCE_SECONDS):
+        verdict = WARN
+        limit = _age(PRODUCER_SILENCE_SECONDS)
+        note += f"; the websocket must be connected and the last message under {limit} old"
+    elif total2 > total1:
         verdict = OK
     elif total2 < total1:
         verdict, note = WARN, "counter went down: the producer restarted between the rounds"
@@ -349,9 +385,7 @@ def check_connectors(sections: Sections) -> list[Row]:
     if found[1] is None or found[2] is None:
         key = (1, "connect") if found[1] is None else (2, "connect")
         return [Row("connectors", "?", "?", FAIL, _why(sections, key))]
-    names = sorted(set(found[1]) | set(found[2]))
-    if not names:
-        return [Row("connectors", "none", "none", FAIL, "no connector deployed")]
+    names = sorted(set(found[1]) | set(found[2]) | set(EXPECTED_CONNECTORS))
 
     def state(info: dict | None) -> tuple[str, bool]:
         if not info:
@@ -370,8 +404,12 @@ def check_connectors(sections: Sections) -> list[Row]:
         if period.isdigit():
             note += f", polls every {int(period) // 1000} s"
         verdict = OK if ok1 and ok2 else FAIL
-        if verdict == FAIL:
+        if name in EXPECTED_CONNECTORS and not (found[1].get(name) and found[2].get(name)):
+            note = "expected on school (connect/http-source-*.json), not deployed"
+        elif verdict == FAIL:
             note = "connector and every task must be RUNNING; " + note
+        elif name not in EXPECTED_CONNECTORS:
+            note += "; not one of the expected weather sources"
         rows.append(Row(f"connector: {name}", cell1, cell2, verdict, note))
     return rows
 
@@ -398,7 +436,8 @@ def check_recorders(
         section = sections.get((round_, "commits"))
         commits[round_] = parse_commits(section.text) if section else {}
         section = sections.get((round_, "files"))
-        counts[round_] = parse_counts(section.text) if section else None
+        # Nothing parsed means the count failed: unknown ("?"), not 0 files.
+        counts[round_] = (parse_counts(section.text) if section else {}) or None
         section = sections.get((round_, "checkpoint"))
         positions[round_] = parse_checkpoint(section.text) if section else {}
     rows = []
@@ -431,8 +470,55 @@ def check_recorders(
         if committed_at and end:
             lag = sum(max(0, end[p] - committed_at.get(p, 0)) for p in end)
             note += f"; Kafka holds {lag} message{'s' if lag != 1 else ''} not committed yet"
+        unread = []
+        if "?" in files:
+            unread.append("today's files")
+        if not committed_at:
+            unread.append("the committed offsets")
+        if unread and verdict == OK:
+            verdict = WARN
+        if unread:
+            note += f"; could not read {' and '.join(unread)}"
         rows.append(Row(name, cells[0], cells[1], verdict, note))
     return rows
+
+
+def _running(pods: dict[str, Pod], pattern: str) -> int:
+    return sum(
+        bool(re.fullmatch(pattern, pod.name))
+        and pod.phase == "Running"
+        and not pod.deleting
+        and bool(pod.containers)
+        and all(c.ready for c in pod.containers)
+        for pod in pods.values()
+    )
+
+
+def check_expected_pods(before: dict[str, Pod], after: dict[str, Pod]) -> list[Row]:
+    """One line: are all the pods the system needs Running and ready, in both rounds?"""
+    missing = []
+    for what, pattern, want in EXPECTED_PODS:
+        have = min(_running(before, pattern), _running(after, pattern))
+        if have < want:
+            missing.append(f"{what} {have}/{want}")
+    total = sum(want for _, _, want in EXPECTED_PODS)
+    cells = [
+        f"{sum(min(_running(pods, p), w) for _, p, w in EXPECTED_PODS)}/{total} Running"
+        for pods in (before, after)
+    ]
+    if missing:
+        return [
+            Row(
+                "pods: expected workloads",
+                *cells,
+                FAIL,
+                "missing or not ready: " + ", ".join(missing),
+            )
+        ]
+    note = (
+        "producer, Kafka, Schema Registry, Connect, HDFS, 4 recorders, Cassandra, 2 API, dashboard"
+    )
+    return [Row("pods: expected workloads", *cells, OK, note)]
 
 
 def check_pods(sections: Sections, t: dict[int, float]) -> list[Row]:
@@ -442,6 +528,10 @@ def check_pods(sections: Sections, t: dict[int, float]) -> list[Row]:
         key = (1, "pods") if not s1 else (2, "pods")
         return [Row("pods", "?", "?", FAIL, _why(sections, key))]
     before, after = parse_pods(s1.text), parse_pods(s2.text)
+    if not before or not after:
+        key = (1, "pods") if not before else (2, "pods")
+        why = sections[key].error if key in sections else "no output"
+        return [Row("pods", str(len(before)), str(len(after)), FAIL, f"no pod listed: {why}")]
     rows, completed = [], []
     for name in sorted(set(before) | set(after)):
         pod = after.get(name)
@@ -475,6 +565,7 @@ def check_pods(sections: Sections, t: dict[int, float]) -> list[Row]:
         rows.append(
             Row(f"pod: {name}", f"{restarts1} restarts", f"{restarts2} restarts", verdict, note)
         )
+    rows.extend(check_expected_pods(before, after))
     if completed:
         rows.append(
             Row(
@@ -488,17 +579,21 @@ def check_pods(sections: Sections, t: dict[int, float]) -> list[Row]:
     return rows
 
 
+ROWS_CHECK = "kafka msgs/day ais.position"
+
+
 def check_rows(
     sections: Sections,
     ends: dict[int, dict[str, dict[int, int]]],
     today_ms: int,
 ) -> list[Row]:
-    """Rows per day in /lake/raw/ais_position, approximated by Kafka messages per UTC day."""
+    """Kafka messages per UTC day in ais.position: an approximation of the rows per day in
+    /lake/raw/ais_position (the lake files rows by event time, Kafka by its own timestamp)."""
     section = _ok(sections, (0, "daystarts"))
     end1, end2 = ends[1].get("ais.position"), ends[2].get("ais.position")
     if not section or not end1 or not end2:
         why = _why(sections, (0, "daystarts")) if not section else "end offsets not read"
-        return [Row("rows/day ais_position", "?", "?", FAIL, why)]
+        return [Row(ROWS_CHECK, "?", "?", FAIL, why)]
     starts = parse_day_starts(section.text)
     files_section = sections.get((2, "files"))
     counts = parse_counts(files_section.text) if files_section else {}
@@ -514,19 +609,19 @@ def check_rows(
         per_file = f", {rows / files:.1f} rows per file" if files else ""
         return f"; {files} files{per_file}"
 
-    method = "approx: Kafka messages with a Kafka timestamp on this UTC day"
+    method = "approx rows/day in the lake: Kafka messages with a Kafka timestamp on this UTC day"
     out = []
     for back in range(ROW_DAYS, 0, -1):
         start, end = today_ms - back * DAY_MS, today_ms - (back - 1) * DAY_MS
         a, b = offset_sum(start), offset_sum(end)
         day = _day(start)
         if a is None or b is None:
-            out.append(Row(f"rows/day ais_position {day}", "?", "-", FAIL, "day start not read"))
+            out.append(Row(f"{ROWS_CHECK} {day}", "?", "-", FAIL, "day start not read"))
             continue
         verdict = OK if b > a else WARN
         out.append(
             Row(
-                f"rows/day ais_position {day}",
+                f"{ROWS_CHECK} {day}",
                 str(b - a),
                 "-",
                 verdict,
@@ -536,12 +631,12 @@ def check_rows(
     start = offset_sum(today_ms)
     day = _day(today_ms)
     if start is None:
-        return [*out, Row(f"rows/day ais_position {day}", "?", "?", FAIL, "day start not read")]
+        return [*out, Row(f"{ROWS_CHECK} {day}", "?", "?", FAIL, "day start not read")]
     c1, c2 = sum(end1.values()) - start, sum(end2.values()) - start
     verdict = OK if c2 > c1 else WARN
     out.append(
         Row(
-            f"rows/day ais_position {day} (today)",
+            f"{ROWS_CHECK} {day} (today)",
             str(c1),
             str(c2),
             verdict,

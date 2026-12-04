@@ -19,81 +19,175 @@ MODULE = REPO / "scripts" / "k8s_health.py"
 SCHOOL = REPO / "infra" / "k8s" / "spark" / "school"
 
 # --- Read-only ----------------------------------------------------------------------------------
+#
+# An allowlist, not a denylist: health.sh may run exactly these cluster commands (whitespace
+# collapsed), and a change to any of them must change this list too.
 
-READ_ONLY_KUBECTL = {"get", "exec", "logs", "describe", "top", "port-forward"}
-MUTATING_KUBECTL = {
-    *("apply", "create", "delete", "patch", "scale", "rollout", "edit", "label", "annotate"),
-    *("cp", "replace", "set", "run", "expose", "autoscale", "drain", "cordon", "uncordon"),
-    *("taint", "debug"),
-}
-HDFS_WRITES = {
-    *("-put", "-rm", "-rmr", "-rmdir", "-mkdir", "-mv", "-cp", "-copyFromLocal", "-touchz"),
-    *("-moveFromLocal", "-touch", "-chmod", "-chown", "-chgrp", "-setrep", "-appendToFile"),
-    *("-truncate", "-concat", "-expunge", "-createSnapshot", "-deleteSnapshot", "-setfacl"),
-    *("-renameSnapshot", "-setfattr"),
-}
-# Anything else that writes: Spark jobs, Kafka topic or offset changes, HTTP other than GET.
-OTHER_WRITES = {
-    *("spark-submit", "kafka-console-producer", "kafka-topics", "kafka-configs", "--create"),
-    *("--reset-offsets", "--delete", "--alter", "--execute", "POST", "PUT", "DELETE", "PATCH"),
-    "-X",
-}
+ALLOWED_COMMANDS = sorted(
+    [
+        'kubectl exec deploy/ais-producer -c ais-producer -- sh -c "$in_pod" _ 30 '
+        'python -B -c "$producer_metrics"',
+        'kubectl exec kafka-0 -c kafka -- sh -c "$in_pod" _ 45 kafka-get-offsets '
+        '--bootstrap-server localhost:9092 --topic-partitions "$topic_list" --time -1',
+        'kubectl exec deploy/kafka-connect -c kafka-connect -- sh -c "$in_pod" _ 60 '
+        'python3 -B -c "$connector_states"',
+        'kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 '
+        "hdfs dfs -stat '%F|%n|%Y' \"${commit_paths[@]}\"",
+        'kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 '
+        "hdfs dfs -count '/lake/raw/*/day=*'",
+        'kubectl exec hdfs-namenode-0 -c namenode -- sh -c "$in_pod" _ 45 '
+        'hdfs dfs -cat "${files[@]}"',
+        'kubectl get pods --request-timeout=30s -o jsonpath="$pod_fields"',
+        'kubectl exec kafka-0 -c kafka -- sh -c "$in_pod" _ 90 '
+        'bash -c \'for t in "$@"; do echo "T $t" kafka-get-offsets --bootstrap-server '
+        'localhost:9092 --topic-partitions ais.position --time "$t" done\' _ "${starts[@]}"',
+    ]
+)
+IN_POD = (
+    "in_pod='s=$1; shift; if command -v timeout >/dev/null 2>&1; "
+    'then exec timeout "$s" "$@"; fi; exec "$@"\''
+)
+# Outside those commands, nothing may name a tool or a form that writes or reaches the cluster.
+FORBIDDEN = re.compile(
+    r"\b(curl|wget|ncat|nc|redis-cli|cqlsh|kafka-[\w-]+|hdfs|dfsadmin|safemode|spark-submit"
+    r"|rm|mv|cp|dd|tee|truncate)\b"
+    r"|(^|\s)-X\w*|--request|--data|(^|\s)-[dT](\s|$)|\bmethod=|\bdata="
+    r"|\b(TRUNCATE|DROP|DELETE|INSERT|UPDATE|ALTER|FLUSHALL|FLUSHDB)\b"
+    r"|urlopen\(\s*[^,()]+,(?!\s*timeout=)|\bRequest\("
+    r"|>\s*/(?!dev/null)",
+    re.MULTILINE,
+)
+# What the two in-pod Python snippets may call.
+SNIPPET_CALLS = {"urlopen", "read", "decode", "print", "load", "quote", "get", "dumps"}
+SNIPPET_IMPORTS = {"json", "urllib.request", "urllib.parse"}
 
 
-def code_lines(text: str) -> list[str]:
-    """The script's commands: comment lines dropped, continued lines joined."""
+def shell_code(text: str) -> str:
+    """The script with comment lines dropped and backslash-newline continuations joined."""
     text = re.sub(r"\\\n\s*", " ", text)
-    return [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def writes_in(text: str) -> list[str]:
-    """Every command in a shell script that could change something, as 'what: line'."""
-    found = []
-    for line in code_lines(text):
-        tokens = re.findall(r"[^\s'\"()]+", line)
-        for i, token in enumerate(tokens):
-            if token == "kubectl":
-                verb = next((t for t in tokens[i + 1 :] if not t.startswith("-")), "")
-                if verb in MUTATING_KUBECTL or verb not in READ_ONLY_KUBECTL:
-                    found.append(f"kubectl {verb}: {line.strip()}")
-        found += [
-            f"{token}: {line.strip()}"
-            for token in tokens
-            if token in HDFS_WRITES | OTHER_WRITES or token.startswith(("method=", "data="))
-        ]
+def commands(text: str, word: str = "kubectl") -> list[tuple[int, int, str]]:
+    """Each command from `word` to its end (an unquoted newline, ;, | or &): (start, end, text)."""
+    code, found = shell_code(text), []
+    for match in re.finditer(rf"\b{word}\b", code):
+        i, quote = match.start(), None
+        j = i
+        while j < len(code):
+            c = code[j]
+            if quote:
+                if c == quote:
+                    quote = None
+                elif c == "\\" and quote == '"':
+                    j += 1
+            elif c in "'\"":
+                quote = c
+            elif c in "\n;|&":
+                break
+            j += 1
+        found.append((i, j, " ".join(code[i:j].split())))
     return found
+
+
+def problems(text: str) -> list[str]:
+    """Everything in a shell script that is not on the allowlist, as 'why: what'."""
+    code, out, rest = shell_code(text), [], []
+    allowed, last = list(ALLOWED_COMMANDS), 0
+    for i, j, command in commands(text):
+        if command in allowed:
+            allowed.remove(command)
+        else:
+            out.append(f"kubectl command not on the allowlist: {command}")
+        rest.append(code[last:i])
+        last = j
+    rest.append(code[last:])
+    rest_code = "".join(rest).replace(IN_POD, "")
+    for snippet in python_snippets(text).values():
+        rest_code = rest_code.replace(snippet, "")
+        out += [f"in-pod Python: {why}" for why in snippet_problems(snippet)]
+    out += [f"forbidden: {m.group(0).strip()}" for m in FORBIDDEN.finditer(rest_code)]
+    return out
+
+
+def python_snippets(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^(producer_metrics|connector_states)='([^']*)'", text, re.M))
+
+
+def snippet_problems(snippet: str) -> list[str]:
+    tree, out = ast.parse(snippet), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module]
+            out += [f"import {n}" for n in names if n not in SNIPPET_IMPORTS]
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
+            if name not in SNIPPET_CALLS:
+                out.append(f"call {name}()")
+            if name == "urlopen" and (
+                len(node.args) != 1 or {k.arg for k in node.keywords} - {"timeout"}
+            ):
+                out.append("urlopen with data or options other than timeout")
+        url = str(node.value) if isinstance(node, ast.Constant) else ""
+        if url.startswith("http") and not url.startswith("http://localhost:"):
+            out.append(f"URL {url}")
+    return out
 
 
 @pytest.mark.parametrize(
     "line",
     [
+        # Lines a denylist of kubectl verbs and hdfs flags missed (cold review of #58).
+        "kubectl exec deploy/kafka-connect -- curl -XPOST http://localhost:8083/connectors",
+        "curl -d '{}' http://localhost:18083/connectors",
+        "curl --data '{}' http://localhost:18083/connectors",
+        "curl -T file http://localhost:18083/x",
+        "curl --request=DELETE http://localhost:18083/connectors/x",
+        'urllib.request.urlopen(url, b"")',
+        'urllib.request.Request(url, b"{}")',
+        "op=rm; kubectl exec hdfs-namenode-0 -- hdfs dfs -$op /lake/raw",
+        "hdfs dfs -$op /lake/raw",
+        "kafka-delete-records --bootstrap-server localhost:9092 --offset-json-file f",
+        "kafka-console-consumer --bootstrap-server localhost:9092 --topic t --group g",
+        "kafka-consumer-groups --bootstrap-server localhost:9092 --delete-offsets --group g",
+        'cqlsh -e "TRUNCATE portcongestion.visits_by_port_month"',
+        'cqlsh -e "DROP KEYSPACE portcongestion"',
+        "redis-cli FLUSHALL",
+        "k=kubectl; $k delete pod kafka-0",
+        '"${KUBECTL:-kubectl}" delete pod kafka-0',
+        "kubectl exec hdfs-namenode-0 -- rm -rf /tmp/x",
+        'kubectl exec kafka-0 -- sh -c "echo x > /tmp/f"',
+        'sh -c "echo x > /tmp/f"',
+        "kubectl exec hdfs-namenode-0 -- hdfs dfsadmin -safemode enter",
+        "kubectl exec hdfs-namenode-0 -- hdfs dfs -get /lake/raw /tmp",
+        # And the plain ones.
         "kubectl delete pod kafka-0",
         "kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school",
         "kubectl scale statefulset kafka --replicas=0",
-        "kubectl cp file kafka-0:/tmp/file",
-        "kubectl exec hdfs-namenode-0 -- hdfs dfs -rm -r /lake/raw",
         "kubectl exec hdfs-namenode-0 -- \\\n  hdfs dfs -put local /lake/raw",
         "kubectl exec kafka-0 -- kafka-topics --bootstrap-server x --delete --topic t",
-        "kubectl exec deploy/kafka-connect -- curl -X PUT http://localhost:8083/connectors/x",
-        'urllib.request.urlopen(request, data=b"{}")',
     ],
 )
 def test_the_read_only_check_catches_a_write(line):
-    assert writes_in(line)
+    assert problems(line)
 
 
-def test_health_sh_runs_no_command_that_writes():
+def test_a_bad_in_pod_python_snippet_is_caught():
+    script = (
+        "producer_metrics='import urllib.request\n"
+        'urllib.request.urlopen("http://localhost:9100/x", b"{}")\''
+    )
+    assert problems(script)
+
+
+def test_health_sh_runs_exactly_the_allowed_commands():
     script = SCRIPT.read_text()
-    kubectl_verbs = {
-        tokens[tokens.index("kubectl") + 1]
-        for line in code_lines(script)
-        if "kubectl" in (tokens := line.split())
-    }
 
-    assert writes_in(script) == []
-    assert kubectl_verbs == {"exec", "get"}
-    # The HDFS commands it runs: stat, count and cat, nothing else.
-    assert set(re.findall(r"hdfs dfs (-\w+)", script)) == {"-stat", "-count", "-cat"}
+    assert sorted(command for _, _, command in commands(script)) == ALLOWED_COMMANDS
+    assert IN_POD in script.splitlines()
+    assert set(python_snippets(script)) == {"producer_metrics", "connector_states"}
+    assert problems(script) == []
 
 
 def test_k8s_health_py_starts_no_process_and_opens_no_connection():
@@ -199,6 +293,12 @@ CONNECT = json.dumps(
             "topic": "weather.forecast",
             "period_ms": "3600000",
         },
+        "open-meteo-marine-dkebj": {
+            "state": "RUNNING",
+            "tasks": ["RUNNING"],
+            "topic": "weather.forecast",
+            "period_ms": "3600000",
+        },
         "dmi-wind-dkebj-06080": {
             "state": "RUNNING",
             "tasks": ["RUNNING"],
@@ -217,10 +317,32 @@ CHECKPOINT = (
     '{"ais.position":{"2":200,"1":200,"0":200}}v1\n{"ais.static":{"0":50,"1":50,"2":50}}'
     '{"weather.forecast":{"0":158}}{"weather.observation":{"0":470}}'
 )
+RUNNING_PODS = [
+    "ais-producer-64b64d77f6-f2h76",
+    "kafka-0",
+    "schema-registry-79b556b667-txvxj",
+    "kafka-connect-574c8c5775-7xjjg",
+    "hdfs-namenode-0",
+    "hdfs-datanode-0",
+    *(
+        name
+        for topic, hash_ in (
+            ("ais-position", "8939d9a22c997810"),
+            ("ais-static", "e988bba22c99795d"),
+            ("weather-forecast", "9f5b65a22ca5af6c"),
+            ("weather-observation", "9947c8a22ca5adfa"),
+        )
+        for name in (f"kafka-to-lake-{topic}-0", f"kafka-to-lake-{topic}-{hash_}-exec-1")
+    ),
+    "cassandra-0",
+    "api-7bdfd9f989-bsmc4",
+    "api-7bdfd9f989-qg6lk",
+    "dashboard-7b9774889b-xcfbg",
+]
 PODS = (
-    "ais-producer-1\tRunning\t\tais-producer,true,0,,,;\n"
-    "kafka-0\tRunning\t\tkafka,true,0,,,;\n"
-    "hdfs-init-1\tSucceeded\t\thdfs-init,false,0,,,;\n"
+    "".join(f"{name}\tRunning\t\tc,true,0,,,;\n" for name in RUNNING_PODS if name != "kafka-0")
+    + "kafka-0\tRunning\t\tkafka,true,0,,,;\n"
+    + "hdfs-init-1\tSucceeded\t\thdfs-init,false,0,,,;\n"
 )
 # The ais.position offset of each partition at 00:00Z of 30 Nov, 1, 2 and 3 Dec.
 DAY_STARTS = "\n".join(
@@ -382,10 +504,10 @@ def test_completed_job_pods_are_one_line():
 def test_rows_per_day_are_kafka_messages_between_two_day_starts():
     rows = verdicts(healthy())
 
-    assert rows["rows/day ais_position 2026-11-30"].round1 == str(3 * (120 - 100))
-    assert rows["rows/day ais_position 2026-12-02"].round1 == str(3 * (180 - 150))
-    assert "36 files, 2.5 rows per file" in rows["rows/day ais_position 2026-12-02"].note
-    today = rows["rows/day ais_position 2026-12-03 (today)"]
+    assert rows["kafka msgs/day ais.position 2026-11-30"].round1 == str(3 * (120 - 100))
+    assert rows["kafka msgs/day ais.position 2026-12-02"].round1 == str(3 * (180 - 150))
+    assert "36 files, 2.5 rows per file" in rows["kafka msgs/day ais.position 2026-12-02"].note
+    today = rows["kafka msgs/day ais.position 2026-12-03 (today)"]
     assert (today.round1, today.round2) == (str(3 * (198 - 180)), str(3 * (200 - 180)))
 
 
@@ -394,7 +516,7 @@ def test_a_partition_with_no_message_after_a_day_start_counts_up_to_its_end_offs
     # No message in partition 2 since 00:00Z today: its offset at that time is its end offset.
     sections[(0, "daystarts")] = (0, DAY_STARTS.replace("ais.position:2:180", ""))
 
-    row = verdicts(sections)["rows/day ais_position 2026-12-02"]
+    row = verdicts(sections)["kafka msgs/day ais.position 2026-12-02"]
     assert row.round1 == str((180 - 150) * 2 + (198 - 150))
 
 
@@ -414,3 +536,95 @@ def test_ages_are_counted_from_the_time_of_each_read():
     row = {row.check: row for row in rows}["recorder: ais_position newest batch"]
 
     assert (row.round2, row.verdict) == ("#102, 7 min old", WARN)
+
+
+# --- Checks that must not pass silently (cold review of #58) -------------------------------------
+
+
+def test_the_expected_connectors_are_the_weather_sources_rendered_for_esbjerg():
+    ports = yaml.safe_load((REPO / "config" / "ports.yaml").read_text())
+    (port,) = [p for p in ports["ports"] if p["id"] == "dkebj"]
+    stations = port["weather"]["dmi_station_ids"]
+    names = set()
+    for path in sorted((REPO / "connect").glob("http-source-*.json")):
+        template = json.loads(path.read_text())["name"].replace("{{PORT_ID}}", port["id"])
+        names |= {template.replace("{{DMI_STATION_ID}}", s) for s in stations}
+
+    assert set(k8s_health.EXPECTED_CONNECTORS) == names
+
+
+def test_a_missing_expected_connector_fails():
+    present = json.loads(CONNECT)
+    del present["open-meteo-marine-dkebj"]
+    sections = healthy()
+    for round_ in (1, 2):
+        sections[(round_, "connect")] = (0, json.dumps(present))
+    row = verdicts(sections)["connector: open-meteo-marine-dkebj"]
+
+    assert (row.round2, row.verdict) == ("missing", FAIL)
+    assert "not deployed" in row.note
+
+
+def test_every_expected_workload_has_a_manifest_and_matches_the_pod_names_on_school():
+    manifests = "\n".join(p.read_text() for p in (REPO / "infra" / "k8s").rglob("*.yaml"))
+    for what, _, _ in k8s_health.EXPECTED_PODS:
+        name = f"kafka-to-lake-{what.split()[1]}" if what.startswith("recorder") else what
+        assert re.search(rf"^  name: {re.escape(name)}$", manifests, re.MULTILINE), what
+    # Each pod name seen on school on 3 Dec 2026 matches exactly one expected pattern.
+    for name in RUNNING_PODS:
+        assert sum(bool(re.fullmatch(p, name)) for _, p, _ in k8s_health.EXPECTED_PODS) == 1, name
+
+
+def test_no_pod_listed_fails():
+    sections = healthy()
+    sections[(2, "pods")] = (0, "No resources found in bd-gr-05 namespace.")
+    rows = verdicts(sections)
+
+    assert rows["pods"].verdict == FAIL
+    assert "No resources found" in rows["pods"].note
+
+
+def test_a_missing_api_replica_fails_the_expected_workloads_line():
+    sections = healthy()
+    for round_ in (1, 2):
+        text = "".join(
+            line + "\n" for line in PODS.splitlines() if not line.startswith("api-7bdfd9f989-qg6lk")
+        )
+        sections[(round_, "pods")] = (0, text)
+    row = verdicts(sections)["pods: expected workloads"]
+
+    assert row.verdict == FAIL
+    assert "api 1/2" in row.note
+
+
+def test_a_healthy_cluster_has_every_expected_workload():
+    row = verdicts(healthy())["pods: expected workloads"]
+    total = sum(want for _, _, want in k8s_health.EXPECTED_PODS)
+
+    assert (row.round1, row.round2, row.verdict) == (f"{total}/{total} Running",) * 2 + (OK,)
+
+
+@pytest.mark.parametrize("read", ["files", "checkpoint"])
+def test_a_recorder_read_that_failed_is_a_warning(read):
+    sections = healthy()
+    for round_ in (1, 2):
+        sections[(round_, read)] = (1, "error: read tcp: i/o timeout")
+    row = verdicts(sections)["recorder: ais_position newest batch"]
+
+    assert row.verdict == WARN
+    assert "could not read" in row.note
+
+
+@pytest.mark.parametrize(
+    ("connected", "silent_for", "verdict"),
+    [(1, 10, OK), (0, 10, WARN), (1, 600, WARN)],
+)
+def test_the_producer_warns_when_its_websocket_is_down_or_silent(connected, silent_for, verdict):
+    sections = healthy()
+    t2 = T1 + 60
+    text = producer(110, 51, t2 - silent_for).replace(
+        "ais_websocket_connected 1.0", f"ais_websocket_connected {connected}.0"
+    )
+    sections[(2, "producer")] = (0, text)
+
+    assert verdicts(sections)["producer: messages sent to Kafka"].verdict == verdict
