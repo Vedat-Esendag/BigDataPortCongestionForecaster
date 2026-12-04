@@ -7,7 +7,8 @@ or from read-only checks on 3 Dec 2026 between 19:35 and 19:48.
 
 Each step has run on school at least once, except step 4 (the test data reset) and some of the
 failure tests (step 3 says which). To redo one step, read "Before every step" first, then only
-that step.
+that step. Steps 3 and 4 assume the stack of steps 5 to 7 is running, as it is on school now; on
+an empty namespace, do them after step 7.
 
 ## Where school is now (3 Dec 2026, read-only checks)
 
@@ -71,9 +72,9 @@ make k8s-health GAP=60
 Run it before a change and again after it. It is read-only: two rounds `GAP` seconds apart
 (default 60), then a table with a verdict per line: the producer's message counter, the Kafka end
 offsets of the 4 recorder topics, the 3 connectors, each recorder's newest batch and today's
-`day=` file count, pod restarts in the last 24 h, and rows per day in `ais_position`.
-**`make k8s-health` comes from the PR on branch `feat/k8s-health-24` and is not on main yet.**
-Until it is, `make k8s-check` (next) and the checks in each step do part of the job.
+`day=` file count, pod restarts in the last 24 h, and approximate rows per day for `ais.position`
+(Kafka messages per UTC day). `make k8s-health` comes with #58. `make k8s-check` (next) and the
+checks in each step cover part of the same ground.
 
 ### The smoke test
 
@@ -152,7 +153,7 @@ Then set the tags in one PR: `images:` in `infra/k8s/overlays/school/kustomizati
 | `pf/dashboard` | `65a2f02` | `65a2f02` |
 | `pf/kafka-connect` | `dede587` | `dede587` |
 | `pf/ais-producer` | `issue14-fixes-8aef8a9` | `issue14-fixes-8aef8a9` |
-| `spark-jobs` | `1d621a9` | `e02b0e0` (recorders); the one-off Jobs ran on `1d621a9` |
+| `spark-jobs` | `1d621a9` | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
 
 The recorder code is the same in `e02b0e0` and `1d621a9` (`git diff e02b0e0 1d621a9` changes only
 `spark/Dockerfile` among the recorder's files), so the next apply of step 7 only restarts them.
@@ -189,7 +190,7 @@ main:
 | Kafka restart | none of its own: on 29 Nov it came with the apply of the #18 Kafka change | the producer keeps producing, the recorders' batches stay back to back | 29 Nov: down 26 s, no gap |
 | HDFS restart | `make k8s-test-hdfs` (HDFS down 1 to 2 min) | ends `HDFS keeps its data across pod restarts.` | not yet (#24) |
 | Schema Registry restart | `kubectl -n bd-gr-05 rollout restart deployment/schema-registry` | `GET /subjects` gives the same subjects and ids afterwards | not yet (#24) |
-| ksqlDB restart | `make k8s-test-ksqldb` (ksqlDB down about 30 s) | ends `ksqlDB keeps its queries across a pod restart, with no row lost or repeated.` | passed locally (#19) |
+| ksqlDB restart | `make k8s-test-ksqldb` (ksqlDB down about 30 s). It writes: it sends two test rows to `ais.history.raw` (`infra/k8s/test-ksqldb-restart.sh`, `send_row`), which ksqlDB copies to `ais.history.position`; the analysis does not read either topic | ends `ksqlDB keeps its queries across a pod restart, with no row lost or repeated.` | passed locally (#19) |
 
 The lake check. The old `lake-check` Job has no TTL and is still on school, so applying it again
 without the delete runs nothing (#24):
@@ -201,7 +202,11 @@ kubectl -n bd-gr-05 logs job/lake-check | grep -E '^ais_'
 ```
 
 Every line must say `duplicates 0` and `gaps 0`. After the test rows were sent on school it gave
-20 and 6 rows, duplicates 0 ([spark-milestones.md](spark-milestones.md), S3b).
+20 and 6 rows, duplicates 0 ([spark-milestones.md](spark-milestones.md), S3b). That is its only
+run on school. It has not run on today's raw zone: it reads all of `/lake/raw/ais_position` and
+`/lake/raw/ais_static` (tens of thousands of small files by 3 Dec) in one pod with `local[2]`,
+1Gi of memory and `activeDeadlineSeconds: 300` (`infra/k8s/spark/school/one-off/job-lake-check.yaml`),
+so it may run out of time or memory there.
 
 Schema Registry before and after its restart (port-forward in a second terminal):
 
@@ -218,8 +223,13 @@ On 3 Dec: `12`.
 `send-fixtures` sent on 23 Nov are still in the lake, in folders no live day shares:
 `/lake/raw/ais_position/day=2026-10-01`, `/lake/raw/ais_static/day=2026-09-30` and
 `/lake/raw/ais_static/day=2026-10-01` (`hdfs dfs -ls`). The reset planned in #26 deletes them,
-and with them the live AIS recorded since 23 Nov and the 7 days Kafka still holds. Decide in #26
-whether that is wanted. The steps (#26):
+and with them the live AIS recorded since 27 Nov (the first live `day=` folder) and everything
+Kafka still holds for the two topics: on 3 Dec every partition still started at offset 0, the
+test rows of 23 Nov (`kafka-get-offsets --time -2`). Decide in #26 whether that is wanted. The
+steps (#26):
+
+**DESTRUCTIVE: these commands delete the live AIS archive, both recorder checkpoints and both
+topics. Run them only if #26 decides so.**
 
 ```bash
 kubectl -n bd-gr-05 scale statefulset kafka-to-lake-ais-position kafka-to-lake-ais-static --replicas=0
@@ -230,19 +240,21 @@ kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-topics --bootstrap-server loc
 
 The lake folders and the checkpoints go together: a checkpoint without its topic stops the
 recorder with a data-loss error ([spark-milestones.md](spark-milestones.md), S3b, known risk).
-Then steps 5 and 6 create the two topics again, and step 7 starts the recorders, which begin at
-the earliest offset. The producer can't write while the two topics are gone (auto-create is off,
+Then step 6 runs the topic Job alone, which creates the two topics again, and step 7 applies the
+two recorders by label, which sets each back to its one replica; they begin at the earliest
+offset. The producer can't write while the two topics are gone (auto-create is off,
 #18); a message it can't deliver is logged as `delivery failed for <topic>: <error>`
 (`services/ais-producer/src/ais_producer/kafka_sink.py:69`). Check: `kafka-topics --list` no
 longer shows the two topics before step 5, and `hdfs dfs -ls /lake/raw` no longer shows the two
 folders.
 
-## 5. Deploy the stack: `make k8s-up`
+## 5. Deploy the stack
 
 `make k8s-up` is `make k8s-apply` (the whole `infra/k8s/overlays/school`, through
 `infra/k8s/deploy.sh`, which refuses anything outside `bd-gr-05`) followed by `make k8s-check`. It
-applies every object that differs, so see the first lesson below: diff first, and apply the whole
-overlay only if the diff shows nothing but the change you mean.
+applies every object that differs from the repo, so on school, where the stack already runs, don't
+use it (see the first lesson below). Diff the whole overlay, then apply only the objects you mean,
+by label.
 
 ```bash
 kubectl -n bd-gr-05 get job kafka-create-topics
@@ -256,19 +268,17 @@ Jobs `kafka-create-topics` and `cassandra-init` always show as new; that is expe
 ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md), last section). On 3 Dec the overlay
 on main renders the same images as the Deployments and StatefulSets running on school.
 
-If the diff shows only what you mean to change:
-
-```bash
-make k8s-up
-```
-
-It ends with the smoke test above. If the diff shows more, apply only the objects you mean, by
-label, as for the API and the dashboard on 3 Dec (#26):
+Then apply only the objects you mean to change, by label, as for the API and the dashboard on
+3 Dec (#26), and run the smoke test:
 
 ```bash
 kubectl diff -k infra/k8s/overlays/school -l 'app.kubernetes.io/name in (api,dashboard)'
 kubectl apply -k infra/k8s/overlays/school -l 'app.kubernetes.io/name in (api,dashboard)'
+make k8s-check
 ```
+
+`make k8s-up` is only for a namespace with nothing of ours running in it, where an apply can't
+restart anything. It ends with the smoke test.
 
 Check: `kubectl -n bd-gr-05 get pods` shows every pod Running and Ready, with 0 restarts, and the
 other Deployments and StatefulSets keep their image (`kubectl -n bd-gr-05 get deploy,sts -o wide`).
@@ -279,14 +289,14 @@ other Deployments and StatefulSets keep their image (`kubectl -n bd-gr-05 get de
 kubectl -n bd-gr-05 get job kafka-create-topics
 kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-topics --bootstrap-server localhost:9092 --list
 kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-configs --bootstrap-server localhost:9092 --describe --entity-type topics --entity-name _schemas
-kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-configs --bootstrap-server localhost:9092 --describe --entity-type brokers --entity-name 1 --all | grep auto.create.topics.enable
+kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-configs --bootstrap-server localhost:9092 --describe --entity-type brokers --entity-name 1 --all | grep -E '^ +auto\.create\.topics\.enable='
 ```
 
 The Job must show `1/1` completions (within the hour before it deletes itself). The topic list
 must hold the 12 topics of the Job: `ais.position`, `ais.static`, `ais.history.raw`,
 `ais.history.position`, `ais.history.static`, `weather.forecast`, `weather.observation`, and five
-left over from the first design (#15), plus `_schemas`, Connect's and ksqlDB's own topics.
-On 3 Dec at 19:40:
+left over from the first design (#15), plus `_schemas`, Connect's and ksqlDB's own topics, and
+Kafka's own `__consumer_offsets` and `__transaction_state`. On 3 Dec at 19:40:
 
 ```
 Dynamic configs for topic _schemas are:
@@ -294,30 +304,44 @@ Dynamic configs for topic _schemas are:
   auto.create.topics.enable=false sensitive=false synonyms={STATIC_BROKER_CONFIG:auto.create.topics.enable=false, DEFAULT_CONFIG:auto.create.topics.enable=true}
 ```
 
-If the Job failed because `kafka-0` was still restarting: wait until `kafka-0` is Ready, delete
-the Job, then diff and apply again (#26). After Kafka lost its volume, also restart Schema Registry
-and register the schemas again ([infra/k8s/README.md](../infra/k8s/README.md#what-runs)).
+To run the topic Job again on a running stack (after step 4, or when it failed because `kafka-0`
+was still restarting): wait until `kafka-0` is Ready, then apply that Job alone. It creates only
+missing topics (`--if-not-exists`). It has no label of its own (only `app.kubernetes.io/part-of`
+and `env`), so `-l` can't select it; this picks it from the rendered overlay by name (checked
+locally against the overlay on main; not run on school yet):
+
+```bash
+kubectl -n bd-gr-05 delete job kafka-create-topics --ignore-not-found
+kubectl kustomize infra/k8s/overlays/school | python3 -c 'import sys; print("\n---\n".join(d for d in sys.stdin.read().split("\n---\n") if "\nkind: Job\n" in "\n" + d and "\n  name: kafka-create-topics\n" in d))' | kubectl apply -f -
+```
+
+After Kafka lost its volume, also restart Schema Registry and register the schemas again
+([infra/k8s/README.md](../infra/k8s/README.md#what-runs)).
 
 ## 7. Spark recorders and weather connectors
 
 `make k8s-apply-spark` does not exist on main: wiring `infra/k8s/spark/school` into `deploy.sh`
-is still open in #23. The command that does it, as on 29 Nov
-([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)):
+is still open in #23. The folder holds the two Spark ConfigMaps and the four recorder StatefulSets
+with their headless Services, never the one-off Jobs (those live in `one-off/`,
+[infra/k8s/spark/README.md](../infra/k8s/spark/README.md)). It is not behind `deploy.sh`'s
+namespace guard; the kustomization sets `namespace: bd-gr-05` itself. On 29 Nov the whole folder
+was applied while the two AIS recorders ran; that was the recorder restart test, and both resumed
+with no gap ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)). Now there are four.
+Diff the whole folder, then apply one recorder at a time by its
+`spark-job` label (its StatefulSet and Service), and the ConfigMaps by
+`-l app.kubernetes.io/component=spark-settings` when they change:
 
 ```bash
 kubectl diff -k infra/k8s/spark/school
-kubectl apply -k infra/k8s/spark/school
+kubectl diff -k infra/k8s/spark/school -l spark-job=kafka-to-lake-ais-position
+kubectl apply -k infra/k8s/spark/school -l spark-job=kafka-to-lake-ais-position
 ```
 
-This applies the two Spark ConfigMaps and the four recorder StatefulSets with their headless
-Services, never the one-off Jobs (those live in `one-off/`,
-[infra/k8s/spark/README.md](../infra/k8s/spark/README.md)). It is not behind `deploy.sh`'s
-namespace guard; the kustomization sets `namespace: bd-gr-05` itself. On 3 Dec it would move all
-four recorders from `e02b0e0` to `1d621a9` and restart them once; they resume from their
-checkpoints.
+On 3 Dec an apply of the whole folder would move all four recorders from `e02b0e0` to `1d621a9`
+and restart them at once; each resumes from its checkpoint.
 
 ```bash
-kubectl -n bd-gr-05 get pods -l app.kubernetes.io/name=kafka-to-lake
+kubectl -n bd-gr-05 get pods | grep kafka-to-lake
 kubectl -n bd-gr-05 logs kafka-to-lake-ais-position-0 | grep kafka_to_lake | tail -3
 ```
 
@@ -435,7 +459,7 @@ make k8s-dma-cleanup
 ```
 
 It must end with these lines (#52), then `OK: load-cassandra driver <pod> exited 0. Next: make
-k8s-dma-cleanup`. The Job took 59 s on 3 Dec.
+k8s-dma-cleanup`.
 
 ```
 [load-cassandra] 2232 visits from hdfs://hdfs-namenode:8020/lake/curated/visits
@@ -491,14 +515,17 @@ differs from main:
 - On 1 Dec the overlay already listed the API with the placeholder tag `set-in-26`; a whole apply
   then would have put the api pods in `ImagePullBackOff` (#26).
 - A changed pod template restarts its pod: the Kafka change of #18 restarted `kafka-0` (down 26 s
-  on 29 Nov). Every restart schedules a pod again on the shared node, whose root disk was nearly
-  full in late November (#24).
+  on 29 Nov). Every restart schedules a pod again on the shared node, whose root disk had
+  1.178 GiB free on 29 Nov ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md), cluster
+  notes).
 - The first dashboard image was OOMKilled on start (#54). Applied by label together with the API,
   it broke nothing else.
 
-The same goes for `infra/k8s/spark/school`: on 3 Dec an apply restarts all four recorders. So
-diff first (`make k8s-diff`, `kubectl diff -k <folder> -l ...`) and apply only what you mean to
-change.
+The same goes for `infra/k8s/spark/school`: on 3 Dec an apply of the whole folder restarts all
+four recorders at once. So diff the whole folder first (`make k8s-diff`, `kubectl diff -k
+<folder>`), then apply only what you mean to change: by label (`-l`, steps 5 and 7), or, for an
+object with no label of its own, by name from the rendered folder (the topic Job, step 6). The one
+exception is a namespace with nothing of ours running in it (step 5).
 
 ### Check the Spark driver's exit code, not the Job
 
@@ -529,8 +556,8 @@ A pod can be Running while the data stops: a producer that sends nothing, offset
 grow, a recorder that writes no files. The Kafka restart of 29 Nov was checked by hand that way,
 before and after: pod restarts, each recorder's batch and end offsets, the size and file count of
 `/lake/raw`, the producer's counters ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)).
-`make k8s-health GAP=<seconds>` does those checks in one command (from the `feat/k8s-health-24`
-PR, see "Health before and after" above).
+`make k8s-health GAP=<seconds>` (#58) does those checks in one command, except that it counts
+today's files rather than sizes (see "Health before and after" above).
 
 ## More
 

@@ -2,7 +2,7 @@
 
 How to get a machine ready to run the project, on macOS, Ubuntu and Windows. Every system ends
 in the same place: a terminal where `docker`, `make`, `uv`, `java` (21) and `node` (24) work.
-After that the [README quickstart](../README.md#quickstart) is identical on all of them.
+After that the [README, "Run it locally"](../README.md#run-it-locally) is identical on all of them.
 
 **What was tested.** The macOS steps were run on an Apple Silicon Mac. The Ubuntu and Windows
 steps are written from the vendors' own documentation (Adoptium, Docker, Microsoft, checked on
@@ -220,7 +220,7 @@ java -version                 # openjdk version "21..."
 node --version                # v24.x
 ```
 
-Then continue with the [README quickstart](../README.md#quickstart): copy `.env.example` to
+Then continue with the [README, "Run it locally"](../README.md#run-it-locally): copy `.env.example` to
 `.env`, add your aisstream key, `make up-core`, `make topics schemas`.
 
 ## Resources

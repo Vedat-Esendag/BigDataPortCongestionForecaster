@@ -4,14 +4,15 @@
 
 Rule from the team: use the latest stable release of each component, not whatever happens to be
 installed. Everything is pinned in [`versions.env`](../versions.env) (and the lock files of the
-Python and Node projects). **None of this is matched to the course cluster.** When the cluster
-versions are known, change `versions.env` and the pins that repeat it (`spark/pyproject.toml`
-pins `pyspark`, `infra/k8s` repeats image tags); `spark/tests/test_versions.py` fails if
-the pyspark pin and `versions.env` drift apart.
+Python and Node projects). The course cluster brings no versions of its own: everything runs in
+our images or pinned upstream images on Kubernetes (item 18). To change a version, change
+`versions.env` and the pins that repeat it (`spark/pyproject.toml` pins `pyspark`, `infra/k8s`
+repeats image tags); `spark/tests/test_versions.py` fails if the pyspark pin and `versions.env`
+drift apart.
 
 | Component | Version | Why this one |
 |-----------|---------|--------------|
-| Confluent Platform | 8.4.0 | Newest release that ships Kafka 4.x (KRaft only). The docs list releases up to 8.3 (Kafka 4.3); 8.4.0 images appeared on Docker Hub on 2026-10-26 and the 8.4.x branches exist in the source repositories. 8.4 is taken to ship Kafka 4.4 (CP 8.N has shipped Kafka 4.N so far, and Kafka 4.4.0 is the newest Apache release); confirm with `make up-core`. It is one day old, so if it misbehaves, set `CP_VERSION=8.3.2` |
+| Confluent Platform | 8.4.0 | Newest release that ships Kafka 4.x (KRaft only). The docs list releases up to 8.3 (Kafka 4.3); 8.4.0 images appeared on Docker Hub on 2026-10-26 and the 8.4.x branches exist in the source repositories. 8.4 is taken to ship Kafka 4.4 (CP 8.N has shipped Kafka 4.N so far, and Kafka 4.4.0 is the newest Apache release); confirm with `make up-core`. It was one day old on 2026-10-27, so if it misbehaves, set `CP_VERSION=8.3.2` |
 | Spark | 4.2.0 | Latest on PyPI, Maven Central, Docker Hub and apache.org. There is no 4.2.x patch release yet. Scala 2.13, image `4.2.0-scala2.13-java21-python3-ubuntu` |
 | Java | 21 (Temurin) | Per the team. Spark 4.2 also runs on 17, and the tests accept 17+, but install 21 (steps per OS in `docs/setup.md`) |
 | Python | 3.12, and 3.10 in the Spark image | The team asked for 3.12+, so the producer, the API and the tests use 3.12 (not the newest, 3.14). The Spark image (`apache/spark:4.2.0-scala2.13-java21-python3-ubuntu`) ships Python 3.10.12, and every Spark job runs inside it, driver and executors alike, so everything under `spark/` must run on 3.10 (item 17) |
@@ -65,9 +66,12 @@ the pyspark pin and `versions.env` drift apart.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler
    setup and a well-known Grafana metric set. Caveat: Spark Structured Streaming keeps offsets in
-   its checkpoint and does not commit them to Kafka, so the exporter shows lag for the Connect
-   sinks and ksqlDB but **not** for the Spark live job. Spark's own metrics (`/metrics/prometheus`
-   on the driver, scraped as `spark-live`) must cover that; the Grafana dashboard says so.
+   its checkpoint and does not commit them to Kafka, so the exporter shows lag for Connect and
+   ksqlDB but **not** for the four recorders. Prometheus, Grafana and the exporter run only in
+   compose, not on school. On school, `make k8s-health` (#58) shows each recorder's lag as the
+   messages Kafka holds beyond its last committed batch. The `spark-live` scrape in
+   `infra/monitoring/prometheus.yml` and the Grafana panel `TODO(F8)` belong to the first design's
+   live job, which no longer exists.
 8. **Map: MapLibre GL JS with OpenFreeMap** (`https://tiles.openfreemap.org/styles/liberty`).
    No API key and no sign-up. Data is from OpenStreetMap; the attribution the map shows must stay.
    The service documents limits only for offline tile downloads, so interactive use is fine for
@@ -146,10 +150,14 @@ the pyspark pin and `versions.env` drift apart.
     changes, so the tags differ per image: on 3 Dec 2026 school runs `pf/api:87d8276`,
     `pf/dashboard:65a2f02`, `pf/kafka-connect:dede587`, `pf/ais-producer:issue14-fixes-8aef8a9`
     (#31; this tag also names the branch it was built from), and `spark-jobs:e02b0e0` for the
-    recorders. Main maps `spark-jobs:1d621a9` (#50), which the one-off jobs ran on.
+    recorders. Main maps `spark-jobs:1d621a9` (#50). The visits and load-cassandra runs of 3 Dec
+    used it; the DMA load and clean ran on `e02b0e0` and `91da1bd`
+    ([dma-august-to-november.md](dma-august-to-november.md)), and `lake-check` and `send-fixtures`
+    on `dede587`.
 20. **Spark temp and shuffle files go to the /data disk** (#28, for #22). The node's root disk is
-    shared by every group and nearly full, and a Spark job that writes scratch files there can
-    push the node into disk pressure and get pods evicted. Every Spark pod gets a claim of storage
+    shared by every group and had 1.178 GiB free on 29 Nov
+    ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)), and a Spark job that writes
+    scratch files there can push the node into disk pressure and get pods evicted. Every Spark pod gets a claim of storage
     class `hostpath-custom` (the node's /data disk) at `/spark-local`, and `SPARK_LOCAL_DIRS`,
     `java.io.tmpdir` and `TMPDIR` point there. The driver owns the claims. Spark's own clean-up
     deletes by label (`deletecollection`), which the `spark` Role doesn't have and our token can't
@@ -162,10 +170,12 @@ the pyspark pin and `versions.env` drift apart.
     job later.
 22. **No service links** (#52). Kubernetes gives every pod a `<SERVICE>_PORT=tcp://<ip>:<port>`
     variable for each Service in the namespace. For the `cassandra` Service that is
-    `CASSANDRA_PORT`, which `load_cassandra.py` read as a port number and failed on. Our pods set
-    `enableServiceLinks: false`. The load-cassandra driver, which Spark creates, gets it from a pod
-    template (`infra/k8s/spark/school/one-off/no-service-links.yaml`), and its `CASSANDRA_PORT` is
-    also set to `9042` explicitly.
+    `CASSANDRA_PORT`, which `load_cassandra.py` read as a port number and failed on. Every
+    Deployment, StatefulSet and Job of the school overlay sets `enableServiceLinks: false`, and so
+    does the `load-cassandra` Job. Its driver, which Spark creates, gets it from a pod template
+    (`infra/k8s/spark/school/one-off/no-service-links.yaml`), and its `CASSANDRA_PORT` is also set
+    to `9042` explicitly. The four recorders and the other one-off Jobs in `infra/k8s/spark/school`
+    don't set it.
 23. **Kafka creates no topic on first use** (#18). The broker has
     `auto.create.topics.enable=false`. Every topic comes from the `kafka-create-topics` Job
     (`scripts/create_topics.sh` in compose), which also keeps `_schemas` compacted: a Schema
@@ -175,8 +185,9 @@ the pyspark pin and `versions.env` drift apart.
 24. **DMA history goes straight into HDFS** (#29, for #10). This settles "Kappa replay via Connect
     versus loading DMA files straight into HDFS", which was open here. `scripts/load_dma.py` (Job
     `load-dma`) streams each DMA day into `/lake/landing/dma`, and `spark/jobs/clean_dma.py` keeps
-    the Esbjerg rows in `/lake/standardized` and puts rejects in `/lake/quarantine`. A DMA day is 3
-    to 4 GB of CSV (406.8 GB for 119 days), which one FilePulse task would read row by row. The 119
+    the Esbjerg rows in `/lake/standardized` and puts rejects in `/lake/quarantine`. A DMA day is
+    about 3.4 GB of CSV on average (406.8 GB for 119 days), which one FilePulse task would read
+    row by row. The 119
     days of August to November 2026 went in this way
     ([dma-august-to-november.md](dma-august-to-november.md)). The FilePulse route (item 2) is still
     in the repo; on school its two ksqlDB queries run, but no connector feeds them.

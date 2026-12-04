@@ -18,7 +18,8 @@ One page, for the port picked at the top (Esbjerg):
 - **Stays per vessel:** MMSI, name, ship type, arrival, departure, time in port and a quality
   badge. Type a full MMSI to get that ship's stays, newest first.
 - **Merchant ships only:** a checkbox that keeps Cargo and Tanker ships, and other ships of 90 m
-  and longer that are not service craft. Most visits are harbour craft, such as pilot boats.
+  and longer that are not passenger, fishing, leisure, military or service craft (the rule is
+  `large_ship` in `spark/common/esbjerg_r1.py`). Most visits are harbour craft, such as pilot boats.
 - **Data quality per visit:** `complete`, `incomplete` (the ship was already inside when the data
   starts, or no exit is seen before it ends) or `ambiguous` (a silence over 6 h inside the harbour,
   or a stay under 10 min). The rules are in [docs/spark-milestones.md](docs/spark-milestones.md)
@@ -95,7 +96,7 @@ per topic and day (for example `/lake/raw/ais_position/day=2026-12-02/`), every 
 | Spark SQL (DataFrame API), batch | `spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, run as one-off Jobs in cluster mode | cleaning the DMA days, building the visits, loading Cassandra |
 
 Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
-[docs/decisions.md](docs/decisions.md) (section 2).
+[docs/decisions.md](docs/decisions.md) (section 2, item 18).
 
 ### What runs on school
 
@@ -107,7 +108,7 @@ Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 | AIS producer | Deployment | `pf/ais-producer:issue14-fixes-8aef8a9` |
 | Kafka Connect (3 weather sources) | Deployment | `pf/kafka-connect:dede587` |
 | Recorders | 4 StatefulSets, a driver and an executor pod each | `spark-jobs:e02b0e0` |
-| One-off Spark Jobs | Jobs | `spark-jobs:1d621a9` |
+| One-off Spark Jobs | Jobs | `spark-jobs:1d621a9` for the next run (`infra/k8s/spark/school/image`); the visits and load-cassandra runs of 3 Dec used it, the DMA load and clean ran on `e02b0e0` and `91da1bd` ([docs/dma-august-to-november.md](docs/dma-august-to-november.md)) |
 | API | Deployment, 2 replicas | `pf/api:87d8276` |
 | Dashboard | Deployment, nginx with 2 workers | `pf/dashboard:65a2f02` |
 
@@ -185,9 +186,9 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   use number codes where the DMA files use text, so they need a converter first (#15).
 - **One node, one copy of everything.** HDFS keeps one copy of each block (`dfs.replication` 1),
   every Kafka topic has replication factor 1, and the Cassandra keyspace has replication factor 1.
-  Pods that die are restarted and continue from their volumes (the restart tests of 29 Nov in
-  [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md)): that is fast recovery, not
-  redundancy. Losing the node loses the data. The Cassandra tables can be rebuilt from the lake;
+  Pods that die are restarted and continue from their volumes (Kafka and the recorders were
+  restart-tested on 29 Nov, [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md)):
+  that is fast recovery, not redundancy. Losing the node loses the data. The Cassandra tables can be rebuilt from the lake;
   the lake can't be rebuilt from anything on the cluster.
 - **Small files.** A recorder writes a file per Kafka partition and day on every one-minute
   trigger, and nothing compacts them. On 3 Dec 2026 (19:35 UTC, `hdfs dfs -count`),
@@ -198,10 +199,12 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 - **The zones on the map are rough.** The polygons in `config/ports.yaml` are marked as
   placeholders. The visits use their own harbour zone (`PORT_ZONE` in
   `spark/common/esbjerg_r1.py`).
-- **Leftovers of the first design** are still in the repo and on the cluster, unused: Spark
-  modules with `TODO(F...)` stubs, five Kafka topics, three sink connector configs, the ksqlDB
-  alert query and Redis. #15 left them until after 9 Dec. Because of the alert query,
-  `make k8s-check` reports one FAIL on school ([docs/runbook.md](docs/runbook.md)).
+- **Leftovers of the first design** are still in the repo, unused: Spark modules with
+  `TODO(F...)` stubs (the other modules in `spark/streaming/` besides `kafka_to_lake.py`,
+  `spark/batch/` and `spark/training/`), three sink connector configs and the ksqlDB alert
+  query. On the cluster, five of their Kafka topics and Redis still exist, unused. The alert
+  query is in the repo only and does not run on school, which is why `make k8s-check` reports
+  one FAIL there ([docs/runbook.md](docs/runbook.md)). #15 left all of this until after 9 Dec.
 - **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
   "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
   at 1,920 px the chart's bars are 0.17 px wide.
@@ -233,15 +236,17 @@ services/
   dashboard/       React + TypeScript + Vite, MapLibre map, Recharts, served by nginx
 spark/
   jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, checks
-  streaming/       kafka_to_lake.py, the recorders
+  streaming/       kafka_to_lake.py, the recorders (the other modules are first-design stubs)
   common/          shared code: Avro decoding, DMA cleaning rules, visit rules, lake paths
   tests/           pytest with a local SparkSession
+  batch/, training/  first-design stubs, unused
 connect/           one JSON per Kafka Connect connector, and the Connect image
 ksql/              the split of raw DMA rows into the history topics
 cassandra/         schema.cql: the two visits tables
 infra/             docker compose, Kubernetes (k8s/: base, apps, overlays, spark), monitoring
 scripts/           load_dma.py, check_visits.py, create_topics.sh, register_schemas.py and more
 docs/              runbook, decisions, milestones, the runs on school
+notebooks/         exploration only; nothing in the pipeline imports from here
 ```
 
 ## Team conventions
