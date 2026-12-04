@@ -1,129 +1,164 @@
-# Port Congestion Forecaster
+# Port Analysis Tool
 
 Big Data and Data Science Technology, SDU. A group project.
 
-- Replaces the crew-typed ETA in AIS with a weather-aware predicted ETA per ship, with a 70% window.
-- Rolls the ships up into a port outlook for the next 24 to 48 hours: late ships, arrival bunching, expected waiting at anchor.
-- Live AIS comes from aisstream.io, history from the Danish Maritime Authority, weather from Open-Meteo and DMI.
-- Kafka, Spark Structured Streaming and ksqlDB process it; HDFS, Cassandra and Redis store it.
-- A planner watches it on a live web dashboard (FastAPI plus a React map).
+The Port Analysis Tool shows a port planning analyst in Esbjerg how ships used the harbour:
+when they arrived and left, how long each stay lasted, and how far each visit can be trusted. It
+is built from the AIS history the Danish Maritime Authority (DMA) publishes, and it runs on the
+course's Kubernetes cluster. Live AIS and weather are recorded next to it in the data lake.
 
-Status: this is the scaffold. The AIS producer, schemas, infrastructure and the web skeleton are real; cleaning, port events,
-features, training and the predictor are stubs marked `TODO(Fx)`. See [docs/decisions.md](docs/decisions.md) for what is real, what is not and what is still open.
+![The dashboard, merchant ships only](docs/images/dashboard-merchant.png)
 
-## Prerequisites
+## What the analyst sees
 
-| Tool | Version | Used for |
-|------|---------|----------|
-| git, make | any recent | version control, the `make` targets |
-| Docker with Compose | recent, Compose v2 or newer (Docker Desktop on macOS and Windows, Docker Engine on Ubuntu) | the whole stack |
-| [uv](https://docs.astral.sh/uv/) | any recent | Python projects and tools (installs Python 3.12 itself) |
-| Java (Temurin) | 21 | running the Spark tests locally |
-| Node | 24 LTS | the dashboard (`nvm install` in `services/dashboard` reads `.nvmrc`) |
+One page, for the port picked at the top (Esbjerg):
 
-Supported systems: **macOS, Ubuntu 22.04/24.04, and Windows 10/11 through WSL2** (you work inside
-an Ubuntu terminal; plain PowerShell is not supported). The short versions are below, the full
-guide with checks and fixes for common problems is in **[docs/setup.md](docs/setup.md)**.
+- **Arrivals and departures per day or per hour (UTC).** The tooltip splits each bar by data
+  quality.
+- **Stays per vessel:** MMSI, name, ship type, arrival, departure, time in port and a quality
+  badge. Type a full MMSI to get that ship's stays, newest first.
+- **Merchant ships only:** a checkbox that keeps Cargo and Tanker ships, and other ships of 90 m
+  and longer that are not passenger, fishing, leisure, military or service craft (the rule is
+  `large_ship` in `spark/common/esbjerg_r1.py`). Most visits are harbour craft, such as pilot boats.
+- **Data quality per visit:** `complete`, `incomplete` (the ship was already inside when the data
+  starts, or no exit is seen before it ends) or `ambiguous` (a silence over 6 h inside the harbour,
+  or a stay under 10 min). The rules are in [docs/spark-milestones.md](docs/spark-milestones.md)
+  (V1).
+- **A map** of Esbjerg with the port's zones from `config/ports.yaml`.
 
-<details>
-<summary>macOS</summary>
+| All ships | One ship's stays (WIND PEAK, 219032994) |
+|---|---|
+| ![All ships](docs/images/dashboard-all.png) | ![WIND PEAK's stays](docs/images/dashboard-stays.png) |
 
-```bash
-xcode-select --install
-brew install --cask docker            # or: brew install --cask orbstack
-brew install uv
-brew install --cask temurin@21
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+The screenshots are from the school cluster on 3 Dec 2026 ([docs/dashboard.md](docs/dashboard.md)).
+
+### The numbers behind it
+
+| What | Number | Source |
+|---|---|---|
+| DMA days in the lake | 119, from 2026-08-01 to 2026-11-27 | [docs/dma-august-to-november.md](docs/dma-august-to-november.md) |
+| Rows DMA published for those days | 2,256,552,152 | same |
+| Esbjerg rows | 41,839,985: 31,088,121 kept, 10,751,864 quarantined | same |
+| Visits | 2,232: 1,978 complete, 187 incomplete, 67 ambiguous | [docs/spark-milestones.md](docs/spark-milestones.md), V1 |
+| Merchant calls among them | 668 | V1 and [docs/dashboard.md](docs/dashboard.md) |
+| Rows in Cassandra | 2,232 in `visits_by_port_month`, 2,232 in `stays_by_vessel` | V1; `cqlsh` on school, 3 Dec 2026 |
+
+## How it is built
+
+Two chains, both running in namespace `bd-gr-05` on the course cluster (one node). The history
+chain is the analysis. The live chain records what comes in, but nothing analyses it yet.
+
+```mermaid
+flowchart LR
+  subgraph history["History chain: the analysis"]
+    DMA["DMA daily AIS files"] --> LOAD["load-dma<br/>(Python Job)"]
+    LOAD --> LANDING[("HDFS<br/>/lake/landing/dma")]
+    LANDING --> CLEAN["clean-dma<br/>(Spark batch)"]
+    CLEAN --> STD[("HDFS<br/>/lake/standardized<br/>/lake/quarantine")]
+    STD --> VISITS["visits<br/>(Spark batch)"]
+    VISITS --> CURATED[("HDFS<br/>/lake/curated/visits")]
+    CURATED --> LOADC["load-cassandra<br/>(Spark batch)"]
+    LOADC --> CAS[("Cassandra<br/>visits_by_port_month<br/>stays_by_vessel")]
+    CAS --> API["FastAPI API<br/>(2 replicas)"]
+    API --> DASH["React dashboard<br/>(nginx)"]
+  end
+  subgraph live["Live chain: recorded, not analysed yet"]
+    AIS["aisstream.io<br/>WebSocket"] --> PROD["ais-producer"]
+    OM["Open-Meteo<br/>wind and marine"] --> CONNECT["Kafka Connect<br/>3 HTTP sources"]
+    DMI["DMI wind<br/>station 06080"] --> CONNECT
+    PROD --> KAFKA[("Kafka + Schema Registry<br/>Avro")]
+    CONNECT --> KAFKA
+    KAFKA --> REC["4 recorders<br/>(Spark Structured Streaming)"]
+    REC --> RAW[("HDFS<br/>/lake/raw")]
+  end
 ```
 
-</details>
+**History.** `scripts/load_dma.py` streams each DMA day file into `/lake/landing/dma`.
+`spark/jobs/clean_dma.py` keeps the rows inside the Esbjerg box and puts bad ones (invalid MMSI,
+impossible position, duplicates) in quarantine with their reason. `spark/jobs/esbjerg_visits.py`
+turns the cleaned positions into one row per visit of a ship to the harbour, with arrival,
+departure, time in port and quality. `spark/jobs/load_cassandra.py` reloads the two Cassandra
+tables from that. The API (`services/api`) reads only Cassandra, and the dashboard
+(`services/dashboard`) reads only the API. Each batch step is a one-off Kubernetes Job started with
+a make target ([docs/runbook.md](docs/runbook.md), steps 8 to 10).
 
-<details>
-<summary>Ubuntu 22.04 / 24.04</summary>
+**Live.** The producer (`services/ais-producer`) subscribes to aisstream.io for the Esbjerg box
+and writes `ais.position` and `ais.static`. Kafka Connect polls Open-Meteo (hourly) and DMI (every
+10 minutes) into `weather.forecast` and `weather.observation`. Each of the four topics has a
+recorder (`spark/streaming/kafka_to_lake.py`) that writes it as Parquet to `/lake/raw`, one folder
+per topic and day (for example `/lake/raw/ais_position/day=2026-12-02/`), every minute.
 
-```bash
-sudo apt update && sudo apt install -y git make curl zip unzip python3
-# Docker Engine: follow https://docs.docker.com/engine/install/ubuntu/ , then:
-sudo usermod -aG docker $USER         # log out and in again
-curl -LsSf https://astral.sh/uv/install.sh | sh
-# Java 21 (Temurin): the Adoptium repository steps are in docs/setup.md, then:
-export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
-```
+### Two Spark frameworks
 
-</details>
+| Framework | Where | What it does |
+|---|---|---|
+| Spark Structured Streaming | `spark/streaming/kafka_to_lake.py`, run as 4 StatefulSets (the recorders) | one streaming query per topic: Avro from Kafka to Parquet in the raw zone, a micro-batch every minute, with a checkpoint in HDFS so a restart neither loses nor repeats a record |
+| Spark SQL (DataFrame API), batch | `spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, run as one-off Jobs in cluster mode | cleaning the DMA days, building the visits, loading Cassandra |
 
-<details>
-<summary>Windows 10/11 (through WSL2)</summary>
+Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
+[docs/decisions.md](docs/decisions.md) (section 2, item 18).
 
-In an administrator PowerShell:
+### What runs on school
 
-```powershell
-wsl --install                          # installs Ubuntu, then restart
-winget install -e --id Docker.DockerDesktop
-```
+| Component | Kind | Image or version |
+|---|---|---|
+| Kafka (KRaft, 1 broker), Schema Registry, ksqlDB | StatefulSet, Deployments | Confluent 8.4.0 |
+| HDFS namenode and datanode | StatefulSets | Hadoop 3.5.0 |
+| Cassandra | StatefulSet, 1 node | 5.0.9 |
+| AIS producer | Deployment | `pf/ais-producer:issue14-fixes-8aef8a9` |
+| Kafka Connect (3 weather sources) | Deployment | `pf/kafka-connect:dede587` |
+| Recorders | 4 StatefulSets, a driver and an executor pod each | `spark-jobs:e02b0e0` |
+| One-off Spark Jobs | Jobs | `spark-jobs:1d621a9` for the next run (`infra/k8s/spark/school/image`); the visits and load-cassandra runs of 3 Dec used it, the DMA load and clean ran on `e02b0e0` and `91da1bd` ([docs/dma-august-to-november.md](docs/dma-august-to-november.md)) |
+| API | Deployment, 2 replicas | `pf/api:87d8276` |
+| Dashboard | Deployment, nginx with 2 workers | `pf/dashboard:65a2f02` |
 
-In Docker Desktop turn on "Use the WSL 2 based engine" and, under Resources > WSL Integration,
-Ubuntu. Then open the **Ubuntu** terminal, clone the repository into your Linux home folder (not
-`/mnt/c`), and follow the Ubuntu steps above **except** installing Docker Engine.
+Our images are public on `ghcr.io/vedat-esendag`, tagged with the git commit they were built
+from. Redis also still runs there, unused (see Known limitations). Checked read-only on 3 Dec 2026.
 
-</details>
+## Run it locally
 
-Node, on all three (the Ubuntu terminal on Windows):
+You need git, make, Docker with Compose, [uv](https://docs.astral.sh/uv/), Java 21 (Temurin) for
+the Spark tests, and Node 24 for the dashboard. The steps per system (macOS, Ubuntu, Windows
+through WSL2), with checks and fixes for common problems, are in [docs/setup.md](docs/setup.md).
+Versions of every component are in [versions.env](versions.env).
 
-```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.8/install.sh | bash
-# open a new terminal, then:
-cd services/dashboard && nvm install
-```
-
-Check that it all works (`java -version` must say 21; the Makefile warns if `JAVA_HOME` points
-somewhere else):
-
-```bash
-docker compose version && uv --version && java -version && node --version && make --version
-```
-
-You also need a free key from [aisstream.io](https://aisstream.io) for live data.
-Versions of every component are in [versions.env](versions.env), and nowhere else.
-
-## Quickstart
-
-The commands are the same on every system. On Windows, run them in the Ubuntu (WSL) terminal.
+**The dashboard alone, with a mock API** (no Docker): the 16 sample visits in
+`services/dashboard/mock/`.
 
 ```bash
-cp .env.example .env            # then put your AISSTREAM_API_KEY in .env
-make up-core                    # Kafka, Schema Registry, Kafka Connect, Redpanda Console
-make topics schemas             # create the topics, register the Avro schemas
-make run-producer               # live AIS into Kafka, running on your machine
+cd services/dashboard
+npm ci
+npm run dev:mock                # http://localhost:5173
 ```
 
-Open Redpanda Console at <http://localhost:8085> and watch `ais.position` and `ais.static` fill up.
-
-The rest of the stack, when you want it:
+**The API and the dashboard in Docker**, on the same 16 sample visits, which ship inside the API
+(`VISITS_SOURCE=fixture`, the default in compose):
 
 ```bash
-make up                         # all profiles: core, storage, apps, monitoring
-make connectors                 # validate and deploy the Kafka Connect connectors
-make spark-live                 # submit the live job (placeholder predictor for now)
+docker compose -f infra/docker-compose.yml --profile apps up -d --build api dashboard
 ```
 
 | What | Where |
-|------|-------|
+|---|---|
 | Dashboard | <http://localhost:8080> |
 | API docs | <http://localhost:8000/docs> |
-| Redpanda Console | <http://localhost:8085> |
-| Grafana (admin / admin) | <http://localhost:3000> |
-| Prometheus | <http://localhost:9090> |
-| Spark UI (while a job runs) | <http://localhost:4040> |
-| HDFS namenode | <http://localhost:9870> |
 
-A subset is enough on a laptop: `docker compose` profiles are `core`, `storage`, `apps` and `monitoring`.
-`make down` stops everything, `make down-volumes` also deletes the data.
+**The whole stack in Docker** (Kafka, Schema Registry, Connect, HDFS, Cassandra, a Spark
+container, the producer, the API, the dashboard, Prometheus and Grafana), with the live chain:
 
-### The same stack on Kubernetes, locally
+```bash
+cp .env.example .env            # then put your aisstream.io key in AISSTREAM_API_KEY
+make up                         # every compose profile: core, storage, apps, monitoring
+make topics schemas             # create the Kafka topics, register the Avro schemas
+make spark-lake TOPIC=ais.position   # record a topic in the raw lake zone (spark/README.md)
+```
 
-To run it the way it runs on the school cluster, in a local [kind](https://kind.sigs.k8s.io/)
-cluster, with every service wired together and checked:
+The producer container reads the key from `.env`. Redpanda Console on <http://localhost:8085>
+shows the topics fill up. `make down` stops everything, `make down-volumes` also deletes the
+data. The compose profiles are `core`, `storage`, `apps` and `monitoring`; a subset is enough on a
+laptop.
+
+**The same manifests as school, on a local kind cluster:**
 
 ```bash
 make local-up                   # create the cluster, build and load our images, deploy, wire, check
@@ -131,10 +166,64 @@ make local-check                # check it again later (read-only)
 make local-down                 # delete the cluster and its data
 ```
 
-Needs Docker with 8 GB of memory, kind and kubectl. Details, and what to do when something
-fails: [infra/k8s/overlays/local/README.md](infra/k8s/overlays/local/README.md).
+Needs Docker with 8 GB of memory, kind and kubectl. Cassandra starts empty there, so the dashboard
+shows no visits until the tables are loaded. Details:
+[infra/k8s/overlays/local/README.md](infra/k8s/overlays/local/README.md).
 
-Other targets: `make help` lists them all. The ones you will use most are `make test`, `make lint` and `make fmt`.
+`make help` lists every target. Before you push: `make lint test`.
+
+## Run it on the school cluster
+
+[docs/runbook.md](docs/runbook.md) has every step in order, each with its check and expected
+output: images and tags, secrets, failure tests, the stack, topics, the recorders, the history
+load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
+
+## Known limitations
+
+- **The analysis is batch over history.** The dashboard shows the DMA days from 1 August to
+  27 November 2026, as of the last `make k8s-visits` and `make k8s-load-cassandra`. The live AIS
+  and weather are only archived in `/lake/raw`; nothing analyses them yet. The live messages also
+  use number codes where the DMA files use text, so they need a converter first (#15).
+- **One node, one copy of everything.** HDFS keeps one copy of each block (`dfs.replication` 1),
+  every Kafka topic has replication factor 1, and the Cassandra keyspace has replication factor 1.
+  Pods that die are restarted and continue from their volumes (Kafka and the recorders were
+  restart-tested on 29 Nov, [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md)):
+  that is fast recovery, not redundancy. Losing the node loses the data. The Cassandra tables can be rebuilt from the lake;
+  the lake can't be rebuilt from anything on the cluster.
+- **Small files.** A recorder writes a file per Kafka partition and day on every one-minute
+  trigger, and nothing compacts them. On 3 Dec 2026 (19:35 UTC, `hdfs dfs -count`),
+  `/lake/raw/ais_position/day=2026-12-02` held 3,967 files with 18,233,079 bytes (4,596 bytes per
+  file on average), and `/lake/raw/ais_static/day=2026-12-02` 2,211 files with 10,690,666 bytes.
+- **The map tiles come from the internet** (OpenFreeMap,
+  `services/dashboard/src/components/PortMap.tsx:15`), so the demo browser needs a connection.
+- **The zones on the map are rough.** The polygons in `config/ports.yaml` are marked as
+  placeholders. The visits use their own harbour zone (`PORT_ZONE` in
+  `spark/common/esbjerg_r1.py`).
+- **Leftovers of the first design** are still in the repo, unused: Spark modules with
+  `TODO(F...)` stubs (the other modules in `spark/streaming/` besides `kafka_to_lake.py`,
+  `spark/batch/` and `spark/training/`), three sink connector configs and the ksqlDB alert
+  query. On the cluster, five of their Kafka topics and Redis still exist, unused. The alert
+  query is in the repo only and does not run on school, which is why `make k8s-check` reports
+  one FAIL there ([docs/runbook.md](docs/runbook.md)). #15 left all of this until after 9 Dec.
+- **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
+  "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
+  at 1,920 px the chart's bars are 0.17 px wide.
+
+## Documentation
+
+| Document | What |
+|---|---|
+| [docs/runbook.md](docs/runbook.md) | the school runbook, every step in order |
+| [docs/decisions.md](docs/decisions.md) | the choices made, and why |
+| [docs/spark-milestones.md](docs/spark-milestones.md) | the Spark work step by step, with real output; V1 is the visits |
+| [docs/dashboard.md](docs/dashboard.md) | the dashboard on school, with screenshots |
+| [docs/dma-august-to-november.md](docs/dma-august-to-november.md) | the 119 DMA days on school, per day |
+| [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md) | the school deploy of 29 Nov and its restart tests |
+| [docs/storage.md](docs/storage.md) | the Cassandra tables and how the API reads them |
+| [docs/architecture.md](docs/architecture.md) | the original design, from before the scope became this analysis; parts of it are out of date |
+| [infra/k8s/README.md](infra/k8s/README.md) | the Kubernetes setup on school |
+| [infra/k8s/spark/README.md](infra/k8s/spark/README.md) | Spark on school, the one-off Jobs, the local rehearsal |
+| [docs/setup.md](docs/setup.md) | installing the tools, per system |
 
 ## How the repo is organized
 
@@ -143,35 +232,29 @@ config/            ports.yaml (everything port-specific), thresholds.yaml
 schemas/avro/      one .avsc per Kafka topic: the contract between all components
 services/
   ais-producer/    aisstream WebSocket to Kafka (Python, uv)
-  api/             FastAPI: REST and WebSocket (Python, uv)
-  dashboard/       React + TypeScript + Vite, MapLibre map, Recharts
+  api/             FastAPI: the visits, movements and stays endpoints (Python, uv)
+  dashboard/       React + TypeScript + Vite, MapLibre map, Recharts, served by nginx
 spark/
-  common/          cleaning, port events, features: shared by live and batch (the one copy)
-  streaming/       the live job, placeholder predictor, outlook, model loader
-  batch/           weather-delay analytics, forecast evaluation
-  training/        ETA model training
+  jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, checks
+  streaming/       kafka_to_lake.py, the recorders (the other modules are first-design stubs)
+  common/          shared code: Avro decoding, DMA cleaning rules, visit rules, lake paths
   tests/           pytest with a local SparkSession
+  batch/, training/  first-design stubs, unused
 connect/           one JSON per Kafka Connect connector, and the Connect image
-ksql/              alerts, and the split of raw DMA rows into the history topics
-cassandra/         schema.cql
-infra/             docker-compose, Kubernetes (k8s/, course cluster), Prometheus and Grafana
-scripts/           load_dma.py, create_topics.sh, register_schemas.py, deploy_connectors.sh
-docs/              architecture, connectors, decisions
-notebooks/         exploration
+ksql/              the split of raw DMA rows into the history topics
+cassandra/         schema.cql: the two visits tables
+infra/             docker compose, Kubernetes (k8s/: base, apps, overlays, spark), monitoring
+scripts/           load_dma.py, check_visits.py, create_topics.sh, register_schemas.py and more
+docs/              runbook, decisions, milestones, the runs on school
+notebooks/         exploration only; nothing in the pipeline imports from here
 ```
-
-Start with [docs/architecture.md](docs/architecture.md). Requirement ids (F1 to F13) appear as
-`TODO(Fx)` comments; `grep -rn "TODO(F" .` lists what is left to build.
-
-Two rules the code relies on:
-
-1. Cleaning, port events and features live **only** in `spark/common/`, and are imported by the live, batch and training jobs.
-2. Historical replay uses the `ais.history.*` topics and never writes to Redis, the Cassandra outlook tables or alerts.
 
 ## Team conventions
 
 - Work on a feature branch, never on `main`.
-- Every change goes through a pull request that **one teammate reviews** before it is merged.
-- **Never commit `.env`** or any key. Secrets come from the environment; `.env.example` holds names only.
+- Every change goes through a pull request that one teammate reviews before it is merged.
+- **Never commit `.env`** or any key. Secrets come from the environment; `.env.example` holds names
+  only.
 - Run `make lint test` before you push. CI runs the same, plus a dashboard build and a compose check.
-- Change a version in `versions.env`, not in five places. Change a schema in `schemas/avro/` and re-run `make schemas`.
+- Change a version in `versions.env`, not in five places. Change a schema in `schemas/avro/` and
+  re-run `make schemas`.

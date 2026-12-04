@@ -43,8 +43,8 @@ first real run showed (details and error messages in
 Because of the open HDFS sink, `make local-up` currently ends with *"The local stack is up, with
 problems listed above"*: the smoke test lists `hdfs-parquet-sink` as failing. Everything else is
 up and usable. (The Cassandra sink was removed in #21: the visits are loaded by
-`spark/jobs/load_cassandra.py`.) Whether to fix or drop the HDFS sink is proposed in
-[docs/decisions.md](../../../../docs/decisions.md#which-kafka-connect-connectors-stay-proposal-for-15).
+`spark/jobs/load_cassandra.py`.) The HDFS sink stays in the repo and does not run on school:
+[docs/decisions.md](../../../../docs/decisions.md#2-choices-made-for-the-team), section 2, item 25.
 
 Not here yet, because they have no Kubernetes manifests: the Spark live job and the
 dashboard. Run those from docker compose for now (see the main README).

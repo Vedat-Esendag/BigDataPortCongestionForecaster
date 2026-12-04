@@ -708,7 +708,7 @@ sharing messages for certain (`spark/tests/test_esbjerg_visits.py` reproduces it
 day trades that double counting for merging when a ship leaves unseen: a ship that goes out and
 comes back with no message outside is one visit, and the silence makes it `ambiguous` when it is
 over 6 h. The trade-off against carrying open visits from month to month is in
-[decisions.md](decisions.md) (section 2, item 9).
+[decisions.md](decisions.md) (section 2, item 16).
 
 Each month is written with dynamic partition overwrite, so running a month again replaces that
 month and leaves the others alone. A month with no standardized days fails the job instead of
