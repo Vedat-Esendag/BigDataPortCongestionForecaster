@@ -1,0 +1,673 @@
+## stage 1: deploy (04:03:44 UTC)
+$ kubectl config current-context   # 04:03:44 UTC
+orbstack
+$ k get statefulsets   # 04:03:44 UTC
+NAME                         READY   AGE
+hdfs-datanode                1/1     18d
+hdfs-namenode                1/1     18d
+kafka                        1/1     18d
+kafka-to-lake-ais-position   0/0     11d
+kafka-to-lake-ais-static     0/0     11d
+$ k delete statefulset hdfs-namenode hdfs-datanode   # 04:03:44 UTC
+statefulset.apps "hdfs-namenode" deleted from bd-gr-05 namespace
+statefulset.apps "hdfs-datanode" deleted from bd-gr-05 namespace
+$ kubectl --context orbstack apply -k infra/k8s/spark/rehearsal/hdfs-replicated   # 04:03:44 UTC
+configmap/hdfs-config configured
+service/hdfs-datanode unchanged
+service/hdfs-namenode unchanged
+statefulset.apps/hdfs-datanode created
+statefulset.apps/hdfs-namenode created
+job.batch/hdfs-init created
+$ k rollout status statefulset/hdfs-namenode statefulset/hdfs-datanode --timeout=5m   # 04:03:44 UTC
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 1 new pods have been updated...
+Waiting for 3 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 2 pods to be ready...
+Waiting for 1 pods to be ready...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+$ k get pods -o wide -l app.kubernetes.io/name in (hdfs-namenode,hdfs-datanode)   # 04:05:23 UTC
+NAME              READY   STATUS    RESTARTS   AGE   IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          97s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          57s   192.168.194.32   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          29s   192.168.194.34   orbstack   <none>           <none>
+hdfs-namenode-0   1/1     Running   0          97s   192.168.194.30   orbstack   <none>           <none>
+$ k get pvc   # 04:05:23 UTC
+NAME                       STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+data-dir-hdfs-datanode-0   Bound    pvc-ca6f596d-6074-4b94-8266-236292ff24f7   10Gi       RWO            local-path     <unset>                 99s
+data-dir-hdfs-datanode-1   Bound    pvc-a9bd3f57-ac7a-46f1-ab1b-4a9a8f0b1ca8   10Gi       RWO            local-path     <unset>                 57s
+data-dir-hdfs-datanode-2   Bound    pvc-b8c58e16-b5ea-4bc2-821f-9acf66f8222c   10Gi       RWO            local-path     <unset>                 29s
+name-dir-hdfs-namenode-0   Bound    pvc-ea810a13-d987-4b0d-9f95-13be479b9ed6   1Gi        RWO            local-path     <unset>                 99s
+## stage 2: write and fsck (04:05:29 UTC)
+$ k get job hdfs-init   # 04:05:36 UTC
+NAME        STATUS     COMPLETIONS   DURATION   AGE
+hdfs-init   Complete   1/1           60s        112s
+$ nn hdfs getconf -confKey dfs.replication   # 04:05:36 UTC
+3
+$ nn sh -c hdfs dfsadmin -report -live | grep -E "^(Live datanodes|Name:|Last contact)"   # 04:05:38 UTC
+Live datanodes (3):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:05:39 UTC 2026
+Name: 192.168.194.32:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:05:40 UTC 2026
+Name: 192.168.194.34:9866 (hdfs-datanode-2.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:05:38 UTC 2026
+$ nn sh -c head -c 33554432 /dev/urandom > /tmp/ha-demo.bin && sha256sum /tmp/ha-demo.bin   # 04:05:41 UTC
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  /tmp/ha-demo.bin
+$ nn hdfs dfs -mkdir -p /ha-demo   # 04:05:41 UTC
+$ nn hdfs dfs -put /tmp/ha-demo.bin /ha-demo/ha-demo.bin   # 04:05:45 UTC
+$ nn hdfs dfs -ls /ha-demo   # 04:05:50 UTC
+Found 1 items
+-rw-r--r--   3 hadoop supergroup   33554432 2026-12-05 04:05 /ha-demo/ha-demo.bin
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:05:53 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:05:56 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.32:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:05:56 UTC 2026 in 67 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+## stage 3: the block on each datanode's volume (04:06:13 UTC)
+$ k exec hdfs-datanode-0 -c datanode -- sh -c find /hadoop/dfs/data -name "blk_1073741825" -exec ls -l {} \;   # 04:06:13 UTC
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:05 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+$ k exec hdfs-datanode-1 -c datanode -- sh -c find /hadoop/dfs/data -name "blk_1073741825" -exec ls -l {} \;   # 04:06:14 UTC
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:05 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+$ k exec hdfs-datanode-2 -c datanode -- sh -c find /hadoop/dfs/data -name "blk_1073741825" -exec ls -l {} \;   # 04:06:14 UTC
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:05 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+## stage 3: delete one datanode, read back (04:06:14 UTC)
+$ k delete pod hdfs-datanode-1   # 04:06:14 UTC
+pod "hdfs-datanode-1" deleted from bd-gr-05 namespace
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:06:16 UTC
+NAME              READY   STATUS     RESTARTS   AGE     IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running    0          2m30s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   0/1     Init:0/1   0          0s      <none>           orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running    0          82s     192.168.194.34   orbstack   <none>           <none>
+$ nn sh -c hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum   # 04:06:16 UTC
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:06:20 UTC
+NAME              READY   STATUS    RESTARTS   AGE     IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          2m34s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   0/1     Running   0          4s      192.168.194.35   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          86s     192.168.194.34   orbstack   <none>           <none>
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:06:20 UTC
+Live datanodes (3):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:06:21 UTC 2026
+Name: 192.168.194.32:9866 (192.168.194.32)
+Last contact: Sat Dec 05 04:06:13 UTC 2026
+Name: 192.168.194.34:9866 (hdfs-datanode-2.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:06:20 UTC 2026
+$ nn sh -c hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations 2>&1 | grep -E "Live_repl|^Status|Under-replicated|Missing"   # 04:06:24 UTC
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+Status: HEALTHY
+ Under-replicated blocks:	0 (0.0 %)
+ Missing blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Missing block groups:		0
+ Missing internal blocks:	0
+## stage 4: datanode 1 back (04:06:47 UTC)
+$ k rollout status statefulset/hdfs-datanode --timeout=3m   # 04:06:47 UTC
+partitioned roll out complete: 3 new pods have been updated...
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:06:48 UTC
+NAME              READY   STATUS    RESTARTS   AGE    IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          3m2s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          32s    192.168.194.35   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          114s   192.168.194.34   orbstack   <none>           <none>
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:06:48 UTC
+Live datanodes (3):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:06:48 UTC 2026
+Name: 192.168.194.34:9866 (hdfs-datanode-2.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:06:50 UTC 2026
+Name: 192.168.194.35:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:06:50 UTC 2026
+$ k exec hdfs-datanode-1 -c datanode -- sh -c find /hadoop/dfs/data -name "blk_1073741825" -exec ls -l {} \;   # 04:06:51 UTC
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:05 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:06:51 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:06:55 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:06:55 UTC 2026 in 5 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+$ nn sh -c hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum   # 04:06:55 UTC
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -
+## stage 5: datanode 2 stopped for longer than the dead timeout (04:07:09 UTC)
+$ nn sh -c hdfs getconf -confKey dfs.namenode.heartbeat.recheck-interval; hdfs getconf -confKey dfs.heartbeat.interval   # 04:07:09 UTC
+300000
+3
+$ k scale statefulset hdfs-datanode --replicas=2   # 04:07:14 UTC
+statefulset.apps/hdfs-datanode scaled
+$ k wait --for=delete pod/hdfs-datanode-2 --timeout=2m   # 04:07:14 UTC
+pod/hdfs-datanode-2 condition met
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:07:15 UTC
+NAME              READY   STATUS    RESTARTS   AGE     IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          3m29s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          59s     192.168.194.35   orbstack   <none>           <none>
+$ nn sh -c hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum   # 04:07:15 UTC
+29903382a77fee737ee87ee74195a72f27a886f319fc7e16e9e96e67f3364b88  -
+04:08:22 Live datanodes (3): 
+04:08:46 Live datanodes (3): 
+04:09:10 Live datanodes (3): 
+## stage 5b: root cause of the wrong hash, and a clean read (04:09:28 UTC)
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:09:28 UTC
+NAME              READY   STATUS    RESTARTS   AGE     IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          5m43s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          3m13s   192.168.194.35   orbstack   <none>           <none>
+$ nn sh -c grep -i rootLogger $HADOOP_CONF_DIR/log4j.properties   # 04:09:29 UTC
+log4j.rootLogger: INFO, stdout
+$ nn sh -c echo "read with -cat (09:01): $(wc -c < /tmp/rb1.bin) bytes, of which the last 33554432:"; tail -c 33554432 /tmp/rb1.bin | sha256sum; echo "first line:"; head -1 /tmp/rb1.bin   # 04:09:29 UTC
+read with -cat (09:01): 33557259 bytes, of which the last 33554432:
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -
+first line:
+2026-12-05 04:09:01 WARN  BlockReaderFactory:772 - I/O error constructing remote block reader for block BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001
+$ nn sh -c rm -f /tmp/rb2.bin; start=$(date +%s); hdfs dfs -get /ha-demo/ha-demo.bin /tmp/rb2.bin; echo "rc=$? secs=$(( $(date +%s) - start ))"; ls -l /tmp/rb2.bin; sha256sum /tmp/rb2.bin   # 04:09:29 UTC
+04:09:37 Live datanodes (3): 
+2026-12-05 04:09:38 WARN  BlockReaderFactory:772 - I/O error constructing remote block reader for block BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001
+java.net.NoRouteToHostException: No route to host
+	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+	at java.base/sun.nio.ch.Net.pollConnectNow(Net.java:684)
+	at java.base/sun.nio.ch.SocketChannelImpl.finishConnect(SocketChannelImpl.java:946)
+	at org.apache.hadoop.net.SocketIOWithTimeout.connect(SocketIOWithTimeout.java:205)
+	at org.apache.hadoop.net.NetUtils.connect(NetUtils.java:613)
+	at org.apache.hadoop.hdfs.DFSClient.newConnectedPeer(DFSClient.java:3076)
+	at org.apache.hadoop.hdfs.client.impl.BlockReaderFactory.nextTcpPeer(BlockReaderFactory.java:829)
+	at org.apache.hadoop.hdfs.client.impl.BlockReaderFactory.getRemoteBlockReaderFromTcp(BlockReaderFactory.java:754)
+	at org.apache.hadoop.hdfs.client.impl.BlockReaderFactory.build(BlockReaderFactory.java:381)
+	at org.apache.hadoop.hdfs.DFSInputStream.getBlockReader(DFSInputStream.java:723)
+	at org.apache.hadoop.hdfs.DFSInputStream.blockSeekTo(DFSInputStream.java:653)
+	at org.apache.hadoop.hdfs.DFSInputStream.readWithStrategy(DFSInputStream.java:887)
+	at org.apache.hadoop.hdfs.DFSInputStream.read(DFSInputStream.java:960)
+	at java.base/java.io.DataInputStream.read(DataInputStream.java:102)
+	at org.apache.hadoop.io.IOUtils.copyBytes(IOUtils.java:95)
+	at org.apache.hadoop.io.IOUtils.copyBytes(IOUtils.java:68)
+	at org.apache.hadoop.io.IOUtils.copyBytes(IOUtils.java:132)
+	at org.apache.hadoop.fs.shell.CommandWithDestination$TargetFileSystem.writeStreamToFile(CommandWithDestination.java:505)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.copyStreamToTarget(CommandWithDestination.java:427)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.copyFileToTarget(CommandWithDestination.java:362)
+	at org.apache.hadoop.fs.shell.CopyCommandWithMultiThread.copyFileToTarget(CopyCommandWithMultiThread.java:144)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.processPath(CommandWithDestination.java:293)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.processPath(CommandWithDestination.java:278)
+	at org.apache.hadoop.fs.shell.Command.processPathInternal(Command.java:383)
+	at org.apache.hadoop.fs.shell.Command.processPaths(Command.java:346)
+	at org.apache.hadoop.fs.shell.Command.processPathArgument(Command.java:319)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.processPathArgument(CommandWithDestination.java:273)
+	at org.apache.hadoop.fs.shell.Command.processArgument(Command.java:301)
+	at org.apache.hadoop.fs.shell.Command.processArguments(Command.java:285)
+	at org.apache.hadoop.fs.shell.CommandWithDestination.processArguments(CommandWithDestination.java:244)
+	at org.apache.hadoop.fs.shell.CopyCommandWithMultiThread.processArguments(CopyCommandWithMultiThread.java:89)
+	at org.apache.hadoop.fs.shell.FsCommand.processRawArguments(FsCommand.java:121)
+	at org.apache.hadoop.fs.shell.Command.run(Command.java:192)
+	at org.apache.hadoop.fs.FsShell.run(FsShell.java:327)
+	at org.apache.hadoop.util.ToolRunner.run(ToolRunner.java:82)
+	at org.apache.hadoop.util.ToolRunner.run(ToolRunner.java:97)
+	at org.apache.hadoop.fs.FsShell.main(FsShell.java:390)
+2026-12-05 04:09:38 WARN  DFSClient:675 - Failed to connect to /192.168.194.34:9866 for file /ha-demo/ha-demo.bin for block BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001. Error is No route to host. Add to deadNodes and continue with other datanodes. 
+2026-12-05 04:09:38 INFO  DFSClient:657 - Successfully connected to /192.168.194.35:9866 for BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001
+rc=0 secs=10
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:09 /tmp/rb2.bin
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  /tmp/rb2.bin
+04:10:01 Live datanodes (3): 
+04:10:24 Live datanodes (3): 
+04:10:48 Live datanodes (3): 
+04:11:11 Live datanodes (3): 
+04:11:35 Live datanodes (3): 
+04:11:59 Live datanodes (3): 
+04:12:22 Live datanodes (3): 
+04:12:46 Live datanodes (3): 
+04:13:09 Live datanodes (3): 
+04:13:33 Live datanodes (3): 
+04:13:56 Live datanodes (3): 
+04:14:20 Live datanodes (3): 
+04:14:43 Live datanodes (3): 
+04:15:07 Live datanodes (3): 
+04:15:30 Live datanodes (3): 
+04:15:54 Live datanodes (3): 
+04:16:17 Live datanodes (3): 
+04:16:41 Live datanodes (3): 
+04:17:04 Live datanodes (3): 
+04:17:28 Live datanodes (3): 
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:17:51 UTC
+Live datanodes (2):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:17:52 UTC 2026
+Name: 192.168.194.35:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:17:54 UTC 2026
+Dead datanodes (1):
+Name: 192.168.194.34:9866 (192.168.194.34)
+Last contact: Sat Dec 05 04:07:11 UTC 2026
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:17:55 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:17:58 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	2
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:17:58 UTC 2026 in 12 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+$ nn sh -c hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum   # 04:17:58 UTC
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -
+## stage 5: datanode 2 back (04:18:02 UTC)
+$ k scale statefulset hdfs-datanode --replicas=3   # 04:18:02 UTC
+statefulset.apps/hdfs-datanode scaled
+$ k rollout status statefulset/hdfs-datanode --timeout=3m   # 04:18:02 UTC
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:18:31 UTC
+NAME              READY   STATUS    RESTARTS   AGE   IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          14m   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          12m   192.168.194.35   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          29s   192.168.194.36   orbstack   <none>           <none>
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:18:31 UTC
+Live datanodes (3):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:18:31 UTC 2026
+Name: 192.168.194.35:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:18:33 UTC 2026
+Name: 192.168.194.36:9866 (hdfs-datanode-2.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:18:31 UTC 2026
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:18:34 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:18:37 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.36:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:18:37 UTC 2026 in 1 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+$ nn sh -c hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum   # 04:18:38 UTC
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -
+## stage 5 done (04:18:41 UTC)
+## stage 6: B again, wait until fsck counts the copy as lost (04:19:12 UTC)
+$ k scale statefulset hdfs-datanode --replicas=2   # 04:19:12 UTC
+statefulset.apps/hdfs-datanode scaled
+$ k wait --for=delete pod/hdfs-datanode-2 --timeout=2m   # 04:19:12 UTC
+pod/hdfs-datanode-2 condition met
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:19:14 UTC
+NAME              READY   STATUS    RESTARTS   AGE   IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          15m   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          12m   192.168.194.35   orbstack   <none>           <none>
+04:19:22 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:19:49 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:20:16 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:20:43 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:21:10 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:21:37 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:22:04 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:22:31 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:22:58 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:23:25 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:23:52 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:24:19 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:24:46 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:25:13 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:25:40 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:26:07 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:26:35 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:27:02 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:27:29 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:27:56 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:28:23 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:28:50 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:29:17 Live datanodes (3):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:29:44 Live datanodes (2): Dead datanodes (1):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:30:11 Live datanodes (2): Dead datanodes (1):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:30:38 Live datanodes (2): Dead datanodes (1):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:31:05 Live datanodes (2): Dead datanodes (1):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:31:33 Live datanodes (2): Dead datanodes (1):  Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+04:32:00 Live datanodes (2): Dead datanodes (1):  Live_repl=2  Under-replicated blocks: 1 (100.0 %)
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:32:00 UTC
+Live datanodes (2):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:32:01 UTC 2026
+Name: 192.168.194.35:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:32:01 UTC 2026
+Dead datanodes (1):
+Name: 192.168.194.36:9866 (192.168.194.36)
+Last contact: Sat Dec 05 04:19:10 UTC 2026
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:32:03 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:32:06 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  Under replicated BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001. Target Replicas is 3 but found 2 live replica(s), 0 decommissioned replica(s), 0 decommissioning replica(s).
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=2  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	2
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	1 (100.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	2.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		1 (33.333332 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:32:06 UTC 2026 in 3 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+$ nn sh -c rm -f /tmp/rb3.bin; start=$(date +%s); hdfs dfs -get /ha-demo/ha-demo.bin /tmp/rb3.bin; echo "rc=$? secs=$(( $(date +%s) - start ))"; ls -l /tmp/rb3.bin; sha256sum /tmp/rb3.bin   # 04:32:07 UTC
+rc=0 secs=3
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:32 /tmp/rb3.bin
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  /tmp/rb3.bin
+## stage 6: datanode 2 back (04:32:11 UTC)
+$ k scale statefulset hdfs-datanode --replicas=3   # 04:32:11 UTC
+statefulset.apps/hdfs-datanode scaled
+$ k rollout status statefulset/hdfs-datanode --timeout=3m   # 04:32:11 UTC
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 3 new pods have been updated...
+04:32:38 Live_repl=3  Under-replicated blocks: 0 (0.0 %)
+$ k get pods -o wide -l app.kubernetes.io/name=hdfs-datanode   # 04:32:38 UTC
+NAME              READY   STATUS    RESTARTS   AGE   IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          28m   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          26m   192.168.194.35   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          27s   192.168.194.37   orbstack   <none>           <none>
+$ nn sh -c hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"   # 04:32:38 UTC
+Live datanodes (3):
+Name: 192.168.194.29:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:32:40 UTC 2026
+Name: 192.168.194.35:9866 (hdfs-datanode-1.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:32:40 UTC 2026
+Name: 192.168.194.37:9866 (hdfs-datanode-2.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Last contact: Sat Dec 05 04:32:37 UTC 2026
+$ nn hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # 04:32:41 UTC
+Connecting to namenode via http://hdfs-namenode:9870/fsck?ugi=hadoop&files=1&blocks=1&locations=1&path=%2Fha-demo%2Fha-demo.bin
+FSCK started by hadoop (auth:SIMPLE) from /192.168.194.30 for path /ha-demo/ha-demo.bin at Sat Dec 05 04:32:44 UTC 2026
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK], DatanodeInfoWithStorage[192.168.194.37:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK]]
+
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Number of racks:		1
+ Total dirs:			0
+ Total symlinks:		0
+
+Replicated Blocks:
+ Total size:	33554432 B
+ Total files:	1
+ Total blocks (validated):	1 (avg. block size 33554432 B)
+ Minimally replicated blocks:	1 (100.0 %)
+ Over-replicated blocks:	0 (0.0 %)
+ Under-replicated blocks:	0 (0.0 %)
+ Mis-replicated blocks:		0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing blocks:		0
+ Corrupt blocks:		0
+ Missing replicas:		0 (0.0 %)
+ Blocks queued for replication:	0
+
+Erasure Coded Block Groups:
+ Total size:	0 B
+ Total files:	0
+ Total block groups (validated):	0
+ Minimally erasure-coded block groups:	0
+ Over-erasure-coded block groups:	0
+ Under-erasure-coded block groups:	0
+ Unsatisfactory placement block groups:	0
+ Average block group size:	0.0
+ Missing block groups:		0
+ Corrupt block groups:		0
+ Missing internal blocks:	0
+ Blocks queued for replication:	0
+FSCK ended at Sat Dec 05 04:32:44 UTC 2026 in 1 milliseconds
+
+
+The filesystem under path '/ha-demo/ha-demo.bin' is HEALTHY
+$ nn sh -c rm -f /tmp/rb4.bin; hdfs dfs -get /ha-demo/ha-demo.bin /tmp/rb4.bin; echo "rc=$?"; ls -l /tmp/rb4.bin; sha256sum /tmp/rb4.bin   # 04:32:45 UTC
+rc=0
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:32 /tmp/rb4.bin
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  /tmp/rb4.bin
+## stage 6 done (04:32:48 UTC)
+## stage 6b: the block file on hdfs-datanode-2's claim after it came back (04:33:01 UTC)
+$ k exec hdfs-datanode-2 -c datanode -- sh -c find /hadoop/dfs/data -name "blk_1073741825*" -exec ls -l --time-style=+%H:%M:%S {} \;   # 04:33:01 UTC
+-rw-r--r-- 1 hadoop users 262151 04:05:49 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825_1001.meta
+-rw-r--r-- 1 hadoop users 33554432 04:05:49 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+$ k get pvc data-dir-hdfs-datanode-2   # 04:33:02 UTC
+NAME                       STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+data-dir-hdfs-datanode-2   Bound    pvc-b8c58e16-b5ea-4bc2-821f-9acf66f8222c   10Gi       RWO            local-path     <unset>                 28m
+## stage 7: undo, back to the rehearsal's HDFS (1 datanode, 1 copy) (04:33:08 UTC)
+$ nn hdfs dfs -rm -r -skipTrash /ha-demo   # 04:33:08 UTC
+Deleted /ha-demo
+$ nn sh -c rm -f /tmp/ha-demo.bin /tmp/rb1.bin /tmp/rb2.bin /tmp/rb3.bin /tmp/rb4.bin /tmp/hdfs-default.xml   # 04:33:12 UTC
+$ sh -c kubectl --context orbstack diff -k infra/k8s/spark/rehearsal -l layer=storage | grep -E '^[-+] ' | grep -v -E 'generation|resourceVersion|uid|creationTimestamp'   # 04:33:12 UTC
+-  replicas: 3
++  replicas: 1
+-  HDFS-SITE.XML_dfs.replication: "3"
++  HDFS-SITE.XML_dfs.replication: "1"
+$ kubectl --context orbstack apply -k infra/k8s/spark/rehearsal -l layer=storage   # 04:33:12 UTC
+configmap/hdfs-config configured
+service/hdfs-datanode unchanged
+service/hdfs-namenode unchanged
+statefulset.apps/hdfs-datanode configured
+statefulset.apps/hdfs-namenode configured
+job.batch/hdfs-init unchanged
+$ k wait --for=delete pod/hdfs-datanode-1 pod/hdfs-datanode-2 --timeout=2m   # 04:33:12 UTC
+pod/hdfs-datanode-1 condition met
+$ k delete pvc data-dir-hdfs-datanode-1 data-dir-hdfs-datanode-2   # 04:33:15 UTC
+persistentvolumeclaim "data-dir-hdfs-datanode-1" deleted from bd-gr-05 namespace
+persistentvolumeclaim "data-dir-hdfs-datanode-2" deleted from bd-gr-05 namespace
+$ k delete pod hdfs-namenode-0 hdfs-datanode-0   # 04:33:15 UTC
+pod "hdfs-namenode-0" deleted from bd-gr-05 namespace
+pod "hdfs-datanode-0" deleted from bd-gr-05 namespace
+$ k rollout status statefulset/hdfs-namenode statefulset/hdfs-datanode --timeout=5m   # 04:33:17 UTC
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 1 new pods have been updated...
+Waiting for 1 pods to be ready...
+partitioned roll out complete: 1 new pods have been updated...
+$ k get pods,pvc   # 04:33:53 UTC
+NAME                                      READY   STATUS      RESTARTS      AGE
+pod/hdfs-datanode-0                       1/1     Running     0             36s
+pod/hdfs-init-zzfgl                       0/1     Completed   0             30m
+pod/hdfs-namenode-0                       1/1     Running     0             36s
+pod/kafka-0                               1/1     Running     4 (33h ago)   17d
+pod/schema-registry-7cf87fcd9-8mhb6       1/1     Running     4 (33h ago)   17d
+pod/send-fixtures-whv67                   0/1     Completed   0             11d
+pod/smoke-count-316f28a20809fa0c-driver   0/1     Completed   0             11d
+pod/smoke-count-aa049ca2080a0e3d-exec-1   0/1     Completed   0             11d
+pod/smoke-count-aa049ca2080a0e3d-exec-2   0/1     Completed   0             11d
+pod/smoke-count-qprzf                     0/1     Completed   0             11d
+
+NAME                                             STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+persistentvolumeclaim/data-dir-hdfs-datanode-0   Bound    pvc-ca6f596d-6074-4b94-8266-236292ff24f7   10Gi       RWO            local-path     <unset>                 30m
+persistentvolumeclaim/name-dir-hdfs-namenode-0   Bound    pvc-ea810a13-d987-4b0d-9f95-13be479b9ed6   1Gi        RWO            local-path     <unset>                 30m
+$ nn sh -c hdfs getconf -confKey dfs.replication; hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:)"; hdfs dfs -ls /   # 04:33:53 UTC
+1
+Live datanodes (1):
+Name: 192.168.194.40:9866 (hdfs-datanode-0.hdfs-datanode.bd-gr-05.svc.cluster.local)
+Found 3 items
+drwxrwxrwx   - hadoop supergroup          0 2026-12-05 04:04 /checkpoints
+drwxrwxrwx   - hadoop supergroup          0 2026-12-05 04:04 /lake
+drwxrwxrwx   - hadoop supergroup          0 2026-12-05 04:04 /models
+## stage 7 done (04:34:02 UTC)
+
+## added after the run: the read of 04:08:52 UTC, run by hand outside the script (stage 5, first run of B), output as printed
+$ kubectl --context orbstack -n bd-gr-05 exec hdfs-namenode-0 -c namenode -- sh -c 'start=$(date +%s); hdfs dfs -cat /ha-demo/ha-demo.bin > /tmp/rb1.bin 2> /tmp/rb1.err; rc=$?; end=$(date +%s); echo "rc=$rc secs=$((end-start))"; ls -l /tmp/rb1.bin /tmp/ha-demo.bin; sha256sum /tmp/rb1.bin; cmp /tmp/rb1.bin /tmp/ha-demo.bin; echo "cmp rc=$?"; echo "--- stderr:"; cat /tmp/rb1.err | cut -c1-400 | head -40'   # 04:08:52 UTC
+rc=0 secs=9
+-rw-rw-rw- 1 hadoop users 33554432 Dec  5 04:05 /tmp/ha-demo.bin
+-rw-rw-rw- 1 hadoop users 33557259 Dec  5 04:09 /tmp/rb1.bin
+8dd7ebe6ffd44041d962dbaca3a3e2b6c34b992a23f599b88e82ea243f16d731  /tmp/rb1.bin
+/tmp/rb1.bin /tmp/ha-demo.bin differ: byte 1, line 1
+cmp rc=1
+--- stderr:
+(empty: the client's log went to stdout, into /tmp/rb1.bin; its first 2827 bytes are the WARN/INFO lines shown in stage 5b)
