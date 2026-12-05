@@ -6,6 +6,7 @@
 | `school/one-off/` | The smoke job, the test sender, the lake check, the scratch check, the DMA loader and cleaning job, and the week count: one-off Jobs, applied one at a time by hand (the DMA ones and the week count through make) |
 | `school/image/` | The image for both (a kustomize Component), with the IMAGE setting |
 | `rehearsal/` | **Local OrbStack only.** The base Kafka, Schema Registry, HDFS and Spark RBAC, plus `school/` and `school/one-off/` with a local image, and a `hostpath-custom` storage class |
+| `rehearsal/hdfs-replicated/` | **Local OrbStack only.** The rehearsal's HDFS with 3 datanodes and `dfs.replication` 3, for the three-copy demo in `docs/failure-tests.md` |
 
 `school/` adds only Spark objects. Kafka, Schema Registry, HDFS and the `spark` service account
 come from `overlays/school`. `school/` is not part of `deploy.sh` yet, and nothing here has been
