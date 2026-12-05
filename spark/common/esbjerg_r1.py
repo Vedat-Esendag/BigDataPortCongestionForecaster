@@ -192,14 +192,25 @@ def replace_day_partitions(spark: SparkSession, df: DataFrame, base: str, days: 
     that were not selected are not touched. Dynamic partition overwrite alone would keep a day
     that the new result has no rows for.
     """
+    replace_partitions(spark, df, base, "day", days)
+
+
+def replace_partitions(
+    spark: SparkSession, df: DataFrame | None, base: str, column: str, values: Iterable[str]
+) -> None:
+    """Delete `base/<column>=<v>` for every v in `values`, then append `df` partitioned by column.
+
+    With df None (or no rows) the folders are only deleted, so no stale rows survive.
+    """
     jvm = spark.sparkContext._jvm
     conf = spark.sparkContext._jsc.hadoopConfiguration()
-    for d in days:
-        folder = jvm.org.apache.hadoop.fs.Path(f"{base.rstrip('/')}/day={d}")
+    for v in values:
+        folder = jvm.org.apache.hadoop.fs.Path(f"{base.rstrip('/')}/{column}={v}")
         fs = folder.getFileSystem(conf)
         if fs.exists(folder) and not fs.delete(folder, True):
             raise RuntimeError(f"could not delete {folder}")
-    df.write.mode("append").partitionBy("day").parquet(base)
+    if df is not None:
+        df.write.mode("append").partitionBy(column).parquet(base)
 
 
 # ---------------------------------------------------------------- ingestion

@@ -7,6 +7,8 @@ dependencies = [
     # Keep pyspark equal to SPARK_VERSION in versions.env (spark/tests/test_versions.py checks it).
     "pyspark==4.2.0",
     "pyyaml>=6.0",
+    # pyspark.ml (MLlib) needs NumPy. Same version as the image (spark/Dockerfile NUMPY_VERSION).
+    "numpy==2.2.6",
 ]
 
 [dependency-groups]

@@ -1,82 +1,384 @@
-"""F7: train the ETA delay model with MLlib.
+"""F7: train the ETA model with MLlib, on the table jobs/build_eta_dataset.py writes.
 
-Target: delay = actual arrival minus broadcast ETA, in minutes. The live job adds the predicted
-delay to the broadcast ETA. The 70% window comes from the validation residuals: the 15th and 85th
-percentile of (actual delay minus predicted delay), stored next to the model.
-
-Output: <model root>/v=<UTC timestamp>/  (default root hdfs:///models/eta, see common.model_paths)
-
-STUB: the structure is here, every step raises NotImplementedError.
+Input:  /lake/curated/eta_training (common.eta_dataset.OUTPUT_COLUMNS), arrivals in [--start, --end]
+Label:  minutes_to_arrival (default; known for every snapshot) or delay_minutes (only snapshots
+        with a broadcast ETA; the live job would add it to the crew's ETA)
+Split:  by arrival time (eta_dataset.time_split): the last 20% of arrivals validate
+Model:  StringIndexer for the text features, Imputer (median) for the numbers, VectorAssembler,
+        GBTRegressor. A FIRST VERSION to have the whole path working: tune it (TODO(F7)).
+Weather: --weather off (default) leaves the weather columns out; on adds them as features;
+        compare keeps only snapshots that have weather and fits two models on exactly the same
+        train and validation rows, one without and one with weather, so the difference in their
+        errors is the effect of weather alone. The weather model is saved as `model`, the other
+        as `model_without_weather`.
+Switch: --near-port-switch answers ships heading in close to port with distance / closing speed
+        (heading_in_close); the model answers the rest.
+Test:   --test-fraction holds out the latest arrivals; the model never sees them and nothing is
+        tuned on them, so their errors (metadata test_errors) are the honest ones.
+Target: --target time (default) learns the minutes directly; residual learns the correction to
+        distance / speed (capped at the longest lead), which is already good close to port.
+Output: <model root>/v=<UTC timestamp>/model       the fitted PipelineModel
+        <model root>/v=<UTC timestamp>/metadata/   one JSON line: label, features, the 70%
+                                                   residual window, split cutoff, and the
+                                                   validation errors of the model and both
+                                                   baselines
+The folder is written under a temporary name and renamed when complete, so the live job never
+loads half a model (common.model_paths picks the newest complete v=... folder).
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from datetime import datetime, timezone
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.ml import Pipeline, PipelineModel
+from pyspark.ml.feature import Imputer, StringIndexer, VectorAssembler
+from pyspark.ml.regression import GBTRegressor
+from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import functions as F
 
-from common.config import load_thresholds, model_root
-from common.features import FEATURE_COLUMNS
+from common import eta_dataset as eta
+from common import weather as wx
+from common.config import lake_path, load_thresholds, model_root
 from common.model_paths import version_dir_name
 
 log = logging.getLogger("train_eta")
 
+PREDICTION = "prediction"
 
-def load_training_data(spark: SparkSession, start: str, end: str) -> DataFrame:
-    """Return feature rows with a `delay_minutes` label for arrivals between start and end.
 
-    TODO(F7): read cleaned history from the lake, build features with common.features.build_features
-              (the SAME function the live job uses), and compute the label from port events.
+def load_training_data(
+    spark: SparkSession, start: str, end: str, label: str, path: str | None = None
+) -> DataFrame:
+    """Snapshots of arrivals between start and end (inclusive days), with a non-null label."""
+    if label not in eta.LABELS:
+        raise ValueError(f"label must be one of {eta.LABELS}")
+    df = spark.read.parquet(path or lake_path("curated", "eta_training"))
+    day = F.to_date("arrival")
+    return df.where(
+        (day >= F.lit(start).cast("date"))
+        & (day <= F.lit(end).cast("date"))
+        & F.col(label).isNotNull()
+    )
+
+
+def usable_numeric_features(train: DataFrame, candidates: list[str] | None = None) -> list[str]:
+    """Numeric features with at least one value in `train` (Imputer fails on an all-null column)."""
+    candidates = candidates if candidates is not None else eta.NUMERIC_FEATURES
+    counts = train.agg(*[F.count(c).alias(c) for c in candidates]).first().asDict()
+    dropped = [c for c, n in counts.items() if n == 0]
+    if dropped:
+        log.warning("no values in %s: left out of this model", dropped)
+    return [c for c in candidates if counts[c] > 0]
+
+
+def with_weather_only(df: DataFrame) -> DataFrame:
+    """The snapshots that have every weather feature, for a fair with/without comparison."""
+    cond = F.lit(True)
+    for c in wx.WEATHER_FEATURES:
+        cond = cond & F.col(c).isNotNull()
+    return df.where(cond)
+
+
+# What the trees learn. "time": the label itself. "residual": the label minus distance / speed,
+# so close to port, where distance / speed is already good, the model only adds a small correction.
+TARGETS = ("time", "residual")
+LOSSES = ("squared", "absolute")
+# distance / speed of a ship that lies still is huge (distance / 0.5 kn); cap it at the longest lead
+BASELINE_CAP_MIN = float(eta.DEFAULT_MAX_LEAD_HOURS * 60)
+_TARGET_COL = "_target"
+# Near-port switch: for a ship that is heading in (closing at SWITCH_MIN_CLOSING_KN or more) and
+# at most SWITCH_MAX_MINUTES out by distance / closing speed, use that instead of the model. Close
+# to port the plain physics beats the trees; heading keeps ships that just left out of it.
+SWITCH_MAX_MINUTES = 120.0
+SWITCH_MIN_CLOSING_KN = 2.0
+
+
+def baseline(df_col: str = "distance_speed_minutes") -> Column:
+    """The answer the residual model corrects: distance / speed, capped at BASELINE_CAP_MIN."""
+    cap = F.lit(BASELINE_CAP_MIN)
+    return F.least(F.coalesce(F.col(df_col), cap), cap)
+
+
+def _check_target(target: str, label: str) -> None:
+    if target not in TARGETS:
+        raise ValueError(f"target must be one of {TARGETS}")
+    if target == "residual" and label != "minutes_to_arrival":
+        raise ValueError("target 'residual' needs label minutes_to_arrival")
+
+
+def fit_model(
+    train: DataFrame,
+    label: str,
+    numeric: list[str] | None = None,
+    *,
+    max_depth: int = 5,
+    max_iter: int = 50,
+    target: str = "time",
+    loss: str = "squared",
+) -> PipelineModel:
+    """Index the text features, impute the numbers, assemble, and fit a GBTRegressor.
+
+    With target "residual" the trees learn label - baseline(); predict() adds it back, so callers
+    always get minutes. TODO(F7): try weighting by lead time.
     """
-    raise NotImplementedError("TODO(F7): load_training_data")
+    _check_target(target, label)
+    if loss not in LOSSES:
+        raise ValueError(f"loss must be one of {LOSSES}")
+    numeric = numeric if numeric is not None else usable_numeric_features(train)
+    indexed = [f"{c}_idx" for c in eta.CATEGORICAL_FEATURES]
+    imputed = [f"{c}_imp" for c in numeric]
+    stages = [
+        StringIndexer(inputCols=eta.CATEGORICAL_FEATURES, outputCols=indexed, handleInvalid="keep"),
+        Imputer(inputCols=numeric, outputCols=imputed, strategy="median"),
+        VectorAssembler(inputCols=imputed + indexed, outputCol="features"),
+        GBTRegressor(
+            featuresCol="features",
+            labelCol=_TARGET_COL,
+            predictionCol=PREDICTION,
+            maxDepth=max_depth,
+            maxIter=max_iter,
+            maxBins=64,
+            lossType=loss,
+            seed=42,
+        ),
+    ]
+    # Imputer needs double columns; the categorical ones may be null and become "unknown"
+    prepared = train.fillna("unknown", subset=eta.CATEGORICAL_FEATURES)
+    for c in numeric:
+        prepared = prepared.withColumn(c, F.col(c).cast("double"))
+    goal = F.col(label) - baseline() if target == "residual" else F.col(label)
+    prepared = prepared.withColumn(_TARGET_COL, goal.cast("double"))
+    return Pipeline(stages=stages).fit(prepared)
 
 
-def fit_model(train: DataFrame):
-    """Fit a VectorAssembler + GBTRegressor pipeline on FEATURE_COLUMNS.
+def heading_in_close() -> Column:
+    """True for the snapshots the near-port switch answers with distance / closing speed."""
+    return (F.col("closing_minutes") <= F.lit(SWITCH_MAX_MINUTES)) & (
+        F.col("closing_speed_kn") >= F.lit(SWITCH_MIN_CLOSING_KN)
+    )
 
-    TODO(F7): GBTRegressor(labelCol="delay_minutes"), tune maxDepth and maxIter on validation,
-              handle missing weather with an imputer.
+
+def predict(
+    model: PipelineModel, df: DataFrame, target: str = "time", switch: bool = False
+) -> DataFrame:
+    """`prediction` in minutes, whatever the target (a residual model gets baseline() added).
+
+    With `switch`, ships heading in close to port get distance / closing speed instead.
     """
-    raise NotImplementedError(f"TODO(F7): fit_model on {len(FEATURE_COLUMNS)} features")
+    prepared = df.fillna("unknown", subset=eta.CATEGORICAL_FEATURES)
+    for c in eta.NUMERIC_FEATURES + wx.WEATHER_FEATURES:
+        if c in df.columns:
+            prepared = prepared.withColumn(c, F.col(c).cast("double"))
+    scored = model.transform(prepared)
+    if target == "residual":
+        scored = scored.withColumn(PREDICTION, F.col(PREDICTION) + baseline())
+    if switch:
+        scored = scored.withColumn(
+            PREDICTION,
+            F.when(
+                F.coalesce(heading_in_close(), F.lit(False)), F.col("closing_minutes")
+            ).otherwise(F.col(PREDICTION)),
+        )
+    return scored
 
 
-def residual_window(model, validation: DataFrame, coverage: float) -> tuple[float, float]:
-    """Lower and upper residual quantiles that contain `coverage` of the validation errors.
+def residual_window(scored: DataFrame, label: str, coverage: float) -> tuple[float, float]:
+    """Lower and upper quantiles of (label - prediction) that contain `coverage` of the errors.
 
-    TODO(F7): residual = delay_minutes - prediction; return the (1-c)/2 and 1-(1-c)/2 quantiles.
+    The live job adds them to a prediction to give the range the true value falls in that often.
     """
-    raise NotImplementedError("TODO(F7): residual_window")
+    tail = (1 - coverage) / 2
+    residual = scored.select((F.col(label) - F.col(PREDICTION)).alias("r"))
+    lower, upper = residual.approxQuantile("r", [tail, 1 - tail], 0.001)
+    return lower, upper
 
 
-def save_model(model, window: tuple[float, float], root: str, moment: datetime) -> str:
-    """Write the model and its residual window to <root>/v=<timestamp>/ and return that path.
+def validation_errors(
+    scored: DataFrame, label: str, name: str = "model_minutes_to_arrival"
+) -> list[dict]:
+    """The model (as `name`) and both baselines on the validation rows, in minutes.
 
-    TODO(F7): model.write().save(f"{path}/model") and a small JSON file with the window.
+    The crew's ETA only has the rows where one was sent, so the model is also scored on just
+    those rows, as `<name>_on_eta_rows`: that one compares with the crew's ETA like for like.
     """
-    path = f"{root.rstrip('/')}/{version_dir_name(moment)}"
-    raise NotImplementedError(f"TODO(F7): save_model to {path}")
+    if label == "delay_minutes":
+        # A predicted delay becomes a time to arrival by adding it to the crew's ETA.
+        scored = scored.withColumn(name, F.col("broadcast_minutes_to_arrival") + F.col(PREDICTION))
+    else:
+        scored = scored.withColumn(name, F.col(PREDICTION))
+    on_eta_rows = f"{name}_on_eta_rows"
+    scored = scored.withColumn(
+        on_eta_rows, F.when(F.col("broadcast_minutes_to_arrival").isNotNull(), F.col(name))
+    )
+    table = eta.baseline_errors(
+        scored,
+        predictions=(name, on_eta_rows, "broadcast_minutes_to_arrival", "distance_speed_minutes"),
+    )
+    return [row.asDict() for row in table.collect()]
+
+
+def compare_weather(
+    train: DataFrame,
+    validation: DataFrame,
+    label: str,
+    target: str = "time",
+    switch: bool = False,
+) -> tuple[PipelineModel, PipelineModel, list[dict], list[str]]:
+    """Fit a model without and one with weather on the same rows; errors of both and baselines.
+
+    Both see only snapshots that have weather (with_weather_only), so they are scored on exactly
+    the same validation rows and the difference is the effect of the weather features alone.
+    """
+    train, validation = with_weather_only(train), with_weather_only(validation)
+    base = usable_numeric_features(train)
+    with_wx = usable_numeric_features(train, eta.NUMERIC_FEATURES + wx.WEATHER_FEATURES)
+    model_base = fit_model(train, label, base, target=target)
+    model_wx = fit_model(train, label, with_wx, target=target)
+    errors = validation_errors(
+        predict(model_base, validation, target, switch), label, "model_without_weather"
+    )
+    errors += [
+        row
+        for row in validation_errors(
+            predict(model_wx, validation, target, switch), label, "model_with_weather"
+        )
+        if row["prediction"].startswith("model_with_weather")
+    ]
+    return model_base, model_wx, errors, with_wx
+
+
+def _hadoop_fs(spark: SparkSession, path: str):
+    jvm = spark.sparkContext._jvm
+    hpath = jvm.org.apache.hadoop.fs.Path(path)
+    return hpath.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration()), hpath
+
+
+def save_model(
+    spark: SparkSession,
+    model: PipelineModel,
+    metadata: dict,
+    root: str,
+    moment: datetime,
+    extra_models: dict[str, PipelineModel] | None = None,
+) -> str:
+    """Write model and metadata under a temporary name, then rename to <root>/v=<timestamp>.
+
+    `extra_models` are saved next to `model` under their own names (for comparisons).
+    """
+    final = f"{root.rstrip('/')}/{version_dir_name(moment)}"
+    tmp = f"{root.rstrip('/')}/_tmp-{version_dir_name(moment)}"
+    model.write().overwrite().save(f"{tmp}/model")
+    for name, extra in (extra_models or {}).items():
+        extra.write().overwrite().save(f"{tmp}/{name}")
+    spark.createDataFrame([(json.dumps(metadata, default=str),)], "value string").coalesce(
+        1
+    ).write.mode("overwrite").text(f"{tmp}/metadata")
+    fs, src = _hadoop_fs(spark, tmp)
+    _, dst = _hadoop_fs(spark, final)
+    if not fs.rename(src, dst):
+        raise RuntimeError(f"could not rename {tmp} to {final}")
+    return final
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train the ETA delay model")
-    parser.add_argument("--start", required=True, help="first training day, yyyy-MM-dd")
-    parser.add_argument("--end", required=True, help="last training day, yyyy-MM-dd")
+    parser = argparse.ArgumentParser(description="Train the ETA model")
+    parser.add_argument("--start", required=True, help="first arrival day, yyyy-MM-dd")
+    parser.add_argument("--end", required=True, help="last arrival day, yyyy-MM-dd")
+    parser.add_argument("--label", choices=eta.LABELS, default="minutes_to_arrival")
+    parser.add_argument("--validation-fraction", type=float, default=0.2)
+    parser.add_argument("--input", default=lake_path("curated", "eta_training"))
     parser.add_argument("--model-root", default=model_root())
+    parser.add_argument("--weather", choices=("off", "on", "compare"), default="off")
+    parser.add_argument("--target", choices=TARGETS, default="time")
+    parser.add_argument(
+        "--near-port-switch",
+        action="store_true",
+        help="answer ships heading in close to port with distance / closing speed",
+    )
+    parser.add_argument(
+        "--test-fraction",
+        type=float,
+        default=0.0,
+        help="hold out the latest arrivals as a test period nothing is tuned on (0 = none)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
     spark = SparkSession.builder.appName("train-eta").getOrCreate()
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
     coverage = load_thresholds().window_coverage
 
-    data = load_training_data(spark, args.start, args.end)
-    # TODO(F7): split by time, not at random, so validation looks like the future.
-    train, validation = data.randomSplit([0.8, 0.2], seed=42)
-    model = fit_model(train)
-    window = residual_window(model, validation, coverage)
-    path = save_model(model, window, args.model_root, datetime.now(timezone.utc))
+    data = load_training_data(spark, args.start, args.end, args.label, args.input)
+    test, test_from = None, None
+    if args.test_fraction > 0:
+        data, test, test_from = eta.time_split(data, args.test_fraction)
+    train, validation, cutoff = eta.time_split(data, args.validation_fraction)
+    log.info(
+        "train %d rows, validation %d rows (arrivals from %s)",
+        train.count(),
+        validation.count(),
+        cutoff,
+    )
+
+    extra: dict[str, PipelineModel] = {}
+    if args.weather == "compare":
+        model_base, model, errors, numeric = compare_weather(
+            train, validation, args.label, args.target, args.near_port_switch
+        )
+        extra["model_without_weather"] = model_base
+        validation = with_weather_only(validation)
+    else:
+        candidates = eta.NUMERIC_FEATURES + (wx.WEATHER_FEATURES if args.weather == "on" else [])
+        numeric = usable_numeric_features(train, candidates)
+        model = fit_model(train, args.label, numeric, target=args.target)
+        errors = validation_errors(
+            predict(model, validation, args.target, args.near_port_switch), args.label
+        )
+    window = residual_window(
+        predict(model, validation, args.target, args.near_port_switch), args.label, coverage
+    )
+    for row in errors:
+        log.info("validation %s", row)
+    test_errors = None
+    if test is not None:
+        if args.weather == "compare":
+            test = with_weather_only(test)
+        test_errors = validation_errors(
+            predict(model, test, args.target, args.near_port_switch), args.label
+        )
+        for row in test_errors:
+            log.info("test %s", row)
+
+    metadata = {
+        "label": args.label,
+        "weather": args.weather,
+        # "residual": the model's output is a correction; add baseline() to get minutes
+        "target": args.target,
+        # true: ships heading in close to port get distance / closing speed (heading_in_close)
+        "near_port_switch": {
+            "max_minutes": SWITCH_MAX_MINUTES,
+            "min_closing_kn": SWITCH_MIN_CLOSING_KN,
+        }
+        if args.near_port_switch
+        else None,
+        "numeric_features": numeric,
+        "categorical_features": eta.CATEGORICAL_FEATURES,
+        "coverage": coverage,
+        "residual_window_min": window,
+        "train_days": [args.start, args.end],
+        "validation_from": cutoff,
+        "validation_errors": errors,
+        "test_from": test_from,
+        "test_errors": test_errors,
+    }
+    path = save_model(
+        spark, model, metadata, args.model_root, datetime.now(timezone.utc), extra or None
+    )
     log.info("saved model to %s", path)
+    spark.stop()
 
 
 if __name__ == "__main__":

@@ -1,9 +1,13 @@
 """DMA landing CSVs -> Esbjerg rows in the standardized lake zone, bad rows to quarantine.
 
     in   /lake/landing/dma/day=<day>/aisdk-<day>.csv              scripts/load_dma.py
-    out  /lake/standardized/ais_positions/source=dma/day=<day>/    Parquet, STANDARDIZED_SCHEMA
-         /lake/quarantine/ais_positions/source=dma/day=<day>/      the same, plus reject_reason
-         /lake/standardized/_loads/source=dma/day=<day>/           JSON, one line: the load log
+    out  /lake/standardized/ais_positions/source=<src>/day=<day>/  Parquet, STANDARDIZED_SCHEMA
+         /lake/quarantine/ais_positions/source=<src>/day=<day>/    the same, plus reject_reason
+         /lake/standardized/_loads/source=<src>/day=<day>/         JSON, one line: the load log
+
+--box port (default) keeps the rows in the port's bbox and writes source=dma. --box history
+keeps the rows in its wider history_bbox (config/ports.yaml) and writes source=dma_history, for
+the ETA model's longer lead times; the arrivals analysis keeps reading source=dma.
 
 The schema is exactly the one of the October files (common/esbjerg_r1.py), so the arrivals
 analysis reads these days unchanged. The rules are in common/dma.py: the port's rows are picked
@@ -33,7 +37,8 @@ from common import dma
 from common import esbjerg_r1 as r1
 from common.config import get_port, lake_path, load_ports
 
-SOURCE = "dma"
+# --box -> the source folder it writes
+SOURCES = {"port": "dma", "history": "dma_history"}
 EXIT_MISSING = 3
 
 
@@ -41,8 +46,8 @@ def landing_file(landing: str, day: str) -> str:
     return f"{landing.rstrip('/')}/day={day}/aisdk-{day}.csv"
 
 
-def load_log_path(day: str) -> str:
-    return lake_path("standardized", f"_loads/source={SOURCE}/day={day}")
+def load_log_path(day: str, source: str = "dma") -> str:
+    return lake_path("standardized", f"_loads/source={source}/day={day}")
 
 
 def _fs(spark: SparkSession, path: str):
@@ -94,7 +99,9 @@ def shuffle_metrics(spark: SparkSession, group: str) -> dict | None:
     return {k: sum(int(s.get(k, 0)) for s in stages) for k in keys}
 
 
-def clean_day(spark: SparkSession, landing: str, day: str, box, run_id: str) -> dict:
+def clean_day(
+    spark: SparkSession, landing: str, day: str, box, run_id: str, source: str = "dma"
+) -> dict:
     t0 = time.time()
     group = f"clean-dma-{day}-{run_id}"
     spark.sparkContext.setJobGroup(group, f"clean DMA {day}")
@@ -111,7 +118,7 @@ def clean_day(spark: SparkSession, landing: str, day: str, box, run_id: str) -> 
     typed = dma.standardize(dma.port_rows(cand)).persist(StorageLevel.MEMORY_AND_DISK)
     port_rows = typed.count()
     std, quar = r1.split_rejects(typed)
-    std_path, quar_path = r1.standardized_path(SOURCE), r1.quarantine_path(SOURCE)
+    std_path, quar_path = r1.standardized_path(source), r1.quarantine_path(source)
     r1.replace_day_partitions(spark, std, std_path, [day])
     r1.replace_day_partitions(spark, quar, quar_path, [day])
     typed.unpersist()
@@ -143,7 +150,7 @@ def clean_day(spark: SparkSession, landing: str, day: str, box, run_id: str) -> 
     seconds = round(time.time() - t0, 1)
     log = {
         "day": day,
-        "source": SOURCE,
+        "source": source,
         "run_id": run_id,
         "landing_file": path,
         "landing_bytes": file_size(spark, path),
@@ -171,7 +178,7 @@ def clean_day(spark: SparkSession, landing: str, day: str, box, run_id: str) -> 
     log["balanced"] = port_rows == log["rows_kept"] + log["rows_quarantined"]
     spark.createDataFrame([(json.dumps(log),)], "value string").coalesce(1).write.mode(
         "overwrite"
-    ).text(load_log_path(day))
+    ).text(load_log_path(day, source))
     spark.sparkContext.setJobGroup("", "")
     return log
 
@@ -186,6 +193,7 @@ def main() -> None:
     p.add_argument("--to", dest="end", type=date.fromisoformat, help="inclusive, default --from")
     p.add_argument("--landing", default=lake_path("landing", "dma"))
     p.add_argument("--port", default="dkebj", help="port id in config/ports.yaml")
+    p.add_argument("--box", choices=tuple(SOURCES), default="port", help="bbox or history_bbox")
     p.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     args = p.parse_args()
     end = args.end or args.start
@@ -194,8 +202,10 @@ def main() -> None:
 
     spark = SparkSession.builder.appName("clean-dma").getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")
-    box = get_port(load_ports(), args.port).bbox
-    print(f"[clean-dma] port {args.port} box {box}", flush=True)
+    port = get_port(load_ports(), args.port)
+    box = port.bbox if args.box == "port" else port.history_bbox
+    source = SOURCES[args.box]
+    print(f"[clean-dma] port {args.port} box {args.box} {box} -> source={source}", flush=True)
 
     missing, failed = [], []
     for day in days_between(args.start, end):
@@ -204,7 +214,7 @@ def main() -> None:
             missing.append(day)
             continue
         try:
-            log = clean_day(spark, args.landing, day, box, args.run_id)
+            log = clean_day(spark, args.landing, day, box, args.run_id, source)
         except Exception as exc:  # one bad day must not stop the others
             print(f"[clean-dma] {day} FAILED {exc}", flush=True)
             failed.append(day)
