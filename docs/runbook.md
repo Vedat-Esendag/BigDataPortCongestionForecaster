@@ -180,17 +180,19 @@ It must exist (type `Opaque`). Without it the producer pod shows `CreateContaine
 ## 3. Failure tests
 
 Run them while the 20 position and 6 static test rows are still in the lake, so before step 4.
-Each one restarts a service, so follow the disk rule and tell the group. How each test was
+Each one restarts a service, so follow the disk rule and tell the group. The tests of 5 Dec also
+stopped at 90 % root disk used (19.58 GiB free), well before the 1.5 GiB of the disk rule, because
+the node was at 88 % and the kubelet's image clean-up no longer freed anything. How each test was
 measured, the timelines and results, and how to repeat them: [failure-tests.md](failure-tests.md).
 In short:
 
 | Test | Command | Success | Run on school |
 |---|---|---|---|
-| Recorder restart | `kubectl -n bd-gr-05 delete pod kafka-to-lake-ais-position-0` (the executor goes with it), then the lake check below | the next batch starts at the previous batch's end offsets; `duplicates 0`, `gaps 0` | 29 Nov: no gap, no duplicates, 0 restarts ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)) |
+| Recorder restart | `kubectl -n bd-gr-05 delete pod kafka-to-lake-ais-position-0` (the executor goes with it), then the lake check below | the next batch starts at the previous batch's end offsets; `duplicates 0`, `gaps 0` | 29 Nov, by an apply of `infra/k8s/spark/school` rather than a pod delete: the next batch started at the last batch's end offsets, no gap, no duplicates, 0 restarts ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)). The lake check was not run then |
 | Kafka restart | none of its own: on 29 Nov it came with the apply of the #18 Kafka change | the producer keeps producing, the recorders' batches stay back to back | 29 Nov: down 26 s, no gap |
 | API pod | `kubectl -n bd-gr-05 delete pod <one of the 2 api pods>` | `GET /api/ready` through the dashboard stays 200 | 5 Dec: 81 of 81 requests 200, the new pod Ready in 12 s |
 | Schema Registry restart | `kubectl -n bd-gr-05 delete pod -l app.kubernetes.io/name=schema-registry` | `GET /subjects` gives the same subjects and ids afterwards | 5 Dec: about 34 s without an endpoint; the same 14 subject versions and ids |
-| `cassandra-0` restart | `kubectl -n bd-gr-05 delete pod cassandra-0` | back on claim `data-cassandra-0`; the API serves the same visits | 5 Dec: Cassandra 41 s without an endpoint, the API 61 s without data; the same 2,232 visits |
+| `cassandra-0` restart | `kubectl -n bd-gr-05 delete pod cassandra-0` | back on claim `data-cassandra-0`; the API serves the same visits | 5 Dec: Cassandra 41 s without an endpoint, the API about 60 s without data; the same 2,232 visits |
 | HDFS namenode restart | `kubectl -n bd-gr-05 delete pod hdfs-namenode-0`, with the checks in [failure-tests.md](failure-tests.md#hdfs-namenode-not-run-on-purpose) | the lake zones unchanged, the recorders' batches back to back | not run, on purpose: the highest risk to the lake and to all 4 recorders |
 | HDFS restart script | `make k8s-test-hdfs` (HDFS down 1 to 2 min) | ends `HDFS keeps its data across pod restarts.` | not run on school ([failure-tests.md](failure-tests.md#make-k8s-test-hdfs-not-run-on-school)) |
 | ksqlDB restart | `make k8s-test-ksqldb` (ksqlDB down about 30 s). It writes: it sends two test rows to `ais.history.raw` (`infra/k8s/test-ksqldb-restart.sh`, `send_row`), which ksqlDB copies to `ais.history.position`; the analysis does not read either topic | ends `ksqlDB keeps its queries across a pod restart, with no row lost or repeated.` | passed locally (#19) |

@@ -45,10 +45,15 @@ gate the disk was between 88.48 % and 88.64 % used. The node's image list shows 
 `pf/api:87d8276` as not listed. The new pod's events can: every replaced pod logged
 `already present on machine`.
 
-**Before the tests** (4 Dec): `make k8s-health GAP=60` at 23:35:51 and 23:36:51 gave 38 OK,
-0 WARN, 0 FAIL. At 23:38:34 three orphaned `hdfs dfs` client JVMs were stopped in the namenode
-container (see [Operational risk](#operational-risk-on-a-shared-cluster-the-nodes-root-disk)),
-and at 23:39 the health check again gave 38 OK, 0 WARN, 0 FAIL.
+**Before the tests** (4 Dec): one `make k8s-health GAP=60` run, with rounds at 23:35:51 and
+23:36:51, gave 38 OK, 0 WARN, 0 FAIL. At 23:38:34 three orphaned `hdfs dfs` client JVMs in the
+`hdfs-namenode-0` container were stopped with SIGTERM, to give the namenode its memory back:
+process 4570, `-ls -R -h /lake/raw` (started 30 Nov 12:01:54), and processes 9271 and 9317, `-cat`
+of the 27 Nov DMA CSV (started 1 Dec 17:14:15 and 17:14:25). The NameNode process (PID 59) was not
+touched. The container's memory went from 699,523,072 B to 387,051,520 B of its 1,073,741,824 B
+limit. A second health run (rounds at 23:38:59 and 23:39:59) again gave 38 OK, 0 WARN, 0 FAIL.
+The health times in the tables below are when `make k8s-health` started; its first round runs a
+few seconds later.
 
 The commands, shortened from the test scripts (bash, from a checkout of main):
 
@@ -60,7 +65,10 @@ make k8s-health GAP=90 > health-before.txt
 
 kubectl port-forward svc/dashboard 18080:8080 &
 while :; do echo "$(date -u +%T) $(curl -s -o /dev/null -m 3 -w '%{http_code} %{time_total}' http://localhost:18080/api/ready)"; sleep 1; done > loop.log &
-while :; do echo "$(date -u +%T) $(kubectl get endpoints api -o jsonpath='{.subsets[*].addresses[*].ip}')"; sleep 1; done > ep.log &
+while :; do echo "$(date -u +%T) ready=[$(kubectl get endpoints api -o jsonpath='{.subsets[*].addresses[*].ip}')] notready=[$(kubectl get endpoints api -o jsonpath='{.subsets[*].notReadyAddresses[*].ip}')]"; sleep 1; done > ep.log &
+# test 4 also: one API pod directly, not through the Service
+kubectl port-forward deploy/api 18000:8000 &
+while :; do echo "$(date -u +%T) $(curl -s -o /dev/null -m 3 -w '%{http_code}' http://localhost:18000/ready)"; sleep 1; done > loop-pod.log &
 
 kubectl delete pod/api-7bdfd9f989-bsmc4                # test 1
 kubectl delete pod schema-registry-79b556b667-txvxj    # test 2
@@ -73,17 +81,23 @@ make k8s-health GAP=90 > health-after.txt
 
 | Test | What was done | Outage (measured) | Data check | Health before / after | Result |
 |---|---|---|---|---|---|
-| Recorder restart, 29 Nov | an apply of `infra/k8s/spark/school` at 15:22:20 replaced both recorders (`ais.position`, `ais.static`), driver and executor | rollouts done 15:22:36, executors Running 15:22:51 | the first batch after the restart started at the last batch's end offsets, the next ones back to back: no gap, no duplicates | checked by hand (`make k8s-health` did not exist yet): 0 restarts, 0 ERROR or Exception in the new pods | PASS |
+| Recorder restart, 29 Nov | an apply of `infra/k8s/spark/school` at 15:22:20 replaced both recorders (`ais.position`, `ais.static`), driver and executor | apply 15:22:20 to executors Running 15:22:51: 31 s (rollouts done 15:22:36) | the first batch after the restart started at the last batch's end offsets, the next ones back to back: no gap, no duplicates | checked by hand (`make k8s-health` did not exist yet): 0 restarts, 0 ERROR or Exception in the new pods | PASS |
 | Kafka restart, 29 Nov | an apply of the #18 change to StatefulSet `kafka` at 15:05:57 | `kafka-0` down 26 s (Ready 15:06:23) | the recorders' batches back to back through the outage; the producer kept producing, no `delivery failed` | checked by hand: 0 restarts, only `kafka-0` new | PASS |
 | API pod (test 1), 5 Dec | deleted 1 of the 2 API pods | none: 81 of 81 requests answered 200; the replacement was Ready 12 s after scheduling | no state to lose | 38 OK, 0 WARN, 0 FAIL both times | PASS |
-| Schema Registry (test 2), 5 Dec | deleted its one pod | about 34 s with no endpoint (00:16:28 to 00:17:01) | the same 14 subject versions, ids 1 to 12 and BACKWARD (`diff` empty); producer +23 / +3 messages, 0 delivery failures; 3 connectors RUNNING | 38 OK, 0 WARN, 0 FAIL both times | PASS |
-| `cassandra-0` (test 4), 5 Dec | deleted the pod of the one-replica StatefulSet | Cassandra 41 s with no endpoint; the API served no data for 61 s (01:03:34 to 01:04:33) | 2,232 visits before and after, the same per month (`diff` empty) | 38 OK, 0 WARN, 0 FAIL both times | PASS |
+| Schema Registry (test 2), 5 Dec | deleted its one pod | about 34 s with no endpoint (first empty at 00:16:28, back at 00:17:02) | the same 14 subject versions, ids 1 to 12 and BACKWARD (`diff` empty); producer +23 / +3 messages, 0 delivery failures; 3 connectors RUNNING | 38 OK, 0 WARN, 0 FAIL both times | PASS |
+| `cassandra-0` (test 4), 5 Dec | deleted the pod of the one-replica StatefulSet | Cassandra 41 s with no endpoint; the API served no data for about 60 s (first 503 at 01:03:34, 200 again at 01:04:34) | 2,232 visits before and after, the same count per month (`diff` empty) | 38 OK, 0 WARN, 0 FAIL both times | PASS |
 | HDFS namenode | not run on purpose ([below](#hdfs-namenode-not-run-on-purpose)) | | | | not run |
 | HDFS restart script, `make k8s-test-hdfs` | not run on school ([below](#make-k8s-test-hdfs-not-run-on-school)) | | | | not run |
 
 Every replaced pod came back with 0 restarts, and no other pod restarted. Test 3 restarted
 nothing; its results are under
 [Scalability](#scalability-clean-dma-with-1-2-and-3-executors-test-3).
+
+**Not tested on school:** the HDFS namenode (on purpose, below) and datanode, `make k8s-test-hdfs`,
+ksqlDB (its restart test passed locally, #19), Kafka Connect, the producer, the dashboard, a fresh
+`lake-check` run, a hard crash (every test was a graceful stop: a pod delete with SIGTERM, and
+Cassandra's drain, or a rolling apply; no SIGKILL or out-of-memory kill), and a node failure,
+which a one-node cluster can't show.
 
 ## Recorders and Kafka, 29 Nov
 
@@ -121,7 +135,7 @@ not.
 | 23:58:39 | Health before (`GAP=90`): 38 OK, 0 WARN, 0 FAIL |
 | 5 Dec 00:00:35 | Request loop starts; Service `api` has 2 ready IPs |
 | 00:00:50 | `kubectl delete pod/api-7bdfd9f989-bsmc4`. Replacement `api-7bdfd9f989-ng2mn` created and scheduled. Service `api` down to 1 ready IP (10.1.7.144) |
-| 00:00:51 | Old pod gone. New pod started, image `already present on machine` (no pull); its IP 10.1.7.88 listed as not ready |
+| 00:00:51 | Old pod gone. New pod started, image `already present on machine` (no pull; the pod's events); its IP 10.1.7.88 listed as not ready |
 | 00:01:02 | New pod Ready, 12 s after scheduling; Service `api` back to 2 ready IPs |
 | 00:02:02 | Request loop ends: 81 requests, 81 x 200, 0 errors |
 | 00:02:05 | Health after: 38 OK, 0 WARN, 0 FAIL. Both API pods 0 restarts |
@@ -135,30 +149,36 @@ Schema Registry is a Deployment with one replica and no volume. Its schemas live
 topic `_schemas`, which the new pod reads at start. In steady state nothing in the data path
 calls it: the recorders decode with the `.avsc` files ([decisions.md](decisions.md), item 1),
 and the producer and the 3 weather connectors use the latest schema version
-(`use.latest.version`), which their Schema Registry clients cache by default after the first
-look-up.
+(`use.latest.version`). By the client libraries' code, as read for the test plan, both keep that
+version after the first look-up with no expiry (confluent-kafka 2.16.0 in the producer; the Connect
+Avro converter's `latest.cache.ttl.sec` default of -1); the test checks the outcome, not the
+cache.
 
 | Time | What happened |
 |---|---|
 | 00:14:17 | Gate: root disk 22.42 GiB free, 88.55 % used; no one-off driver, no active Job |
 | 00:14:19 | Health before: 38 OK, 0 WARN, 0 FAIL |
 | 00:16:15 | Before: 12 subjects, 14 subject versions, ids 1 to 12, compatibility BACKWARD. Producer 46,712 (`ais.position`) / 13,911 (`ais.static`) sent, 1 reconnect, `/ready` 200. Connectors `dmi-wind-dkebj-06080`, `open-meteo-marine-dkebj`, `open-meteo-wind-dkebj` RUNNING, each with 1 task RUNNING |
-| 00:16:27 | `kubectl delete pod schema-registry-79b556b667-txvxj`. Replacement `schema-registry-79b556b667-8j2ws` scheduled, image `already present on machine` |
-| 00:16:28 | Service `schema-registry` has no endpoint |
-| 00:16:29 | Old pod gone; init container `wait-for-kafka` done |
+| 00:16:27 | `kubectl delete pod schema-registry-79b556b667-txvxj`. Replacement `schema-registry-79b556b667-8j2ws` scheduled |
+| 00:16:28 | Service `schema-registry` has no endpoint. Image `already present on machine` (init container) |
+| 00:16:29 | Old pod gone; init container `wait-for-kafka` done; image `already present on machine` (main container) |
 | 00:16:41, 00:16:52 | Two readiness probes fail during start-up (connection refused, then a timeout); no restart |
 | 00:16:52.5 | REST server started |
-| 00:17:01 | Ready, 34 s after scheduling; the Service has its endpoint again after about 34 s without one |
+| 00:17:01 | Ready, 34 s after scheduling |
+| 00:17:02 | The Service has its endpoint again, after about 34 s without one |
 | 00:19:12 | Health after: 38 OK, 0 WARN, 0 FAIL; no pod with a restart |
 
 After the restart:
 - The same 14 subject versions, the same ids and BACKWARD: the `diff` of the before and after
   snapshots is empty.
-- Two minutes later the producer was at 46,735 / 13,914 (+23 / +3), still 1 reconnect, `/ready`
-  200, and its log had 0 `delivery failed` lines. The 3 connectors and their tasks were RUNNING.
-- 0 error lines in the ksqlDB and Kafka Connect logs of the last 10 min. The new Schema Registry's
-  log has one `Broken pipe` exception at 00:16:53: the readiness probe that timed out at 00:16:52
-  had closed its connection.
+- The producer's counters, read at 00:16:15 and again about 00:19:07 (two minutes after the
+  restart), went from 46,712 / 13,911 to 46,735 / 13,914 (+23 / +3), still 1 reconnect,
+  `/ready` 200, and its log had 0 `delivery failed` lines. The counters cover that whole span;
+  the 34 s gap was not counted on its own. The 3 connectors and their tasks were RUNNING.
+- 0 error lines in the ksqlDB and Kafka Connect logs of the last 10 min. In the new Schema
+  Registry's log, 12 lines match `error` or `exception`: one `Broken pipe` stack trace at
+  00:16:53 (the readiness probe that timed out at 00:16:52 had closed its connection), and
+  configuration and INFO lines such as `error=0`.
 
 Result: PASS. Undo not needed.
 
@@ -188,13 +208,13 @@ restarted.
 | 01:04:34 | 200 again; Service `api` has 1 pod, and 2 at 01:04:43 |
 | 01:06:37 | Health after: 38 OK, 0 WARN, 0 FAIL; no pod with a restart |
 
-- Through the dashboard the API served no data for 61 s, 21 s of them after `cassandra-0` was
-  Ready. Most likely the Cassandra driver in the API waited before it tried the restarted host
+- Through the dashboard the API served no data for about 60 s (first 503 at 01:03:34, 200 again
+  at 01:04:34), 21 s of them after `cassandra-0` was Ready. Most likely the Cassandra driver in the API waited before it tried the restarted host
   again; that wait was not measured on its own. On one API pod directly (`/ready` through a
   port-forward to `deploy/api`): 55 x 503 up to 01:04:33, then 200. 126 x 200 through the
   dashboard in all.
 - Neither API pod restarted.
-- After: 2,232 visits, the same per month (`diff` empty).
+- After: 2,232 visits, the same count per month (`diff` empty).
 
 Result: PASS. Undo not needed. It also shows that the 2 API replicas don't help when the one store
 behind them is down.
@@ -281,7 +301,8 @@ the start of the Job, the driver and the executors.
   distinct MMSI and `balanced: true` equal the real lake's load log for that day (written on
   30 Nov by run `20261130T172028Z`). Each day's log names the run's executor count (1, 2 or 3).
   Spill was 0 except on one day with 2 executors (2026-08-04, 42,591,021 B). Output: x1
-  65,352,817 B, x2 65,352,819 B, x3 65,352,812 B, 30 files each.
+  65,352,817 B, x2 65,352,819 B, x3 65,352,812 B, 30 files each. The counts match; the Parquet
+  bytes differ by up to 7 B, which was not looked into.
 - **The real lake was not touched.** Its 21 folders of that week kept their modification times,
   and `/lake/standardized` (362 files, 893,647,599 B), `/lake/quarantine` (122 files,
   354,940,549 B) and `/lake/landing/dma` (119 files, 406,778,356,679 B) were unchanged.
@@ -298,8 +319,9 @@ the start of the Job, the driver and the executors.
 (874 / 406).
 
 **Against 30 Nov.** The same-day 2-executor run (445.0 s of per-day work, 8:22 for the Job) is
-within 4 % of the 30 Nov 2-executor run of the same week (461.8 s, 8:38;
-[dma-august-to-november.md](dma-august-to-november.md), chunk 08-01 to 08-07). That run used
+within 4 % of the 30 Nov 2-executor run of the same week: 461.8 s of per-day work (the sum of
+the seven load logs of run `20261130T172028Z` in the real lake, 86.7 + 68.7 + 79.0 + 72.4 + 54.1 +
+52.4 + 48.5 s) and 8:38 for the chunk ([dma-august-to-november.md](dma-august-to-november.md)). That run used
 `spark-jobs:91da1bd`; `clean_dma.py` and the modules it imports are the same in `91da1bd` and
 `1d621a9` (`git diff 91da1bd 1d621a9 -- spark/jobs/clean_dma.py spark/common` only adds
 `spark/common/visits.py`, which it doesn't import). So that night was not an unusual one for
@@ -340,8 +362,9 @@ School gives us one node, and every store keeps one copy:
 Kafka, Schema Registry, the namenode, the datanode and Cassandra each run one replica; the API
 runs 2.
 
-So what the tests show is **fast recovery without data loss when a process or pod dies, not
-redundancy**. Losing the node or its disks loses the data. Three copies on the same node and the
+So what the tests show is **fast recovery without data loss when a pod is stopped and replaced,
+not redundancy**. Every test was a graceful stop; a hard crash and a node failure were not
+tested. Losing the node or its disks loses the data. Three copies on the same node and the
 same disk would be lost together, so they would buy nothing against that, and they would take
 three times the datanode CPU, memory and disk from the other groups on the node
 (`infra/k8s/components/hdfs-replicated/kustomization.yaml`). A node failure can't be shown on a
@@ -350,14 +373,16 @@ one-node cluster at all ([spark-milestones.md](spark-milestones.md), S3).
 What restarts by itself:
 - A deleted or failed pod is replaced by its Deployment or StatefulSet, and a crashed container
   is restarted in its pod.
-- A StatefulSet's new pod gets the same claim, so Kafka, HDFS and Cassandra start on their own
-  data: `cassandra-0` came back on `data-cassandra-0` with the same 2,232 visits.
+- A StatefulSet's new pod gets the same claim, so it starts on its own data: Kafka on 29 Nov
+  (26 s, no gap) and `cassandra-0` on 5 Dec (back on `data-cassandra-0` with the same 2,232
+  visits). The namenode and datanode are StatefulSets with claims too, so they are built the same
+  way, but they were not restart-tested.
 - The parts without a volume read their state back: Schema Registry from the topic `_schemas`
   (same subjects and ids), the recorders from their checkpoints in HDFS (next batch at the last
   batch's end offsets).
 - Measured: API pod Ready 12 s after scheduling, with no outage thanks to the second replica;
   Schema Registry about 34 s without an endpoint; Cassandra 41 s without an endpoint and the API
-  61 s without data; Kafka down 26 s.
+  about 60 s without data; Kafka down 26 s.
 
 What production would need:
 - **3 nodes**, so that copies land on different machines.
@@ -404,8 +429,8 @@ every group on the node (232 pods at 4 Dec 23:58).
   almost all container logs, which the kubelet caps at 10 MiB x 5 files per container. All 14 of
   our claims are on `hostpath-custom` (the `/data` disk), none on the root disk.
 - **Other namespaces.** In those 332 s Prometheus in the namespace `observability` grew by
-  57.7 MiB. Its emptyDir on the root disk held 6.11 GiB (running since 29 Nov 16:24, about 1.1 GiB
-  a day on average). Another 22.1 MiB of the loss was outside any pod's ephemeral storage. That is
+  57.7 MiB. Its pod's ephemeral storage, almost all an emptyDir on the root disk, was 5.91 GiB at
+  23:58:52 and 5.97 GiB at 00:04:24 (running since 29 Nov 16:24, about 1.1 GiB a day on average). Another 22.1 MiB of the loss was outside any pod's ephemeral storage. That is
   consistent with writes to the 161 volumes of storage class `microk8s-hostpath`, which live under
   `/var/snap/microk8s/common/default-storage` on the root disk and which the kubelet doesn't
   measure. They belong to personal and other groups' namespaces (18 each in two personal
@@ -421,18 +446,18 @@ every group on the node (232 pods at 4 Dec 23:58).
   (`evictionHard nodefs.available: 1Gi`). From 22.51 GiB free at 5 Dec 00:04 that is about 3.1
   days: around **8 Dec 03:00 UTC, before the 9 Dec deadline**, unless the other namespaces stop
   growing or clean up. 90 % used (19.58 GiB free, the stop line of these tests) was about 10 h
-  away at that rate, from 5 Dec 00:04. The node had DiskPressure True until 30 Nov 09:23:34.
+  away at that rate, from 5 Dec 00:04. The node's DiskPressure condition last changed (to False)
+  on 30 Nov 09:23:34.
 
 What we did about it:
 - **The 90 % stop rule** for every test (above), checked right before each test and each scale
   run.
 - **Cached images only.** Every restart in these tests reused an image already on the node (the
-  pods' events) and added well under 1 MiB of root disk. The scale runs showed no sign of a pull.
-- **Three orphaned `hdfs dfs` client JVMs** in the `hdfs-namenode-0` container were stopped with
-  SIGTERM on 4 Dec at 23:38:34: process 4570, `-ls -R -h /lake/raw` (started 30 Nov 12:01:54), and
-  processes 9271 and 9317, `-cat` of the 27 Nov DMA CSV (started 1 Dec 17:14:15 and 17:14:25). The
-  NameNode process (PID 59) was not touched. The container's memory went from 699,523,072 B to
-  387,051,520 B of its 1,073,741,824 B limit. Health before and after: 38 OK, 0 WARN, 0 FAIL.
+  pods' events), so nothing was downloaded. A restarted pod's own root-disk use, mostly container
+  logs and its writable layer, is small: 0.6 MiB per API pod, 13 MiB for Schema Registry and
+  28 MiB for Cassandra on 3 Dec (read for the test plan); 2.1 MiB per API pod, 19.2 MiB for Schema
+  Registry and 45.1 MiB for `cassandra-0` on 4 Dec at 23:58 (stats summary). The scale runs
+  showed no sign of a pull.
 
 ## How to repeat a test
 
@@ -508,4 +533,25 @@ kubectl delete job clean-dma-scale-x$N
 ```
 
 `/scratch/scale-test` must exist first, owned by `spark` (the job runs as `spark` and `/` is
-`hadoop`, mode 755), and be deleted at the end: it holds only this test's output.
+`hadoop`, mode 755), and be deleted at the end: it holds only this test's output. Through WebHDFS
+on a port-forward, so no JVM starts in the namenode container, as the test did:
+
+```bash
+kubectl port-forward pod/hdfs-namenode-0 19870:9870 &
+W=http://localhost:19870/webhdfs/v1
+curl -s -X PUT "$W/scratch/scale-test?op=MKDIRS&user.name=hadoop"                # {"boolean":true}
+curl -s -X PUT "$W/scratch/scale-test?op=SETOWNER&owner=spark&user.name=hadoop"
+curl -s "$W/scratch/scale-test?op=GETFILESTATUS" | jq -r .FileStatus.owner         # spark
+
+# before and after the runs: the real lake must not change
+for z in /lake/standardized /lake/quarantine /lake/landing/dma; do
+  curl -s "$W$z?op=GETCONTENTSUMMARY" | jq -c "{zone: \"$z\", files: .ContentSummary.fileCount, bytes: .ContentSummary.length}"
+done
+for z in standardized/ais_positions/source=dma quarantine/ais_positions/source=dma standardized/_loads/source=dma; do
+  curl -s "$W/lake/$z?op=LISTSTATUS" |
+    jq -r '.FileStatuses.FileStatus[] | select(.pathSuffix | test("^day=2026-08-0[1-7]$")) | "\(.pathSuffix) \(.modificationTime)"'
+done
+
+# at the end
+curl -s -X DELETE "$W/scratch?op=DELETE&recursive=true&user.name=hadoop"          # {"boolean":true}
+```

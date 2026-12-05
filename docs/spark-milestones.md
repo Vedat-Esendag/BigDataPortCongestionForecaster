@@ -10,7 +10,7 @@ Each milestone: plan, implement, show real output, review, commit.
 | S1b | Spark running as pods on local Kubernetes (OrbStack) | Done, commit `ce76738` |
 | S2 | Kafka-to-HDFS streaming job | Done, commit `0ea7e5a` |
 | S3a | School setup built and rehearsed locally | Done |
-| S3b | Run on the school cluster | Running; restart test open |
+| S3b | Run on the school cluster | Running; restarted on 29 Nov with no gap and no duplicates ([failure-tests.md](failure-tests.md)) |
 | S4 | Cleaning (F4): raw to standardized and quarantine | Planned |
 | S5 | DMA history into the lake, filtered to Esbjerg | Planned |
 | R1 | The October Esbjerg waiting analysis rebuilt in Spark, compared event by event | Done, not committed |
