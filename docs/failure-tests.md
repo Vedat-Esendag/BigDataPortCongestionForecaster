@@ -376,7 +376,7 @@ What restarts by itself:
 - A StatefulSet's new pod gets the same claim, so it starts on its own data: Kafka on 29 Nov
   (26 s, no gap) and `cassandra-0` on 5 Dec (back on `data-cassandra-0` with the same 2,232
   visits). The namenode and datanode are StatefulSets with claims too, so they are built the same
-  way, but they were not restart-tested.
+  way, but they were not restart-tested on school (a datanode was, locally: the demo below).
 - The parts without a volume read their state back: Schema Registry from the topic `_schemas`
   (same subjects and ids), the recorders from their checkpoints in HDFS (next batch at the last
   batch's end offsets).
@@ -403,9 +403,234 @@ the cluster.
 **The only real redundancy is the API's 2 replicas.** Test 1 lost one of them with 0 failed
 requests of 81. Test 4 shows the limit: both depend on the one Cassandra.
 
-`infra/k8s/components/hdfs-replicated` (3 datanodes, replication 3) exists, but no overlay uses
-it. The local three-copy demo that #24 asks for (write a file, delete one of three datanodes,
-read the file back) was **not done**.
+### Local demo: three copies and a lost datanode (OrbStack, 5 Dec)
+
+What #24 asks for, shown on the laptop and not on school: with three copies, a file stays
+readable when one of three datanodes goes. It ran on the local OrbStack cluster
+(`--context orbstack`, the rehearsal's namespace `bd-gr-05`), from main at `108fcbf` with the
+overlay `infra/k8s/spark/rehearsal/hdfs-replicated`: the rehearsal's HDFS plus
+`infra/k8s/components/hdfs-replicated`. Rendered, it differs from the rehearsal's HDFS only in
+`replicas: 3` for the datanodes and `dfs.replication` `"3"`. Everything runs on OrbStack's one
+node and one disk, so this shows that HDFS keeps serving a file with a datanode gone, not that
+the data would outlive the node (above). Times are UTC. The commands below are as run, written
+with the two shorthands set here; the outputs are real and cut where marked.
+
+```bash
+K="kubectl --context orbstack -n bd-gr-05"   # bash: zsh does not split $K
+NN="$K exec hdfs-namenode-0 -c namenode --"
+```
+
+**Deploy.** The rehearsal's HDFS on OrbStack was still the version without volumes, and empty
+(`hdfs dfs -count -q /`: 1 folder, 0 files). Kubernetes can't add volume claims to a StatefulSet,
+so both StatefulSets were deleted first, as `infra/k8s/base/hdfs/namenode-statefulset.yaml` says:
+
+```bash
+$K delete statefulset hdfs-namenode hdfs-datanode
+kubectl --context orbstack apply -k infra/k8s/spark/rehearsal/hdfs-replicated
+$K rollout status statefulset/hdfs-namenode statefulset/hdfs-datanode --timeout=5m
+$K get pods -o wide -l 'app.kubernetes.io/name in (hdfs-namenode,hdfs-datanode)'
+$NN hdfs getconf -confKey dfs.replication
+```
+
+```text
+NAME              READY   STATUS    RESTARTS   AGE   IP               NODE       NOMINATED NODE   READINESS GATES
+hdfs-datanode-0   1/1     Running   0          97s   192.168.194.29   orbstack   <none>           <none>
+hdfs-datanode-1   1/1     Running   0          57s   192.168.194.32   orbstack   <none>           <none>
+hdfs-datanode-2   1/1     Running   0          29s   192.168.194.34   orbstack   <none>           <none>
+hdfs-namenode-0   1/1     Running   0          97s   192.168.194.30   orbstack   <none>           <none>
+3
+```
+
+All three Ready at 04:05:23, 99 s after the apply, each on its own claim
+(`data-dir-hdfs-datanode-0` to `-2`, 10Gi, `local-path`). `hdfs dfsadmin -report -live`:
+`Live datanodes (3)`. The `hdfs-init` Job created the lake folders.
+
+**Write a file and count its copies.** 32 MiB of random bytes, written from the namenode
+container at 04:05:45:
+
+```bash
+$NN sh -c 'head -c 33554432 /dev/urandom > /tmp/ha-demo.bin && sha256sum /tmp/ha-demo.bin'
+$NN hdfs dfs -mkdir -p /ha-demo
+$NN hdfs dfs -put /tmp/ha-demo.bin /ha-demo/ha-demo.bin
+$NN hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations
+```
+
+```text
+ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  /tmp/ha-demo.bin
+
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.32:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Under-replicated blocks:	0 (0.0 %)
+ Default replication factor:	3
+ Average block replication:	3.0
+ Missing replicas:		0 (0.0 %)
+(fsck output cut to these lines)
+```
+
+One block, three copies, one on each datanode. Each datanode's claim holds the block file:
+
+```bash
+for i in 0 1 2; do $K exec hdfs-datanode-$i -c datanode -- sh -c 'find /hadoop/dfs/data -name blk_1073741825 -exec ls -l {} \;'; done
+```
+
+```text
+-rw-r--r-- 1 hadoop users 33554432 Dec  5 04:05 /hadoop/dfs/data/current/BP-836896831-192.168.194.30-1796443436016/current/finalized/subdir0/subdir0/blk_1073741825
+(the same line on all three)
+```
+
+**A. Delete one datanode pod.** The test #24 describes:
+
+```bash
+$K delete pod hdfs-datanode-1
+$K get pods -o wide -l app.kubernetes.io/name=hdfs-datanode
+$NN sh -c 'hdfs dfs -cat /ha-demo/ha-demo.bin | sha256sum'
+$K rollout status statefulset/hdfs-datanode --timeout=3m
+$NN hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations
+```
+
+| Time | What happened |
+|---|---|
+| 04:06:14 | `$K delete pod hdfs-datanode-1`; it returns when the old pod is gone |
+| 04:06:16 | The new `hdfs-datanode-1` is `Init:0/1` with no IP: 2 of 3 datanodes run |
+| 04:06:16 to 04:06:20 | Read back: `ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20  -`, the sha256 of the file written. No warning from the client |
+| 04:06:20 | New pod Running, not yet Ready, at 192.168.194.35. `hdfs dfsadmin -report` still lists the old `192.168.194.32:9866` as live, last contact 04:06:13 |
+| 04:06:24 | fsck: `Live_repl=3`, the copy now at `192.168.194.35:9866` with the same storage id `DS-6f1dedea-...`: the new pod re-registered with the copy on its claim |
+| 04:06:47 | Rollout complete, 3 datanodes Ready. The block file on `hdfs-datanode-1`'s claim is unchanged (33554432 bytes, 04:05) |
+| 04:06:55 | fsck `Live_repl=3`, `Status: HEALTHY`, 0 under-replicated, 0 missing replicas. Read back again: the same sha256 |
+
+```text
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.34:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+Status: HEALTHY
+```
+
+The file was read in full with one datanode gone, and the block is fully replicated again. The
+datanode was gone for only about 6 s, though, so the namenode never counted the copy as lost:
+it declares a datanode dead only after 10.5 min without a heartbeat (2 x
+`dfs.namenode.heartbeat.recheck-interval`, 5 min, plus 10 x `dfs.heartbeat.interval`, 3 s).
+Nothing had to be copied either: the copy came back with the claim. Hence a second run, B.
+
+**B. One datanode gone for longer than the dead timeout.** A StatefulSet brings a deleted pod
+back at once, so to keep a datanode away the datanodes were scaled to 2 (which stops
+`hdfs-datanode-2`) and back to 3 once the namenode had counted its copy as lost. It ran twice;
+the second run is the one that shows the lost copy, the first is summed up after it.
+
+```bash
+$NN sh -c 'hdfs getconf -confKey dfs.namenode.heartbeat.recheck-interval; hdfs getconf -confKey dfs.heartbeat.interval'
+$K scale statefulset hdfs-datanode --replicas=2
+$K wait --for=delete pod/hdfs-datanode-2 --timeout=2m
+$NN sh -c 'hdfs dfsadmin -report | grep -E "^(Live datanodes|Dead datanodes|Name:|Last contact)"'
+$NN hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations   # every 20 s, until Live_repl=2
+$NN sh -c 'hdfs dfs -get /ha-demo/ha-demo.bin /tmp/rb3.bin; echo "rc=$?"; ls -l /tmp/rb3.bin; sha256sum /tmp/rb3.bin'
+$K scale statefulset hdfs-datanode --replicas=3
+$K rollout status statefulset/hdfs-datanode --timeout=3m
+$NN hdfs fsck /ha-demo/ha-demo.bin -files -blocks -locations
+```
+
+The two settings are `300000` (ms) and `3` (s): a datanode counts as dead after 2 x 300 s +
+10 x 3 s = 630 s, 10.5 min, without a heartbeat.
+
+| Time | What happened (second run) |
+|---|---|
+| 04:19:12 | `--replicas=2`; `hdfs-datanode-2` (192.168.194.36) is gone at once, last heartbeat 04:19:10 |
+| 04:19:22 to 04:29:17 | 23 checks: `Live datanodes (3)`, `Live_repl=3` |
+| 04:29:44 | `Live datanodes (2)`, `Dead datanodes (1)`: 192.168.194.36, last contact 04:19:10, 10.5 min before |
+| 04:29:44 to 04:31:33 | The report says dead, but fsck still shows `Live_repl=3`, 0 under-replicated |
+| 04:32:00 | fsck: `Live_repl=2`, 1 under-replicated block (output below) |
+| 04:32:07 to 04:32:10 | Read with `-get`, 3 s: `rc=0`, 33554432 bytes, `ccc68becba866e83d2629266101fa66b55ec38d93b00fd870b7154ede575cb20`, the sha256 of the file written |
+| 04:32:11 | `--replicas=3` |
+| 04:32:38 | `hdfs-datanode-2` Ready at 192.168.194.37; fsck `Live_repl=3`, `Status: HEALTHY` (output below) |
+| 04:32:45 | Read again with `-get`: `rc=0`, the same sha256 |
+| 04:33:01 | The block file on `hdfs-datanode-2`'s claim (the same claim since 04:05) is the one written at 04:05:49, 33554432 bytes: the copy came back with the claim |
+
+At 04:32:00, one copy lost:
+
+```text
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  Under replicated BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001. Target Replicas is 3 but found 2 live replica(s), 0 decommissioned replica(s), 0 decommissioning replica(s).
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=2  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK]]
+
+Status: HEALTHY
+ Number of data-nodes:	2
+ Under-replicated blocks:	1 (100.0 %)
+ Average block replication:	2.0
+ Missing blocks:		0
+ Missing replicas:		1 (33.333332 %)
+ Blocks queued for replication:	0
+(fsck output cut to these lines)
+```
+
+At 04:32:38, after `--replicas=3`:
+
+```text
+/ha-demo/ha-demo.bin 33554432 bytes, replicated: replication=3, 1 block(s):  OK
+0. BP-836896831-192.168.194.30-1796443436016:blk_1073741825_1001 len=33554432 Live_repl=3  [DatanodeInfoWithStorage[192.168.194.35:9866,DS-6f1dedea-83c8-4479-8c08-e1c3f3ad06f3,DISK], DatanodeInfoWithStorage[192.168.194.29:9866,DS-518e2421-f618-4bf8-95a0-2f09efc7a87c,DISK], DatanodeInfoWithStorage[192.168.194.37:9866,DS-5a36a894-9dcd-4068-aa65-c2feb623b6b2,DISK]]
+
+Status: HEALTHY
+ Number of data-nodes:	3
+ Under-replicated blocks:	0 (0.0 %)
+ Average block replication:	3.0
+ Missing replicas:		0 (0.0 %)
+(fsck output cut to these lines)
+```
+
+- The namenode counted the stopped datanode as live for 10.5 min, and the block kept 3 copies in
+  fsck for about 2 more minutes after the report showed the datanode dead. That fits the
+  namenode dropping a dead datanode's copies only when it checks for expired datanodes, once
+  every `dfs.namenode.heartbeat.recheck-interval` (5 min).
+- `Blocks queued for replication: 0`: both live datanodes already held the block, so there was no
+  third datanode to copy it to. HDFS makes a new copy by itself only with a spare datanode; here
+  the third copy came back with the claim.
+
+The first run, 04:07:14 to 04:18:31, stopped `hdfs-datanode-2` at 192.168.194.34 (last heartbeat
+04:07:11):
+- A read at 04:07:15 with `hdfs dfs -cat ... | sha256sum` took 67 s and gave
+  `29903382a77fee737ee87ee74195a72f27a886f319fc7e16e9e96e67f3364b88`, **not** the file's
+  sha256.
+- The same read into a file at 04:08:52 gave `rc=0` and 33557259 bytes, 2827 more than the file.
+  They start with the client's log: `WARN BlockReaderFactory` (`java.net.NoRouteToHostException:
+  No route to host`), then `WARN DFSClient: Failed to connect to /192.168.194.34:9866 ... Add to
+  deadNodes and continue with other datanodes.`, then `INFO DFSClient: Successfully connected to
+  /192.168.194.35:9866`. The last 33554432 bytes have the file's sha256.
+- Read with `hdfs dfs -get` at 04:09:29: `rc=0`, 33554432 bytes, the file's sha256, and the same
+  three log lines on the console.
+- At 04:17:51 the report showed 192.168.194.34 dead, but fsck at 04:17:55 still listed its copy
+  (`Live_repl=3`). The datanode was back at 04:18:31 with the same storage id
+  (`DS-5a36a894-...`) at 192.168.194.36, `Live_repl=3`, `HEALTHY`, the file's sha256. It came
+  back before the namenode dropped the copy, hence the second run.
+
+**The wrong sha256 came from the read command, not from HDFS.** The image sends Hadoop's log to
+standard output (`log4j.rootLogger: INFO, stdout` in `/opt/hadoop/etc/hadoop/log4j.properties`),
+so when the client skips a datanode, its warnings are mixed into what `hdfs dfs -cat` prints. To
+compare a file, read it with `hdfs dfs -get` into a local file, as above. In part A the client had
+nothing to log, so `-cat` printed only the file. Why the first read took 67 s was not seen (its
+log went into the hash); the reads that skipped the same address later took 9 to 10 s. On school,
+with one datanode, a read has no other copy to skip to, so this can't happen there;
+`infra/k8s/health.sh` and `infra/k8s/test-hdfs-restart.sh` read with `hdfs dfs -cat` too.
+
+Result: PASS. With three copies, HDFS served the whole file, unchanged, with one of three
+datanodes gone: while the namenode still counted it live, after it declared it dead, and after it
+had dropped its copy (`Live_repl=2`). Each time the datanode came back on its claim with its copy,
+and fsck showed `Live_repl=3` and `HEALTHY` again. What this does not show: making a new copy on a
+spare datanode after a lost disk, a hard crash, or anything about losing the node, since all
+three datanodes ran on OrbStack's one node and disk.
+
+**Undo**, at 04:33, back to the rehearsal's HDFS as on main (1 datanode, `dfs.replication` 1):
+
+```bash
+$NN hdfs dfs -rm -r -skipTrash /ha-demo
+kubectl --context orbstack diff -k infra/k8s/spark/rehearsal -l layer=storage   # only replicas 3 to 1 and dfs.replication "3" to "1"
+kubectl --context orbstack apply -k infra/k8s/spark/rehearsal -l layer=storage
+$K delete pvc data-dir-hdfs-datanode-1 data-dir-hdfs-datanode-2
+$K delete pod hdfs-namenode-0 hdfs-datanode-0   # start again with dfs.replication 1
+```
+
+At 04:33:53: `Live datanodes (1)`, `dfs.replication` 1, only `/checkpoints`, `/lake` and `/models`
+(from `hdfs-init`, empty), claims `data-dir-hdfs-datanode-0` and `name-dir-hdfs-namenode-0`.
+The rehearsal's HDFS is now main's version with volumes. OrbStack was stopped again afterwards.
+The raw log is `data/logs/failure-tests/hdfs-replicated-demo-2026-12-05.log` (gitignored).
 
 ## Operational risk on a shared cluster: the node's root disk
 
