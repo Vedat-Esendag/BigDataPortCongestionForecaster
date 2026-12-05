@@ -200,6 +200,18 @@ drift apart.
     them runs on school. #15 was closed on 1 Dec 2026 without removing them: what is left of the
     first design (code, topics, connector configs, Redis) stays in the repo, unused, until after
     9 Dec.
+26. **High availability on one node: fast recovery, not redundancy** (#24). School gives us one
+    shared node, and every store keeps one copy: HDFS `dfs.replication` 1, every Kafka topic
+    replication factor 1, the Cassandra keyspace replication factor 1. Three copies on the same
+    node and disk would be lost with it, so they buy nothing against losing the node, and they
+    would triple the datanode CPU, memory and disk we take from the other groups. What we rely on
+    instead: Kubernetes replaces a pod that dies, a StatefulSet's new pod gets the same claim, and
+    the recorders resume from their checkpoints; the restart tests of 29 Nov and 5 Dec show each
+    part coming back without data loss, with the measured times, in
+    [failure-tests.md](failure-tests.md). Production would need 3 nodes, NameNode HA, Kafka
+    replication factor 3 with `min.insync.replicas=2`, Cassandra replication factor 3 and API
+    replicas over the nodes; Cassandra at replication factor 1 is acceptable here because its
+    tables are derived and `make k8s-load-cassandra` rebuilds them from `/lake/curated/visits`.
 
 ## 3. Open decisions
 
