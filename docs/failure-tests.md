@@ -4,8 +4,13 @@ What happens on the school cluster when a part of the Port Analysis Tool dies, h
 the cleaning job gets with more executors, and why one node with one copy of everything is the
 trade-off we made (#24). The tests ran on 4 and 5 Dec 2026 from main at `5be670b`; the Kafka and
 recorder restarts of 29 Nov are in [school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)
-and summed up here. Times are UTC. The raw logs stay out of git (`data/logs/failure-tests/`,
-gitignored). How to run the stack: [runbook.md](runbook.md).
+and summed up here. Times are UTC. How to run the stack: [runbook.md](runbook.md).
+
+**Evidence.** The numbers of the school tests are in [evidence/results.md][ev], the results as
+recorded during the tests, and those of the local three-copy demo in
+[evidence/hdfs-replicated-demo-2026-12-05.log][ev-demo], its log. Each section below links the
+part it comes from. A few numbers come from other raw logs; the section says which, and those
+logs stay out of git (`data/logs/failure-tests/`, gitignored).
 
 ## What was tested, and how
 
@@ -26,6 +31,9 @@ gitignored). How to run the stack: [runbook.md](runbook.md).
 | 3. Scale runs, 1, 2 and 3 executors | 00:26:23 | none; three Jobs from 00:28:24 to 00:58:35 | 00:58:41 |
 | 4. `cassandra-0` | 01:01:21 | 01:03:33, pod deleted | 01:06:37 |
 
+Source: [results.md][ev], tests 1 to 4; the node's pods and disk size from its
+[root disk section][ev-disk].
+
 How each test was measured:
 
 | What | How | Why |
@@ -43,7 +51,8 @@ deleting unused images at 85 % and evicts pods at 1 GiB free; 90 % is 19.58 GiB 
 gate the disk was between 88.48 % and 88.64 % used. The node's image list shows at most 50 images
 (`nodeStatusMaxImages: 50`), so it can't prove an image is cached; the gate even reported
 `pf/api:87d8276` as not listed. The new pod's events can: every replaced pod logged
-`already present on machine`.
+`already present on machine`. Source: the gates of [tests 1 to 4][ev] and the
+[root disk section][ev-disk] of results.md.
 
 **Before the tests** (4 Dec): one `make k8s-health GAP=60` run, with rounds at 23:35:51 and
 23:36:51, gave 38 OK, 0 WARN, 0 FAIL. At 23:38:34 three orphaned `hdfs dfs` client JVMs in the
@@ -53,7 +62,8 @@ of the 27 Nov DMA CSV (started 1 Dec 17:14:15 and 17:14:25). The NameNode proces
 touched. The container's memory went from 699,523,072 B to 387,051,520 B of its 1,073,741,824 B
 limit. A second health run (rounds at 23:38:59 and 23:39:59) again gave 38 OK, 0 WARN, 0 FAIL.
 The health times in the tables below are when `make k8s-health` started; its first round runs a
-few seconds later.
+few seconds later. Source: [results.md, before the tests][ev-before]; the round times of the
+second health run are from its own output, not in git.
 
 The commands, shortened from the test scripts (bash, from a checkout of main):
 
@@ -88,6 +98,9 @@ make k8s-health GAP=90 > health-after.txt
 | `cassandra-0` (test 4), 5 Dec | deleted the pod of the one-replica StatefulSet | Cassandra 41 s with no endpoint; the API served no data for about 60 s (first 503 at 01:03:34, 200 again at 01:04:34) | 2,232 visits before and after, the same count per month (`diff` empty) | 38 OK, 0 WARN, 0 FAIL both times | PASS |
 | HDFS namenode | not run on purpose ([below](#hdfs-namenode-not-run-on-purpose)) | | | | not run |
 | HDFS restart script, `make k8s-test-hdfs` | not run on school ([below](#make-k8s-test-hdfs-not-run-on-school)) | | | | not run |
+
+Sources: the 29 Nov rows, [school-deploy-2026-11-29.md](school-deploy-2026-11-29.md); tests 1, 2
+and 4, results.md ([test 1][ev-t1], [test 2][ev-t2], [test 4][ev-t4]).
 
 Every replaced pod came back with 0 restarts, and no other pod restarted. Test 3 restarted
 nothing; its results are under
@@ -141,7 +154,7 @@ not.
 | 00:02:05 | Health after: 38 OK, 0 WARN, 0 FAIL. Both API pods 0 restarts |
 
 Result: PASS, no downtime. While one pod was replaced, the other answered every request. Undo not
-needed.
+needed. Source: [results.md, test 1][ev-t1].
 
 ## Test 2: the Schema Registry pod (5 Dec)
 
@@ -180,7 +193,9 @@ After the restart:
   00:16:53 (the readiness probe that timed out at 00:16:52 had closed its connection), and
   configuration and INFO lines such as `error=0`.
 
-Result: PASS. Undo not needed.
+Result: PASS. Undo not needed. Source: [results.md, test 2][ev-t2]. Not in it: the time of the
+second producer reading (about 00:19:07) and the count of 12 log lines; their raw logs are not
+in git.
 
 ## Test 4: `cassandra-0` (5 Dec)
 
@@ -217,14 +232,14 @@ restarted.
 - After: 2,232 visits, the same count per month (`diff` empty).
 
 Result: PASS. Undo not needed. It also shows that the 2 API replicas don't help when the one store
-behind them is down.
+behind them is down. Source: [results.md, test 4][ev-t4].
 
 ## HDFS namenode: not run on purpose
 
 Decided on 4 Dec 2026, because it is the highest-risk test:
 - The namenode holds the index of the whole lake: 4 months of DMA data and the live archive, of
   which HDFS keeps one copy (replication 1). A restart has to replay 600,500 edit-log
-  transactions written since the last checkpoint (23 Nov).
+  transactions written since the last checkpoint (23 Nov) ([results.md, test 5][ev-t5]).
 - Every recorder's checkpoint is in HDFS, so a namenode restart hits all 4 recorders at once.
 - What a restart would show for the recorders, that they resume from their checkpoints with no
   gap and no duplicate, was already shown on school on 29 Nov (above).
@@ -314,6 +329,10 @@ the start of the Job, the driver and the executors.
   expired by the time they were read.
 - Health after (00:58:41): 38 OK, 0 WARN, 0 FAIL. Root disk 88.60 % (01:00:37). Result: PASS.
 
+Source: [results.md, test 3][ev-t3]. Not in it, and from the raw load logs (not in git): each
+day's executor count, the 08-07 file sizes below, and the seven per-day seconds of the 30 Nov
+run. The speed-ups and the fixed costs below are worked out from these numbers.
+
 **Speed-up.** Of the per-day work: 1 to 2 executors 1.82x (808.6 / 445.0), 1 to 3 executors
 2.33x (808.6 / 346.6), 2 to 3 executors 1.28x. Of the Job's wall time, 1 to 3 executors: 2.15x
 (874 / 406).
@@ -374,15 +393,17 @@ What restarts by itself:
 - A deleted or failed pod is replaced by its Deployment or StatefulSet, and a crashed container
   is restarted in its pod.
 - A StatefulSet's new pod gets the same claim, so it starts on its own data: Kafka on 29 Nov
-  (26 s, no gap) and `cassandra-0` on 5 Dec (back on `data-cassandra-0` with the same 2,232
-  visits). The namenode and datanode are StatefulSets with claims too, so they are built the same
-  way, but they were not restart-tested on school (a datanode was, locally: the demo below).
+  (26 s, no gap; [school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)) and `cassandra-0`
+  on 5 Dec (back on `data-cassandra-0` with the same 2,232 visits; [results.md, test 4][ev-t4]).
+  The namenode and datanode are StatefulSets with claims too, so they are built the same way, but
+  they were not restart-tested on school (a datanode was, locally: the demo below).
 - The parts without a volume read their state back: Schema Registry from the topic `_schemas`
   (same subjects and ids), the recorders from their checkpoints in HDFS (next batch at the last
   batch's end offsets).
 - Measured: API pod Ready 12 s after scheduling, with no outage thanks to the second replica;
   Schema Registry about 34 s without an endpoint; Cassandra 41 s without an endpoint and the API
-  about 60 s without data; Kafka down 26 s.
+  about 60 s without data ([results.md][ev]); Kafka down 26 s
+  ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)).
 
 What production would need:
 - **3 nodes**, so that copies land on different machines.
@@ -401,7 +422,8 @@ Cassandra costs a reload, not data. The lake is different: it can't be rebuilt f
 the cluster.
 
 **The only real redundancy is the API's 2 replicas.** Test 1 lost one of them with 0 failed
-requests of 81. Test 4 shows the limit: both depend on the one Cassandra.
+requests of 81 ([results.md, test 1][ev-t1]). Test 4 shows the limit: both depend on the one
+Cassandra.
 
 ### Local demo: three copies and a lost datanode (OrbStack, 5 Dec)
 
@@ -413,7 +435,11 @@ overlay `infra/k8s/spark/rehearsal/hdfs-replicated`: the rehearsal's HDFS plus
 `replicas: 3` for the datanodes and `dfs.replication` `"3"`. Everything runs on OrbStack's one
 node and one disk, so this shows that HDFS keeps serving a file with a datanode gone, not that
 the data would outlive the node (above). Times are UTC. The commands below are as run, written
-with the two shorthands set here; the outputs are real and cut where marked.
+with the two shorthands set here; the outputs are real and cut where marked. All of them are in
+[the demo's log][ev-demo], in full: deploy [stage 1][demo-deploy], the file and its copies
+[stages 2 and 3][demo-write], A [stages 3 and 4][demo-a], B's second run [stage 6][demo-b2], its
+first run [stage 5][demo-b1] with [the read of 04:08:52][demo-read], and the undo
+[stage 7][demo-undo].
 
 ```bash
 K="kubectl --context orbstack -n bd-gr-05"   # bash: zsh does not split $K
@@ -630,14 +656,15 @@ $K delete pod hdfs-namenode-0 hdfs-datanode-0   # start again with dfs.replicati
 At 04:33:53: `Live datanodes (1)`, `dfs.replication` 1, only `/checkpoints`, `/lake` and `/models`
 (from `hdfs-init`, empty), claims `data-dir-hdfs-datanode-0` and `name-dir-hdfs-namenode-0`.
 The rehearsal's HDFS is now main's version with volumes. OrbStack was stopped again afterwards.
-The raw log is `data/logs/failure-tests/hdfs-replicated-demo-2026-12-05.log` (gitignored).
+The log: [evidence/hdfs-replicated-demo-2026-12-05.log][ev-demo].
 
 ## Operational risk on a shared cluster: the node's root disk
 
 Read-only findings of 4 and 5 Dec 2026, from the node's stats summary
 (`kubectl get --raw /api/v1/nodes/leftover/proxy/stats/summary`), its kubelet configuration
 (`.../proxy/configz`), its events and `kubectl get pv`. The root filesystem is 195.8 GiB, shared by
-every group on the node (232 pods at 4 Dec 23:58).
+every group on the node (232 pods at 4 Dec 23:58). Source of every number in this section:
+[results.md, root disk][ev-disk] (the first two rows of the table also from the sources it names).
 
 | When | Root disk free | Used | Source |
 |---|---|---|---|
@@ -780,3 +807,20 @@ done
 # at the end
 curl -s -X DELETE "$W/scratch?op=DELETE&recursive=true&user.name=hadoop"          # {"boolean":true}
 ```
+
+[ev]: evidence/results.md
+[ev-before]: evidence/results.md#before-the-tests-4-dec-2026
+[ev-t1]: evidence/results.md#test-1-delete-one-api-pod-5-dec-2026
+[ev-t2]: evidence/results.md#test-2-delete-the-schema-registry-pod-5-dec-2026
+[ev-t3]: evidence/results.md#test-3-scalability-clean-dma-for-2026-08-0107-with-1-2-and-3-executors-5-dec-2026
+[ev-t4]: evidence/results.md#test-4-restart-cassandra-0-5-dec-2026
+[ev-t5]: evidence/results.md#test-5-hdfs-namenode-restart-not-run-on-purpose
+[ev-disk]: evidence/results.md#operational-risk-the-shared-nodes-root-disk-read-only-findings-4-to-5-dec-2026
+[ev-demo]: evidence/hdfs-replicated-demo-2026-12-05.log
+[demo-deploy]: evidence/hdfs-replicated-demo-2026-12-05.log#L1-L42
+[demo-write]: evidence/hdfs-replicated-demo-2026-12-05.log#L43-L116
+[demo-a]: evidence/hdfs-replicated-demo-2026-12-05.log#L117-L213
+[demo-b1]: evidence/hdfs-replicated-demo-2026-12-05.log#L214-L433
+[demo-b2]: evidence/hdfs-replicated-demo-2026-12-05.log#L434-L608
+[demo-undo]: evidence/hdfs-replicated-demo-2026-12-05.log#L609-L662
+[demo-read]: evidence/hdfs-replicated-demo-2026-12-05.log#L664-L673
