@@ -186,10 +186,13 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   use number codes where the DMA files use text, so they need a converter first (#15).
 - **One node, one copy of everything.** HDFS keeps one copy of each block (`dfs.replication` 1),
   every Kafka topic has replication factor 1, and the Cassandra keyspace has replication factor 1.
-  Pods that die are restarted and continue from their volumes (Kafka and the recorders were
-  restart-tested on 29 Nov, [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md)):
-  that is fast recovery, not redundancy. Losing the node loses the data. The Cassandra tables can be rebuilt from the lake;
-  the lake can't be rebuilt from anything on the cluster.
+  A stopped pod is replaced and continues from its volume or, for Schema Registry, from Kafka:
+  Kafka and the recorders were restart-tested on school on 29 Nov, the API pod, Schema Registry
+  and `cassandra-0` on 5 Dec, all without data loss; the HDFS namenode was not, on purpose, and no
+  test was a hard crash ([docs/failure-tests.md](docs/failure-tests.md)). That is fast recovery,
+  not redundancy.
+  Losing the node loses the data. The Cassandra tables can be rebuilt from the lake; the lake
+  can't be rebuilt from anything on the cluster.
 - **Small files.** A recorder writes a file per Kafka partition and day on every one-minute
   trigger, and nothing compacts them. On 3 Dec 2026 (19:35 UTC, `hdfs dfs -count`),
   `/lake/raw/ais_position/day=2026-12-02` held 3,967 files with 18,233,079 bytes (4,596 bytes per
@@ -219,6 +222,7 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 | [docs/dashboard.md](docs/dashboard.md) | the dashboard on school, with screenshots |
 | [docs/dma-august-to-november.md](docs/dma-august-to-november.md) | the 119 DMA days on school, per day |
 | [docs/school-deploy-2026-11-29.md](docs/school-deploy-2026-11-29.md) | the school deploy of 29 Nov and its restart tests |
+| [docs/failure-tests.md](docs/failure-tests.md) | the failure tests and scalability runs on school (4 and 5 Dec), and the one-node high-availability trade-off |
 | [docs/storage.md](docs/storage.md) | the Cassandra tables and how the API reads them |
 | [docs/architecture.md](docs/architecture.md) | the original design, from before the scope became this analysis; parts of it are out of date |
 | [infra/k8s/README.md](infra/k8s/README.md) | the Kubernetes setup on school |
