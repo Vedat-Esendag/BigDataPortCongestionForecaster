@@ -40,6 +40,7 @@ from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from common import eta_dataset as eta
+from common import eta_planning as plan
 from common import weather as wx
 from common.config import lake_path, load_thresholds, model_root
 from common.model_paths import version_dir_name
@@ -92,7 +93,7 @@ _TARGET_COL = "_target"
 # Near-port switch: for a ship that is heading in (closing at SWITCH_MIN_CLOSING_KN or more) and
 # at most SWITCH_MAX_MINUTES out by distance / closing speed, use that instead of the model. Close
 # to port the plain physics beats the trees; heading keeps ships that just left out of it.
-SWITCH_MAX_MINUTES = 120.0
+SWITCH_MAX_MINUTES = 180.0  # chosen on validation: 2 h median 44 -> 27 min (120 -> 180)
 SWITCH_MIN_CLOSING_KN = 2.0
 
 
@@ -196,6 +197,15 @@ def residual_window(scored: DataFrame, label: str, coverage: float) -> tuple[flo
     return lower, upper
 
 
+def in_minutes(scored: DataFrame, label: str) -> DataFrame:
+    """Add eta_planning.PREDICTED: the prediction as minutes to arrival, whatever the label."""
+    if label == "delay_minutes":
+        return scored.withColumn(
+            plan.PREDICTED, F.col("broadcast_minutes_to_arrival") + F.col(PREDICTION)
+        )
+    return scored.withColumn(plan.PREDICTED, F.col(PREDICTION))
+
+
 def validation_errors(
     scored: DataFrame, label: str, name: str = "model_minutes_to_arrival"
 ) -> list[dict]:
@@ -258,7 +268,7 @@ def _hadoop_fs(spark: SparkSession, path: str):
 
 def save_model(
     spark: SparkSession,
-    model: PipelineModel,
+    model: PipelineModel | None,
     metadata: dict,
     root: str,
     moment: datetime,
@@ -266,11 +276,13 @@ def save_model(
 ) -> str:
     """Write model and metadata under a temporary name, then rename to <root>/v=<timestamp>.
 
-    `extra_models` are saved next to `model` under their own names (for comparisons).
+    `extra_models` are saved next to `model` under their own names (for comparisons). With
+    model None only the extra models are saved (the congestion forecast has one per horizon).
     """
     final = f"{root.rstrip('/')}/{version_dir_name(moment)}"
     tmp = f"{root.rstrip('/')}/_tmp-{version_dir_name(moment)}"
-    model.write().overwrite().save(f"{tmp}/model")
+    if model is not None:
+        model.write().overwrite().save(f"{tmp}/model")
     for name, extra in (extra_models or {}).items():
         extra.write().overwrite().save(f"{tmp}/{name}")
     spark.createDataFrame([(json.dumps(metadata, default=str),)], "value string").coalesce(
@@ -337,20 +349,33 @@ def main() -> None:
         errors = validation_errors(
             predict(model, validation, args.target, args.near_port_switch), args.label
         )
-    window = residual_window(
-        predict(model, validation, args.target, args.near_port_switch), args.label, coverage
-    )
+    scored_val = in_minutes(
+        predict(model, validation, args.target, args.near_port_switch), args.label
+    ).cache()
+    window = residual_window(scored_val, args.label, coverage)
+    # Ranges per prediction band and ship group, fitted on validation (eta_planning).
+    ranges = plan.fit_ranges(scored_val, coverage)
+    planner = plan.planner_errors(scored_val)
     for row in errors:
         log.info("validation %s", row)
-    test_errors = None
+    for row in planner:
+        log.info("validation planner %s", row)
+    test_errors = test_planner = test_coverage = None
     if test is not None:
         if args.weather == "compare":
             test = with_weather_only(test)
-        test_errors = validation_errors(
+        scored_test = in_minutes(
             predict(model, test, args.target, args.near_port_switch), args.label
-        )
+        ).cache()
+        test_errors = validation_errors(scored_test, args.label)
+        test_planner = plan.planner_errors(scored_test)
+        test_coverage = plan.range_coverage(scored_test, ranges)
         for row in test_errors:
             log.info("test %s", row)
+        for row in test_planner:
+            log.info("test planner %s", row)
+        for row in test_coverage:
+            log.info("test range coverage %s", row)
 
     metadata = {
         "label": args.label,
@@ -368,11 +393,17 @@ def main() -> None:
         "categorical_features": eta.CATEGORICAL_FEATURES,
         "coverage": coverage,
         "residual_window_min": window,
+        # per prediction band and ship group; eta_planning.with_range applies them
+        "ranges": ranges,
+        "validation_planner_errors": planner,
         "train_days": [args.start, args.end],
         "validation_from": cutoff,
         "validation_errors": errors,
         "test_from": test_from,
         "test_errors": test_errors,
+        "test_planner_errors": test_planner,
+        # share of test arrivals inside the ranges fitted on validation: should be ~coverage
+        "test_range_coverage": test_coverage,
     }
     path = save_model(
         spark, model, metadata, args.model_root, datetime.now(timezone.utc), extra or None

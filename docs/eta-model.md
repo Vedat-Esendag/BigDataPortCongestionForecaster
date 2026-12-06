@@ -87,7 +87,7 @@ spark-submit training/train_eta.py --start 2026-08-01 --end 2026-11-27 \
 ```
 
 - `--target residual` makes the trees learn the correction to distance ÷ speed. That baseline is capped at 48 h, because it explodes for a ship lying still. `predict` adds the baseline back, so the output is always in minutes.
-- `--near-port-switch` answers a ship with distance ÷ closing speed when it's closing at 2 kn or more and at most 2 h out by that measure (`heading_in_close`). The model answers everything else. Close to port the plain physics beats the trees, and the heading keeps ships that just left out of the switch.
+- `--near-port-switch` answers a ship with distance ÷ closing speed when it's closing at 2 kn or more and at most 3 h out by that measure (`heading_in_close`). The model answers everything else. Close to port the plain physics beats the trees, and the heading keeps ships that just left out of the switch.
 - `--test-fraction` holds out the latest arrivals before the validation split. The model never sees them and nothing is tuned on them, so the `test_errors` in the metadata are the numbers to report.
 - `--loss absolute` fits the median instead of the mean. It's an option, not the default.
 
@@ -105,6 +105,41 @@ To see whether weather helps, train with `--weather compare`. Only snapshots tha
 
 This is weather that happened, not the forecast the live system would have had. So it shows whether weather explains delays; proving that live predictions from forecasts improve needs forecasts issued before each snapshot.
 
+## What a planner sees: errors at decision times, and ranges
+
+One averaged error doesn't tell a planner much. `common/eta_planning.py` adds two things, and the training job writes both into the metadata:
+
+- **Errors at decision times** (`validation_planner_errors`, `test_planner_errors`): the error 2 h, 6 h and 24 h before arrival (±25 %), per ship group, next to distance ÷ speed. The groups are cargo/tanker, service (crew boats and other work boats), fishing and other (mostly passenger). Crew boats are over half the arrivals but rarely need a berth plan. Fishing boats linger in the box for hours, so they make up most of the far-out rows.
+- **A range instead of a point** (`ranges`, `test_range_coverage`): 70 % ranges, fitted on the validation weeks per predicted lead (under 1 h, 1–3 h, 3–8 h, 8–24 h, over 24 h) and ship group, and applied with `with_range`. The test check is that about 70 % of arrivals fall inside.
+
+Test weeks (9–27 Nov), minutes off. The model's median is shown first, with distance ÷ speed in brackets:
+
+| | 2 h out | 6 h out | 24 h out |
+|---|---|---|---|
+| All | 56 (21) | **134** (206) | **888** (1,189) |
+| Cargo/tanker | 21 (18) | 529 (662), 3 arrivals | 386 (1,207), 1 arrival |
+| Service | 61 (25) | **117** (293) | **157** (1,359) |
+| Fishing | 88 (23) | **133** (183) | 1,004 (1,106) |
+
+- From 6 h out, the model beats physics clearly.
+- At 2 h, distance ÷ speed is still better, even after the switch point moved from 2 h to 3 h. The move was chosen on the validation weeks, and on the test weeks it lowered the 2 h median from 81 to 56 minutes.
+- For cargo ships, 6 h and 24 h rest on 3 and 1 arrivals, because the box sees them too late. More lead time needs the history box.
+
+The ranges hold up on the test weeks: 70 % of all arrivals fall inside the 70 % range, as do 76 % of cargo/tanker and 73 % of fishing. Service boats are the exception at 59 %, because their ranges close in are only minutes wide.
+
+## The anchorage
+
+The anchorage in `config/ports.yaml` (lon 8.00–8.20, lat 55.40–55.50) matches where ships report "At anchor" or lie still outside the harbour. But in August to November only 49 of 1,501 arrivals (3 %) waited there: 24 cargo/tanker ships, 23 service boats and 2 fishing boats. On the validation weeks these arrivals caused about 6 % of the model's error. Cargo ships that waited did so for a long time: the median was about 17 h and the 90th percentile about 48 h. But 24 waits are too few to learn a separate wait model from, so there isn't one yet. With the history box, or pooled ports, it becomes worth trying.
+
+## Schedule data
+
+Port Esbjerg doesn't publish an arrivals or berth list. Its old "inbound ships" page is gone, and the site search finds nothing. Third-party trackers list expected arrivals, but they are out of date and can't be downloaded in bulk. Open sources that come close:
+
+- DMI's oceanographic API: water level every 10 minutes and tide predictions, with a free API key. It matters for deep-draught ships.
+- Energinet's Energi Data Service: hourly wind power. It may track crew boat activity, but only a national offshore total was found, not Horns Rev alone.
+
+A real berth schedule would have to come from the port itself.
+
 The model is saved to `<model root>/v=<UTC timestamp>/model` and `/metadata`. The folder is written under a `_tmp-` name and renamed once it is complete, so `common.model_paths.latest_version` never picks up half a model.
 
 MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NUMPY_VERSION` in `spark/Dockerfile`. `test_versions.py` checks that they match. The pin is 2.2.6 because that is the last line that supports the image's Python 3.10.
@@ -112,10 +147,10 @@ MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NU
 ## Known limits
 
 - **Short lead times for ships from far away.** The DMA loader keeps only rows inside the `ports.yaml` bbox, so a cargo ship is mostly first seen 1–2 h out. Crew boats working inside the box, and ships at the anchorage, reach further. The wider history box (`clean_dma.py --box history`, then `--source dma_history`) fixes this. In a one-day test it gave 13 of 15 arrivals snapshots more than 2 h out, up to 19 h. Remember that the live feed itself is estimated to see only 3–5 h out.
-- **No congestion features yet.** TODO(F7): queue length at the snapshot time (ships in or waiting at the port), from the arrivals analysis.
+- **Congestion features didn't help.** Ships in port as a feature made every rolling-fold check worse. The ship's own trip history helped only a little (mean 276 vs 282), in 2 of 4 folds, so it was left out. The congestion forecast (`docs/congestion-forecast.md`) answers the planner's question directly instead.
 - **Weather is history, not forecasts.** See the weather section above. Wind and wave directions are left out until they're split into sine and cosine.
-- **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 120 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.
-- **No live scoring yet.** The streaming job should load the newest model and build the same feature columns from the live positions. It should then show the prediction plus `residual_window_min`, which is the 70 % range from `thresholds.yaml`.
+- **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 180 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.
+- **No live scoring yet.** The streaming job should load the newest model and build the same feature columns from the live positions. It should then show the prediction plus the range from `ranges` in the metadata (`eta_planning.with_range`).
 
 ## Coordination
 
