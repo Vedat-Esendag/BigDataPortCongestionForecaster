@@ -47,10 +47,17 @@ export function MovementsChart({ movements, bucket, onBucketChange }: Props) {
         <p className="empty">No movements in this period.</p>
       ) : (
         <ResponsiveContainer width="100%" height={240}>
-          <BarChart data={data}>
+          {/* Four months are ~120 days, two bars each, in ~600 px. Recharts' default 4 px gap
+              between a day's two bars left them under 1 px wide: no gap inside a day, and a
+              small one between days. */}
+          <BarChart data={data} barGap={0} barCategoryGap="8%">
             <CartesianGrid strokeDasharray="3 3" />
-            {/* Every day gets its label; hours are too many, so Recharts picks which to show. */}
-            <XAxis dataKey="label" interval={bucket === "day" ? 0 : "preserveStartEnd"} />
+            {/* A label per bar only while they fit; with more, Recharts shows a spaced-out few. */}
+            <XAxis
+              dataKey="label"
+              interval={data.length <= 14 ? 0 : "preserveStartEnd"}
+              minTickGap={24}
+            />
             <YAxis allowDecimals={false} />
             {/* The tooltip shows the quality behind each bar, e.g. "4 (3 complete, 1 incomplete)". */}
             <Tooltip
