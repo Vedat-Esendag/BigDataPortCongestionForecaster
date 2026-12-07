@@ -11,7 +11,8 @@
     "dev:mock": "vite --mode mock",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "maplibre-gl": "^6.16.0",

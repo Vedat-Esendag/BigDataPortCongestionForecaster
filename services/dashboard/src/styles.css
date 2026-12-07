@@ -67,7 +67,17 @@ td {
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid #e3e6ea;
 }
-/* Seven columns don't fit a narrow side column: scroll the table, not the page. */
+/* Dates and durations stay on one line; names may wrap. */
+td.when,
+td:nth-child(5) {
+  white-space: nowrap;
+}
+td .mmsi {
+  display: block;
+  font-size: 0.75rem;
+  color: #5b6570;
+}
+/* Seven columns can still overflow a phone: scroll the table, not the page. */
 .table-scroll {
   overflow-x: auto;
 }
@@ -94,9 +104,24 @@ td {
   background: #fbe0de;
   color: #9b1c14;
 }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+  color: #5b6570;
+}
 .empty {
   color: #5b6570;
   text-align: center;
+}
+/* Below 1600 px the 60/40 split leaves the table too little room: split evenly. */
+@media (max-width: 1600px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
 }
 @media (max-width: 900px) {
   main {

@@ -24,7 +24,8 @@ export default function App() {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [portId, setPortId] = useState<string | null>(null);
   const [bucket, setBucket] = useState<Bucket>("day");
-  const [merchantOnly, setMerchantOnly] = useState(false);
+  // On by default: the customer is a port planner, and most visits are harbour craft.
+  const [merchantOnly, setMerchantOnly] = useState(true);
   const [movements, setMovements] = useState<MovementBucket[]>([]);
   const [visits, setVisits] = useState<Visit[]>([]);
   const [mmsi, setMmsi] = useState("");
