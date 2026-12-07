@@ -5,9 +5,20 @@ import type { Visit } from "../types";
 // Months of visits are thousands of rows: show them a page at a time, newest first.
 const PAGE_SIZE = 50;
 
-// Times in UTC, the same as the chart, so a visit lines up with its bar.
+// Times in UTC, the same as the chart, so a visit lines up with its bar. Short ("26 Nov 21:30")
+// so all seven columns fit the side column; the full date with the year is in the tooltip.
 const time = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short", timeZone: "UTC" }) : "not seen";
+  iso
+    ? new Date(iso).toLocaleString([], {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "UTC",
+      })
+    : "not seen";
+const fullTime = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) : undefined;
 
 interface Props {
   visits: Visit[];
@@ -46,8 +57,7 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
         <table>
           <thead>
             <tr>
-              <th>MMSI</th>
-              <th>Name</th>
+              <th>Ship</th>
               <th>Type</th>
               <th>Arrival</th>
               <th>Departure</th>
@@ -58,18 +68,25 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
           <tbody>
             {visits.length === 0 ? (
               <tr>
-                <td colSpan={7} className="empty">
+                <td colSpan={6} className="empty">
                   No visits{mmsi ? ` for MMSI ${mmsi}` : ""}.
                 </td>
               </tr>
             ) : (
               shown.map((v) => (
                 <tr key={v.visit_id}>
-                  <td>{v.mmsi}</td>
-                  <td>{v.name ?? "unknown"}</td>
+                  {/* Name and MMSI share one cell, so all columns fit the side column. */}
+                  <td>
+                    {v.name ?? "unknown"}
+                    <span className="mmsi">{v.mmsi}</span>
+                  </td>
                   <td>{v.ship_type}</td>
-                  <td>{time(v.arrival)}</td>
-                  <td>{time(v.departure)}</td>
+                  <td className="when" title={fullTime(v.arrival)}>
+                    {time(v.arrival)}
+                  </td>
+                  <td className="when" title={fullTime(v.departure)}>
+                    {time(v.departure)}
+                  </td>
                   <td>{duration(v.stay_min)}</td>
                   <td>
                     {/* Hover shows why a visit is not complete, e.g. "no exit seen before window end". */}
