@@ -1,5 +1,9 @@
+import { useEffect, useMemo, useState } from "react";
 import { duration } from "../format";
 import type { Visit } from "../types";
+
+// Months of visits are thousands of rows: show them a page at a time, newest first.
+const PAGE_SIZE = 50;
 
 // Times in UTC, the same as the chart, so a visit lines up with its bar.
 const time = (iso: string | null) =>
@@ -12,6 +16,19 @@ interface Props {
 }
 
 export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
+  const [page, setPage] = useState(0);
+  // A new list (another filter, MMSI or the merchant toggle) starts again at the first page.
+  useEffect(() => setPage(0), [visits]);
+
+  const newestFirst = useMemo(
+    () => [...visits].sort((a, b) => b.arrival.localeCompare(a.arrival)),
+    [visits],
+  );
+  const pages = Math.max(1, Math.ceil(newestFirst.length / PAGE_SIZE));
+  const shown = newestFirst.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const first = newestFirst.length === 0 ? 0 : page * PAGE_SIZE + 1;
+  const last = page * PAGE_SIZE + shown.length;
+
   return (
     <section aria-labelledby="stays-heading">
       <div className="section-head">
@@ -46,7 +63,7 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
                 </td>
               </tr>
             ) : (
-              visits.map((v) => (
+              shown.map((v) => (
                 <tr key={v.visit_id}>
                   <td>{v.mmsi}</td>
                   <td>{v.name ?? "unknown"}</td>
@@ -66,6 +83,20 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
           </tbody>
         </table>
       </div>
+      {newestFirst.length > PAGE_SIZE && (
+        <nav className="pager" aria-label="Pages of visits">
+          <button type="button" onClick={() => setPage(page - 1)} disabled={page === 0}>
+            Newer
+          </button>
+          <span>
+            {first.toLocaleString()}–{last.toLocaleString()} of {newestFirst.length.toLocaleString()},
+            newest first
+          </span>
+          <button type="button" onClick={() => setPage(page + 1)} disabled={page >= pages - 1}>
+            Older
+          </button>
+        </nav>
+      )}
     </section>
   );
 }

@@ -94,6 +94,15 @@ td {
   background: #fbe0de;
   color: #9b1c14;
 }
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+  color: #5b6570;
+}
 .empty {
   color: #5b6570;
   text-align: center;
