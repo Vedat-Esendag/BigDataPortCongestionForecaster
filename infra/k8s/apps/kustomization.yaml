@@ -1,4 +1,6 @@
-# Our own images: Kafka Connect (with the plugins from connect/Dockerfile) and the AIS producer.
+# Our own images: Kafka Connect (with the plugins from connect/Dockerfile), the AIS producer, the
+# API and the dashboard. The dashboard's nginx looks up the `api` Service at start-up, so the two
+# are always applied together.
 # overlays/school lists ais-producer/ directly, with its image mapped there. Connect is not
 # deployed on school yet. When it is:
 #   1. push its image and map it in overlays/school/kustomization.yaml (images:)
@@ -15,3 +17,5 @@ labels:
 resources:
   - connect
   - ais-producer
+  - api
+  - dashboard

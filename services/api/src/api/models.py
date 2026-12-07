@@ -1,16 +1,19 @@
 """Response models. They are the contract with the dashboard (services/dashboard/src/types.ts).
 
-The same models read both stores: Redis documents (JSON written by the Redis sink, timestamps
-as epoch milliseconds) and Cassandra rows (timestamps as datetimes). Pydantic accepts both.
-Extra fields, such as `day`, are ignored.
+`Visit` has the columns of the visits table, in the same order: `VISITS_SCHEMA` in
+spark/common/visits.py, described in docs/spark-milestones.md (V1). Both stores (the fixture
+file and Cassandra) give rows with these columns, so the same model reads both.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel
+
+Quality = Literal["complete", "incomplete", "ambiguous"]
+QUALITIES: tuple[Quality, ...] = ("complete", "incomplete", "ambiguous")
 
 
 class PortInfo(BaseModel):
@@ -24,43 +27,38 @@ class PortInfo(BaseModel):
     berth_area: list[list[float]]
 
 
-class Ship(BaseModel):
-    """One prediction for one ship (the ship.prediction topic)."""
+class Visit(BaseModel):
+    """One stay of one ship in the harbour: one row of the visits table (#20)."""
 
+    port: str
+    visit_id: str
     mmsi: int
-    port: str
-    broadcast_eta: datetime | None
-    predicted_eta: datetime
-    eta_lower: datetime
-    eta_upper: datetime
-    model_version: str
-    reason_codes: list[str]
-    lat: float | None
-    lon: float | None
-    event_time: datetime
-    # When Spark produced this prediction. The dashboard uses it to show how old the numbers
-    # are. Optional so that older records without it still load.
-    processing_time: datetime | None = None
-
-    @field_validator("reason_codes", mode="before")
-    @classmethod
-    def _empty_list_for_null(cls, value: Any) -> Any:
-        # Cassandra stores an empty list as null, so a ship with no reasons comes back as None.
-        return [] if value is None else value
+    name: str | None
+    ship_type: str
+    length: float | None
+    large: bool
+    arrival: datetime
+    # Empty when the ship was never seen leaving the harbour.
+    departure: datetime | None
+    stay_min: float | None
+    quality: Quality
+    quality_reason: str | None
+    messages: int
+    max_gap_min: float
+    block: int
+    month: str
 
 
-class OutlookSlot(BaseModel):
-    """One time slot of the port outlook (the port.outlook topic)."""
-
-    slot_start: datetime
-    slot_end: datetime
-    expected_arrivals: int
-    late_count: int
-    bunching_flag: bool
-    expected_waiting_ships: float
-    computed_at: datetime
+class QualityCounts(BaseModel):
+    complete: int = 0
+    incomplete: int = 0
+    ambiguous: int = 0
 
 
-class Outlook(BaseModel):
-    port: str
-    slots: list[OutlookSlot]
+class MovementBucket(BaseModel):
+    """Arrivals and departures in one day or one hour, counted per quality value."""
+
+    # "2026-10-01" for a day, "2026-10-01T06:00:00Z" for an hour, both in UTC.
+    bucket: str
+    arrivals: QualityCounts
+    departures: QualityCounts

@@ -13,6 +13,8 @@ resources:
   - ../../base
   - ../../apps/ais-producer # the live AIS producer; Kafka Connect (apps/connect) is not deployed
   - ../../apps/connect
+  - ../../apps/api # the visits API, reading Cassandra (#12, #21)
+  - ../../apps/dashboard # the analyst views (#13); needs the api Service above
 
 # Our own images, public on ghcr.io (no pull secret), linux/amd64, pushed with
 # `make images-push` and tagged with the git commit they were built from. The AIS producer and
@@ -25,6 +27,14 @@ images:
   - name: pf/kafka-connect
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
     newTag: dede587
+  # The visits API and the dashboard (#26). The API is newer than the dede587 images (that one
+  # is the old Redis API). The dashboard is 65a2f02: nginx with 2 workers, not one per CPU.
+  - name: pf/api
+    newName: ghcr.io/vedat-esendag/pf/api
+    newTag: 87d8276
+  - name: pf/dashboard
+    newName: ghcr.io/vedat-esendag/pf/dashboard
+    newTag: 65a2f02
 
 # Storage class for every volume claim. hostpath-custom is the cluster's default today
 # (cluster/cluster_setup.md), so this only makes the choice explicit. The base leaves it out so

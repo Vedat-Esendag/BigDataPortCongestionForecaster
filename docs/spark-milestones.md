@@ -10,14 +10,14 @@ Each milestone: plan, implement, show real output, review, commit.
 | S1b | Spark running as pods on local Kubernetes (OrbStack) | Done, commit `ce76738` |
 | S2 | Kafka-to-HDFS streaming job | Done, commit `0ea7e5a` |
 | S3a | School setup built and rehearsed locally | Done |
-| S3b | Run on the school cluster | Running; restart test open |
+| S3b | Run on the school cluster | Running; restarted on 29 Nov with no gap and no duplicates ([failure-tests.md](failure-tests.md)) |
 | S4 | Cleaning (F4): raw to standardized and quarantine | Planned |
 | S5 | DMA history into the lake, filtered to Esbjerg | Planned |
 | R1 | The October Esbjerg waiting analysis rebuilt in Spark, compared event by event | Done, not committed |
 | R2 | Method fixes: repeat visits, ETA at a fixed lead time, the R1 decisions to review | Planned |
 | R3 | Fresh full DMA days, cut to Esbjerg in Spark, then the R1 pipeline on them | Planned |
 | D1 | DMA days into the lake: loader and cleaning job (#10) | Built, one day proven locally (27 Nov) |
-| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | In progress |
+| V1 | Visits: one row per port visit, with departure, time in port and a quality flag (#20) | Done on school, 3 Dec: 2,232 visits, Aug to Nov 2026 |
 | PR | One pull request to `main` | After S3a and S4, or once S3b runs |
 
 ## S1a: Fix the Spark image (done)
@@ -295,8 +295,14 @@ Image:
 - `ghcr.io/vedat-esendag/spark-jobs:ce054a9` (digest
   `sha256:80d8bb375b6e8de2a7daf61bc02c8496e2b23d63688257d9d689c3239a3daaa0`), pushed 1 Dec from
   main after #43, adds the visits job (`jobs/esbjerg_visits.py`, `common/visits.py`, V1).
-  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`. All four pull
-  anonymously, so no pull secret
+  Mapped in `school/image/kustomization.yaml` in place of `91da1bd`
+- `ghcr.io/vedat-esendag/spark-jobs:1d621a9` (digest
+  `sha256:b41d974852ca8872c4dc1b5e31c1b6aae2e0b024adc85a08875532817b950869`), pushed 1 Dec from
+  main after #48, #46, #47 and #49: the visits job reading every day (#48), the Cassandra load
+  (`jobs/load_cassandra.py`, `cassandra-driver` 3.30.1) and its Python 3.10 fix (#49). Mapped in
+  `school/image/kustomization.yaml` in place of `ce054a9`. `make spark-image-check` passes:
+  every job in `spark/jobs` answers `--help` in the image. All five pull anonymously, so no pull
+  secret
 
 On the school cluster (`bd-gr-05`):
 - Smoke job: `rows 20`
@@ -702,7 +708,7 @@ sharing messages for certain (`spark/tests/test_esbjerg_visits.py` reproduces it
 day trades that double counting for merging when a ship leaves unseen: a ship that goes out and
 comes back with no message outside is one visit, and the silence makes it `ambiguous` when it is
 over 6 h. The trade-off against carrying open visits from month to month is in
-[decisions.md](decisions.md) (section 2, item 9).
+[decisions.md](decisions.md) (section 2, item 16).
 
 Each month is written with dynamic partition overwrite, so running a month again replaces that
 month and leaves the others alone. A month with no standardized days fails the job instead of
@@ -710,3 +716,99 @@ leaving an old partition in place. A month's visits depend on every day of data,
 days are loaded every month has to be run again. `scripts/check_visits.py` fails a table mixed
 from runs over different days: a visit with no departure must be the ship's last, and a visit
 "already inside at window start" its first.
+
+### August to November 2026 on the school cluster (3 Dec)
+
+`make k8s-visits FROM=2026-08-01 TO=2026-11-30` with `spark-jobs:1d621a9` (#48, #50), which
+reads every standardized day: the 119 cleaned DMA days, 2026-08-01 to 2026-11-27 (`source=dma`).
+The Job took 3 min 21 s, with 2 executors, 0 lost tasks and 0 OOM, and the driver exited 0
+(driver logs in `data/logs/dma/`, not in git).
+
+| Month | Visits | Complete | Incomplete | Ambiguous |
+|---|---|---|---|---|
+| 2026-08 | 751 | 637 | 92 | 22 |
+| 2026-09 | 537 | 512 | 11 | 14 |
+| 2026-10 | 473 | 435 | 19 | 19 |
+| 2026-11 | 471 | 394 | 65 | 12 |
+| **Total** | **2,232** | **1,978** | **187** | **67** |
+
+`scripts/check_visits.py` on a local copy of the four Parquet files (the same bytes as on HDFS)
+finds 0 failures for every rule: 2,232 distinct `visit_id`; `month` is the month of `arrival`;
+`visit_id` is `<mmsi>-<arrival>`; `departure` is never before `arrival`; `stay_min` is
+`departure - arrival`; every empty `departure` is `incomplete`; quality and `quality_reason`
+agree with the rules; no required column is empty; every visit has a message inside the harbour;
+no ship has two visits that overlap; a visit "already inside at window start" is the ship's first,
+and a visit with no departure its last. With `--against`, all four months have the same rows as a
+local run of the same code on the same 119 days.
+
+The same table is in Cassandra: `make k8s-load-cassandra` (#52) wrote 2,232 rows to
+`visits_by_port_month` and to `stays_by_vessel`, and `visits_by_port_month` holds 751, 537, 473
+and 471 rows for the four months.
+
+**Against the first run (1 Dec, `spark-jobs:ce054a9`, each month read with 2 days of padding):**
+that run had 2,284 visits. The 52 it has and this run doesn't are all "already inside at window
+start": the second half of a stay that the padding cut in two (see Months and reruns above). This
+run has no visit the first one lacks. 76 visits are in both and gained a departure, because a
+stay now ends where the ship is seen leaving, however long it is: 46 of them are now complete, 13
+ambiguous, and 17 stay incomplete because they began before the data. Three ships as examples:
+ESVAGT FRB 72 (219016601), inside from 18 August to the end of the data, was four visits (one per
+month) and is one; FRB 58 (219012478) was two and is one; ESVAGT FRB 106 (219030123) was three and
+is one.
+
+Reasons: of the 187 incomplete visits, 58 are "already inside at window start; no exit seen
+before window end", 53 "already inside at window start" and 76 "no exit seen before window end".
+Of the 67 ambiguous ones, 60 have a gap over 6 h and 7 a stay under 10 min. Complete stays run
+from 11 min to 2,113 h (median 13.6 h); 15 are longer than 591 h, the longest the first run could
+find.
+
+What the numbers show about the method:
+- **August and November are cut by the data:** August starts with ships already in the harbour
+  on 1 August (86 visits "already inside at window start"), and November ends on the 27th (65
+  visits with no exit), so both have more incomplete visits than September and October.
+- **"Already inside at window start" after August** (25 visits in September to November) are
+  ships whose first message in all the data is inside the harbour, most likely AIS switched on at
+  the quay. A reason like "first seen inside the harbour" would describe these better.
+- **Most visits are harbour craft:** Cargo 463, Pilot 411, Other 319, HSC 312, SAR 133,
+  Dredging 121, Undefined 87, Port tender 83. `large` picks out the merchant calls: 668 of the
+  2,232 visits.
+- **`block` is 0 for every visit:** no day is missing from 1 August to 27 November.
+
+### October 2026: 473 visits against the 547 arrivals of the old analysis
+
+The two numbers count different things over different days, so 547 is not October's arrival
+count. The 547 arrivals (R1 above) cover 84 days, days 8 to 14 of each month from November 2025 to
+October 2026, from the `portarea` files. They count one first entry per ship per 7-day block, and
+skip a ship that starts its block inside the port. The 473 visits cover the 31 days of October
+2026 from the DMA days in the lake, and count every visit.
+
+Like for like, on the same October 2026 DMA rows, the old rules (`esbjerg_r1.detect`, October as
+one block of 31 days) give **113 arrivals** (71 large). Every one of the 113 has a visit with the
+same ship and the same arrival time. `scripts/reconcile_visits_r1.py --month 2026-10` checks this
+on a local copy of all 119 standardized days (the job reads them all), which reproduces the 473
+visits of the school run exactly. The 473 visits split into:
+
+| Visits | Why the old rules don't count them |
+|---|---|
+| 113 | counted by both: the ship's first entry in October |
+| 195 | repeat visits: the old rules count only the first entry per ship and block |
+| 155 | later visits of the 75 ships whose first October message is already inside the harbour: the old rules skip those ships for the whole block |
+| 10 | ships first seen inside the harbour (`already inside at window start`): skipped by the old rules, kept as `incomplete` here |
+| **473** | none left unexplained |
+
+The rules the gap could come from:
+- **Repeat visits and ships that start inside** explain all of it (195 + 155 + 10 = 360 visits).
+- **Merged exits under 30 min** work the other way: without the merge, October has 491 visits, so
+  the merge removes 18. The old rules have no such merge, but it never changes a ship's first
+  entry, so all 113 arrivals still match.
+- **Visits across month edges:** a visit that arrives in September and leaves in October counts in
+  September, and the old rules skip that ship in October (it is inside on 1 October), so its
+  later October visits are part of the 155. A visit that arrives in October and leaves in
+  November counts in October on both sides.
+- **The Nordby exclusion** changes nothing here: visits and arrivals both use `in_zone`
+  (`PORT_ZONE`) from `flag_rows`, and the old rules use `NORDBY_ZONE` only for waiting rows, not
+  for arrivals.
+
+The week the old analysis used, 8 to 14 October 2026, on the DMA rows: 35 arrivals under the old
+rules (25 large) and 87 visits arriving that week (35 large, 79 complete). The 547 spread over 12
+such weeks is about 46 a week. The old analysis' own count for this week (from `portarea`) is not
+in these docs, so the 35 is not checked against it.

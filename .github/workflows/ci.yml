@@ -43,7 +43,19 @@ jobs:
           cache: npm
           cache-dependency-path: services/dashboard/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
+      # The image runs exactly 2 nginx workers whatever the CPU count (the runner has several):
+      # `auto` would start one per CPU, and 256 on the school node ran out of memory.
+      - name: Dashboard image runs 2 nginx workers
+        run: |
+          docker build -t dashboard-check .
+          docker run -d --name dashboard-check --add-host api:127.0.0.1 dashboard-check
+          sleep 3
+          workers="$(docker logs dashboard-check 2>&1 | grep -c 'start worker process [0-9]')"
+          docker rm -f dashboard-check
+          echo "nginx workers: $workers"
+          test "$workers" -eq 2
 
   compose:
     name: Compose file validates

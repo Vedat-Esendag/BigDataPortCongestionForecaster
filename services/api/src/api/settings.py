@@ -4,31 +4,37 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import timedelta
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
+# Shipped inside the package, so it is in the image too.
+DEFAULT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "visits_sample.json"
+VISITS_SOURCES = ("fixture", "cassandra")
 
 
 @dataclass(frozen=True)
 class Settings:
-    redis_url: str
+    visits_source: str
+    visits_fixture: Path
     cassandra_contact_points: tuple[str, ...]
     cassandra_port: int
     cassandra_keyspace: str
     cassandra_local_dc: str
     ports_config: Path
     cors_origins: tuple[str, ...]
-    # A ship whose last prediction is this much older than the newest prediction of any ship is
-    # treated as gone (berthed or sailed away) and left off the ship list. See drop_departed in
-    # clients/redis_client.py.
-    ship_max_age: timedelta
 
 
 def load_settings() -> Settings:
+    source = os.environ.get("VISITS_SOURCE", "fixture")
+    if source not in VISITS_SOURCES:
+        raise ValueError(
+            f"VISITS_SOURCE must be one of {', '.join(VISITS_SOURCES)}, not {source!r}"
+        )
+    fixture = os.environ.get("VISITS_FIXTURE")
     ports_config = os.environ.get("PORTS_CONFIG")
     return Settings(
-        redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+        visits_source=source,
+        visits_fixture=Path(fixture) if fixture else DEFAULT_FIXTURE,
         cassandra_contact_points=tuple(
             os.environ.get("CASSANDRA_CONTACT_POINTS", "localhost").split(",")
         ),
@@ -39,5 +45,4 @@ def load_settings() -> Settings:
         cors_origins=tuple(
             os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://localhost:8080").split(",")
         ),
-        ship_max_age=timedelta(minutes=int(os.environ.get("SHIP_MAX_AGE_MINUTES", "360"))),
     )

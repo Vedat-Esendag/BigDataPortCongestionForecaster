@@ -1,0 +1,109 @@
+# spark/jobs/load_cassandra.py in cluster mode (#21): /lake/curated/visits -> the two visits
+# tables in Cassandra (visits_by_port_month, stays_by_vessel), as a full reload. The driver
+# collects the visits (a few thousand rows) and writes them with the Python cassandra-driver; the
+# log ends with both table counts, and the job fails if they don't match the lake. Run it after
+# make k8s-visits, with:
+#   make k8s-load-cassandra
+# which deletes the previous run of this Job first (a Job can't be changed once created), applies
+# it, waits, and fails unless the driver exits 0 (run-dma.sh). Cassandra must have the tables:
+# cassandra-init creates them from cassandra/schema.cql.
+#
+# Service links are off, as in the API Deployment. Kubernetes otherwise gives every pod a variable
+# per Service in the namespace, and for the `cassandra` Service that is
+# CASSANDRA_PORT=tcp://<cluster ip>:9042, the very name load_cassandra.py reads as a number (the
+# 3 Dec 2026 run failed on it). The driver is a pod Spark creates, so it gets the setting from a
+# pod template (no-service-links.yaml); CASSANDRA_PORT is also set explicitly, which wins over a
+# service variable whatever the template does.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: load-cassandra
+  labels:
+    one-off: load-cassandra
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        spark-job: load-cassandra
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      enableServiceLinks: false # this pod (spark-submit); the driver's is in its pod template
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - load-cassandra
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_CONTACT_POINTS=cassandra
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_PORT=9042
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_KEYSPACE=portcongestion
+            - --conf # enableServiceLinks: false for the driver pod
+            - spark.kubernetes.driver.podTemplateFile=/opt/spark/pod-templates/no-service-links.yaml
+            - --conf
+            - spark.driver.memory=1g
+            - --conf
+            - spark.executor.memory=1g
+            - --conf
+            - spark.executor.instances=1 # reading a few thousand rows of Parquet
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=load-cassandra
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=load-cassandra
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip
+            - local:///opt/app/spark/jobs/load_cassandra.py
+          env:
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+            - name: pod-templates
+              mountPath: /opt/spark/pod-templates
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
+        - name: pod-templates
+          configMap:
+            name: spark-pod-templates # one-off/kustomization.yaml, applied with this Job

@@ -116,7 +116,7 @@ def test_connectors_that_need_a_missing_secret_are_skipped(tmp_path, monkeypatch
     rendered = render(tmp_path, monkeypatch)
 
     assert "webhook-sink" not in rendered
-    assert {"redis-sink", "cassandra-sink", "hdfs-parquet-sink", "dma-csv-source"} <= set(rendered)
+    assert {"redis-sink", "hdfs-parquet-sink", "dma-csv-source"} <= set(rendered)
     assert "ALERT_WEBHOOK_URL" in capsys.readouterr().err
 
 
@@ -168,9 +168,7 @@ def topics_of(name: str) -> list[str]:
     return config["topics"].split(",")
 
 
-@pytest.mark.parametrize(
-    "file", ["redis-sink.json", "cassandra-sink.json", "http-webhook-sink.json"]
-)
+@pytest.mark.parametrize("file", ["redis-sink.json", "http-webhook-sink.json"])
 def test_history_topics_never_reach_redis_cassandra_or_alerts(file):
     assert not [t for t in topics_of(file) if t.startswith("ais.history")]
 
@@ -184,28 +182,5 @@ def test_only_the_hdfs_sink_reads_the_history_topics():
 
 def test_every_sink_topic_has_a_schema():
     schemas = {p.stem for p in (REPO / "schemas" / "avro").glob("*.avsc")}
-    for file in ("hdfs-parquet-sink.json", "redis-sink.json", "cassandra-sink.json"):
+    for file in ("hdfs-parquet-sink.json", "redis-sink.json"):
         assert set(topics_of(file)) <= schemas, file
-
-
-def test_every_cassandra_sink_topic_has_a_table_mapping():
-    config = connector_config("cassandra-sink.json")
-    for topic in config["topics"].split(","):
-        assert any(key.startswith(f"topic.{topic}.portcongestion.") for key in config), topic
-
-
-def test_cassandra_mappings_only_use_columns_that_exist():
-    schema = (REPO / "cassandra" / "schema.cql").read_text()
-    tables = {
-        name: set(re.findall(r"^\s{2}(\w+)\s+[a-z<>]+,?$", body, flags=re.MULTILINE))
-        for name, body in re.findall(
-            r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\)", schema, flags=re.DOTALL
-        )
-    }
-    config = connector_config("cassandra-sink.json")
-    for key, mapping in config.items():
-        match = re.match(r"topic\..+\.portcongestion\.(\w+)\.mapping$", key)
-        if not match:
-            continue
-        columns = {pair.split("=")[0].strip() for pair in mapping.split(",")}
-        assert columns <= tables[match.group(1)], (match.group(1), columns - tables[match.group(1)])

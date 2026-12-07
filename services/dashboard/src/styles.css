@@ -24,19 +24,6 @@ header h1 {
   margin: 0;
   font-size: 1.15rem;
 }
-.status {
-  margin-left: auto;
-  font-size: 0.9rem;
-}
-.status-open::before {
-  content: "\25CF  ";
-  color: #5dd37a;
-}
-.status-connecting::before,
-.status-closed::before {
-  content: "\25CF  ";
-  color: #f0b429;
-}
 main {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
@@ -63,6 +50,12 @@ h2 {
   margin: 0 0 0.5rem;
   font-size: 1rem;
 }
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
 table {
   width: 100%;
   border-collapse: collapse;
@@ -74,9 +67,61 @@ td {
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid #e3e6ea;
 }
+/* Dates and durations stay on one line; names may wrap. */
+td.when,
+td:nth-child(5) {
+  white-space: nowrap;
+}
+td .mmsi {
+  display: block;
+  font-size: 0.75rem;
+  color: #5b6570;
+}
+/* Seven columns can still overflow a phone: scroll the table, not the page. */
+.table-scroll {
+  overflow-x: auto;
+}
+.side-column input[type="search"] {
+  width: 10rem;
+}
+/* Quality badges: green trusted, amber missing an end, red unclear. */
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.badge-complete {
+  background: #dff3e4;
+  color: #1e6b34;
+}
+.badge-incomplete {
+  background: #fdf0d5;
+  color: #8a5a00;
+}
+.badge-ambiguous {
+  background: #fbe0de;
+  color: #9b1c14;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+  color: #5b6570;
+}
 .empty {
   color: #5b6570;
   text-align: center;
+}
+/* Below 1600 px the 60/40 split leaves the table too little room: split evenly. */
+@media (max-width: 1600px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
 }
 @media (max-width: 900px) {
   main {

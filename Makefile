@@ -1,4 +1,4 @@
-# Port congestion forecaster. Run `make help` for the list of targets.
+# Port Analysis Tool. Run `make help` for the list of targets.
 # Versions come from versions.env (one place), secrets from .env (never committed).
 
 include versions.env
@@ -17,10 +17,10 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push images-push images-build dashboard-build clean \
-	k8s-diff k8s-apply k8s-check k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits \
-        local-up local-down local-check local-test-ksqldb \
+	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	k8s-diff k8s-apply k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
+        local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
 help: ## Show this help
@@ -54,6 +54,9 @@ k8s-apply: ## Deploy infra/k8s/overlays/school to the school cluster (namespace 
 k8s-check: ## Smoke test: check every service on the school cluster answers (read-only)
 	infra/k8s/check.sh
 
+k8s-health: ## Read-only health check, two rounds GAP seconds apart (default 60), exits 1 on a FAIL: make k8s-health GAP=60
+	GAP="$(GAP)" infra/k8s/health.sh
+
 k8s-up: k8s-apply k8s-check ## Deploy to the school cluster and wait until every service answers
 
 k8s-test-hdfs: ## Restart the HDFS pods and check a test file survives (HDFS down 1-2 min)
@@ -70,17 +73,23 @@ k8s-hdfs-report: ## HDFS health: datanodes, free space, block problems, size per
 k8s-dma-load: ## Load DMA days into the school lake: make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
 	infra/k8s/spark/school/run-dma.sh load-dma "$(FROM)" "$(TO)"
 
-k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows: make k8s-dma-clean FROM=... TO=...
+k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows, wait, fail unless the driver exits 0: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh clean-dma "$(FROM)" "$(TO)"
 
-k8s-dma-cleanup: ## After k8s-dma-clean or k8s-visits: delete its finished driver pod, executors and claims
+k8s-dma-cleanup: ## After clean-dma, visits or load-cassandra: save driver logs, delete drivers, executors, claims
 	infra/k8s/spark/school/run-dma.sh cleanup
 
 k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh week-count "$(FROM)" "$(TO)"
 
-k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits: make k8s-visits FROM=... TO=...
+k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits, wait, check the driver: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh visits "$(FROM)" "$(TO)"
+
+k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits, wait, check the driver
+	infra/k8s/spark/school/run-dma.sh load-cassandra
+
+k8s-spark-result: ## Fail unless a one-off Spark job's newest driver exited 0: make k8s-spark-result JOB=visits
+	infra/k8s/spark/school/run-dma.sh result "$(JOB)"
 
 k8s-secrets: ## Create or update the Kubernetes Secrets from the keys in .env
 	scripts/create_k8s_secrets.sh
@@ -93,6 +102,9 @@ local-up: ## The whole stack on a local kind cluster, in one command (infra/k8s/
 
 local-check: ## Smoke test of the local kind cluster (read-only)
 	PF_CLUSTER=local infra/k8s/check.sh
+
+local-load-sample: ## Load the 16 sample visits into the local cluster's Cassandra, for the dashboard
+	infra/k8s/load-sample-visits.sh
 
 local-test-ksqldb: ## Restart test of ksqlDB on the local kind cluster
 	PF_CLUSTER=local infra/k8s/test-ksqldb-restart.sh
@@ -222,6 +234,11 @@ spark-push: ## Build spark-jobs:<git sha> for linux/amd64, push to SPARK_REGISTR
 		$(SPARK_BUILD_ARGS) \
 		-f spark/Dockerfile -t $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag . && \
 	echo "pushed $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$$tag (linux/amd64)"
+
+# The standard check before a tag goes into infra/k8s/spark/school/image/kustomization.yaml:
+# anonymous pull, cassandra-driver, and --help of every job in spark/jobs inside the image.
+spark-image-check: ## Check a pushed Spark image: make spark-image-check TAG=<git sha> (default HEAD)
+	scripts/check_spark_image.sh $(SPARK_REGISTRY)/$(SPARK_JOBS_IMAGE):$(or $(TAG),$(shell git rev-parse --short HEAD))
 
 # All our images for the school cluster (one amd64 node), each pushed as $(REGISTRY)/<name>:<git
 # sha>, the same tag for all. Build args and contexts are the ones docker compose uses

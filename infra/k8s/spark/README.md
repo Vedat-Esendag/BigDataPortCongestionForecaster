@@ -6,6 +6,7 @@
 | `school/one-off/` | The smoke job, the test sender, the lake check, the scratch check, the DMA loader and cleaning job, and the week count: one-off Jobs, applied one at a time by hand (the DMA ones and the week count through make) |
 | `school/image/` | The image for both (a kustomize Component), with the IMAGE setting |
 | `rehearsal/` | **Local OrbStack only.** The base Kafka, Schema Registry, HDFS and Spark RBAC, plus `school/` and `school/one-off/` with a local image, and a `hostpath-custom` storage class |
+| `rehearsal/hdfs-replicated/` | **Local OrbStack only.** The rehearsal's HDFS with 3 datanodes and `dfs.replication` 3, for the three-copy demo in `docs/failure-tests.md` |
 
 `school/` adds only Spark objects. Kafka, Schema Registry, HDFS and the `spark` service account
 come from `overlays/school`. `school/` is not part of `deploy.sh` yet, and nothing here has been
@@ -31,6 +32,7 @@ lake. On the school cluster, run one with
 | `clean-dma` | Job, in `one-off/` | landing CSVs to the Esbjerg rows in `/lake/standardized/ais_positions/source=dma` |
 | `week-count` | Job, in `one-off/` | independent count of cleaned days, script from the `week-count-script` ConfigMap |
 | `visits` | Job, in `one-off/` | standardized rows to one row per visit in `/lake/curated/visits/month=YYYY-MM` (#20), whole months: `make k8s-visits FROM=... TO=...` |
+| `load-cassandra` | Job + `spark-pod-templates` ConfigMap, in `one-off/` | `/lake/curated/visits` to the Cassandra visits tables (#21), full reload: `make k8s-load-cassandra` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -108,15 +110,27 @@ ConfigMap, which the target refreshes first. The cleaning job needs an image wit
 make k8s-dma-clean FROM=2026-10-01 TO=2026-10-07
 ```
 
+The Spark targets (`k8s-dma-clean`, `k8s-visits`, `k8s-load-cassandra`) wait for the job, print
+its `[<job>]` log lines and **fail unless the driver pod exited 0**. Never read the result from
+the Job: it only runs spark-submit, which ends 0 even when the driver fails, so the Job says
+Complete either way (on 3 Dec 2026 load-cassandra's driver exited 1 and its Job said Complete).
+Ctrl-C stops only the waiting. To follow the log, or to check a job later:
+
 ```bash
 kubectl -n bd-gr-05 logs -f -l spark-role=driver,spark-job=clean-dma | grep clean-dma
+```
+
+```bash
+make k8s-spark-result JOB=clean-dma
 ```
 
 Once it has finished, delete its driver pod, which takes the executors and all claims with it
 (Spark's own clean-up is refused, see Scratch space above). The Job itself goes a day after it
 finishes (`ttlSecondsAfterFinished`); the driver pod does not, because Spark created it. The
 driver's log goes with the pod and is the only record of lost tasks and executor OOMs, so the
-target first saves it to `data/logs/dma/<driver pod>.log` and prints how many tasks were lost.
+target first saves it to `data/logs/dma/<driver pod>.log` and prints its exit code and how many
+tasks were lost. It covers clean-dma, visits and load-cassandra drivers, deletes their pods and
+claims by the driver's `spark-app-selector` label, and fails at the end if any driver had failed.
 
 ```bash
 make k8s-dma-cleanup

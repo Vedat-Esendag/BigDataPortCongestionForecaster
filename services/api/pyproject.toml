@@ -1,12 +1,11 @@
 [project]
 name = "port-congestion-api"
 version = "0.1.0"
-description = "Stateless FastAPI web tier: REST and WebSocket push for the dashboard (F10)"
+description = "Stateless FastAPI web tier: the port visits analysis for the dashboard (F10)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.162",
     "uvicorn[standard]>=0.54",
-    "redis>=8.1",
     "cassandra-driver>=3.30",
     "pyyaml>=6.0",
     "prometheus-client>=0.26",

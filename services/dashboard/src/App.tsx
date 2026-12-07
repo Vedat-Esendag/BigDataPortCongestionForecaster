@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { OutlookTimeline } from "./components/OutlookTimeline";
+import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
-import { ShipTable } from "./components/ShipTable";
-import { useLiveSocket } from "./hooks/useLiveSocket";
-import type { Outlook, OutlookSlot, PortInfo, Ship } from "./types";
+import { StaysTable } from "./components/StaysTable";
+import type { MovementBucket, PortInfo, Visit } from "./types";
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`/api${path}`);
@@ -11,13 +10,27 @@ async function getJson<T>(path: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+// `large=true` asks the API for merchant calls only (Cargo, Tanker, or 90 m and up); most visits
+// are harbour craft such as pilots, tugs and ferries.
+function withLarge(path: string, merchantOnly: boolean): string {
+  if (!merchantOnly) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}large=true`;
+}
+
+// An MMSI always has 9 digits. Shorter input filters the loaded visits as you type.
+const FULL_MMSI = /^\d{9}$/;
+
 export default function App() {
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [portId, setPortId] = useState<string | null>(null);
-  const [ships, setShips] = useState<Record<number, Ship>>({});
-  const [slots, setSlots] = useState<OutlookSlot[]>([]);
+  const [bucket, setBucket] = useState<Bucket>("day");
+  // On by default: the customer is a port planner, and most visits are harbour craft.
+  const [merchantOnly, setMerchantOnly] = useState(true);
+  const [movements, setMovements] = useState<MovementBucket[]>([]);
+  const [visits, setVisits] = useState<Visit[]>([]);
+  const [mmsi, setMmsi] = useState("");
+  const [stays, setStays] = useState<Visit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { status, lastMessage } = useLiveSocket();
 
   // The first configured port is the default, so the map starts there.
   useEffect(() => {
@@ -29,37 +42,50 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  // First load of the selected port; the socket keeps it current afterwards.
+  // Arrivals and departures for the chart, again whenever the bucket size or the filter changes.
   useEffect(() => {
-    if (!portId) return;
-    const query = `?port=${encodeURIComponent(portId)}`;
-    Promise.all([getJson<Ship[]>(`/ships${query}`), getJson<Outlook>(`/outlook${query}`)])
-      .then(([shipList, outlook]) => {
-        setShips(Object.fromEntries(shipList.map((ship) => [ship.mmsi, ship])));
-        setSlots(outlook.slots);
+    getJson<MovementBucket[]>(withLarge(`/movements?bucket=${bucket}`, merchantOnly))
+      .then(setMovements)
+      .catch((e: Error) => setError(e.message));
+  }, [bucket, merchantOnly]);
+
+  useEffect(() => {
+    getJson<Visit[]>(withLarge("/visits", merchantOnly))
+      .then((list) => {
+        setVisits(list);
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
-  }, [portId]);
+  }, [merchantOnly]);
 
+  // A full MMSI asks the API for that vessel's stays, newest first.
   useEffect(() => {
-    if (!lastMessage) return;
-    if (lastMessage.type === "ship" && lastMessage.ship.port === portId) {
-      const { ship } = lastMessage;
-      setShips((current) => ({ ...current, [ship.mmsi]: ship }));
-    } else if (lastMessage.type === "outlook" && lastMessage.port === portId) {
-      const { slot } = lastMessage;
-      setSlots((current) => [...current.filter((s) => s.slot_start !== slot.slot_start), slot]);
+    if (!FULL_MMSI.test(mmsi)) {
+      setStays(null);
+      return;
     }
-  }, [lastMessage, portId]);
+    let current = true; // ignore a late answer for an MMSI that is no longer typed
+    getJson<Visit[]>(`/vessels/${mmsi}/stays`)
+      .then((list) => current && setStays(list))
+      .catch((e: Error) => setError(e.message));
+    return () => {
+      current = false;
+    };
+  }, [mmsi]);
 
   const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
-  const shipList = useMemo(() => Object.values(ships), [ships]);
+  // One vessel's stays come from their own endpoint, which has no large filter, so filter here.
+  const shown = useMemo(
+    () =>
+      stays?.filter((v) => !merchantOnly || v.large) ??
+      visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
+    [stays, visits, mmsi, merchantOnly],
+  );
 
   return (
     <div className="app">
       <header>
-        <h1>Port Congestion Forecaster</h1>
+        <h1>Port Analysis Tool</h1>
         <label>
           Port{" "}
           <select value={portId ?? ""} onChange={(e) => setPortId(e.target.value)}>
@@ -70,16 +96,23 @@ export default function App() {
             ))}
           </select>
         </label>
-        <span className={`status status-${status}`}>live feed: {status}</span>
+        <label>
+          <input
+            type="checkbox"
+            checked={merchantOnly}
+            onChange={(e) => setMerchantOnly(e.target.checked)}
+          />{" "}
+          Merchant ships only
+        </label>
       </header>
 
       {error && <p role="alert">Could not reach the API: {error}</p>}
 
       <main>
-        <div className="map-column">{port ? <PortMap port={port} ships={shipList} /> : <p>Loading ports...</p>}</div>
+        <div className="map-column">{port ? <PortMap port={port} /> : <p>Loading ports...</p>}</div>
         <div className="side-column">
-          <OutlookTimeline slots={slots} />
-          <ShipTable ships={shipList} />
+          <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
+          <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
         </div>
       </main>
     </div>
