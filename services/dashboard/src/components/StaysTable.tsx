@@ -1,16 +1,9 @@
+import { duration } from "../format";
 import type { Visit } from "../types";
 
 // Times in UTC, the same as the chart, so a visit lines up with its bar.
 const time = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString([], { dateStyle: "short", timeStyle: "short", timeZone: "UTC" }) : "not seen";
-
-// 510 -> "8 h 30 min", 12 -> "12 min".
-function duration(minutes: number | null): string {
-  if (minutes === null) return "unknown";
-  const h = Math.floor(minutes / 60);
-  const m = Math.round(minutes % 60);
-  return h > 0 ? `${h} h ${m} min` : `${m} min`;
-}
 
 interface Props {
   visits: Visit[];

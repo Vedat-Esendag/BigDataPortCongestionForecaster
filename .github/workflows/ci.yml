@@ -43,6 +43,7 @@ jobs:
           cache: npm
           cache-dependency-path: services/dashboard/package-lock.json
       - run: npm ci
+      - run: npm test
       - run: npm run build
       # The image runs exactly 2 nginx workers whatever the CPU count (the runner has several):
       # `auto` would start one per CPU, and 256 on the school node ran out of memory.
