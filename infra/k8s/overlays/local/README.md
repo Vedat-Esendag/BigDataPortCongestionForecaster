@@ -170,7 +170,8 @@ make local-load-sample                        # ends with: visits_by_port_month 
 kubectl port-forward svc/dashboard 8080:8080  # http://localhost:8080
 ```
 
-The chart shows 1 to 4 October 2026 and the table 16 visits (5 with "Merchant ships only").
+The dashboard opens with "Merchant ships only" ticked: the chart shows 1 to 4 October 2026 and
+the table 5 visits (all 16 with the box unticked).
 The dashboard's nginx passes `/api/` on to the API, so `curl -s http://localhost:8080/api/ready`
 should answer `{"store":"cassandra","ready":true}`. The API on its own:
 `kubectl port-forward svc/api 8000:8000`, then <http://localhost:8000/docs>.
