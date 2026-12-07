@@ -24,6 +24,8 @@ installed on your machine besides that container, and `make local-down` removes 
 | `cassandra` | History, keyspace `portcongestion` with its tables | `cassandra:9042` |
 | `hdfs-namenode`, `hdfs-datanode` | The data lake, `/lake`, `/models`, `/checkpoints` created | `hdfs://hdfs-namenode:8020` |
 | `ais-producer` | Live AIS from aisstream.io into Kafka. Only with a key in `.env` | none (it only sends) |
+| `api` | The visits API, reading the Cassandra visits tables (2 pods) | `http://api:8000` |
+| `dashboard` | The analyst views, nginx passing `/api/` on to the API | `http://dashboard:8080` |
 | Spark | Service account and permissions for Spark jobs; jobs run by hand | |
 
 **Wired together** means: the Kafka topics exist, the Avro schemas are registered, the ksqlDB
@@ -46,8 +48,9 @@ up and usable. (The Cassandra sink was removed in #21: the visits are loaded by
 `spark/jobs/load_cassandra.py`.) The HDFS sink stays in the repo and does not run on school:
 [docs/decisions.md](../../../../docs/decisions.md#2-choices-made-for-the-team), section 2, item 25.
 
-Not here yet, because they have no Kubernetes manifests: the Spark live job and the
-dashboard. Run those from docker compose for now (see the main README).
+Cassandra starts empty here (the real visits are only on school), so the dashboard has nothing to
+show until you load the sample: `make local-load-sample`, see [Use it](#use-it). Not here: the Spark
+live job (a first-design stub); the Spark test Jobs run by hand, see the end of this page.
 
 ## What you need
 
@@ -106,7 +109,7 @@ script with the command to look closer:
 
 1. Checks the tools and Docker's memory.
 2. Creates the kind cluster `pf`, or reuses it if it exists.
-3. Builds `pf/kafka-connect` and `pf/ais-producer`, tags them with the current git commit
+3. Builds `pf/kafka-connect`, `pf/ais-producer`, `pf/api` and `pf/dashboard`, tags them with the current git commit
    (`-dirty` if you have uncommitted changes) and loads them into kind. No registry is needed.
 4. Creates the namespace `bd-gr-05` and, from `.env`, the Secrets.
 5. Applies this overlay: every service, its volumes and its init Jobs.
@@ -155,6 +158,23 @@ kubectl port-forward svc/hdfs-namenode 9870    # HDFS web UI: http://localhost:9
 ```
 
 Check everything again at any time (read-only): `make local-check`.
+
+### See the dashboard
+
+Load the 16 sample visits (the ones the API ships) into Cassandra, then open the dashboard. The
+load is a full reload, so running it again leaves the same 16 rows. It needs uv and Java 21, the
+same as the Spark tests.
+
+```bash
+make local-load-sample                        # ends with: visits_by_port_month 16 stays_by_vessel 16
+kubectl port-forward svc/dashboard 8080:8080  # http://localhost:8080
+```
+
+The dashboard opens with "Merchant ships only" ticked: the chart shows 1 to 4 October 2026 and
+the table 5 visits (all 16 with the box unticked).
+The dashboard's nginx passes `/api/` on to the API, so `curl -s http://localhost:8080/api/ready`
+should answer `{"store":"cassandra","ready":true}`. The API on its own:
+`kubectl port-forward svc/api 8000:8000`, then <http://localhost:8000/docs>.
 
 ### Loading DMA history files
 

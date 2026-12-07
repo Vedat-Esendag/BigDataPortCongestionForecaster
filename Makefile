@@ -20,7 +20,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
-        local-up local-down local-check local-test-ksqldb \
+        local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
 help: ## Show this help
@@ -102,6 +102,9 @@ local-up: ## The whole stack on a local kind cluster, in one command (infra/k8s/
 
 local-check: ## Smoke test of the local kind cluster (read-only)
 	PF_CLUSTER=local infra/k8s/check.sh
+
+local-load-sample: ## Load the 16 sample visits into the local cluster's Cassandra, for the dashboard
+	infra/k8s/load-sample-visits.sh
 
 local-test-ksqldb: ## Restart test of ksqlDB on the local kind cluster
 	PF_CLUSTER=local infra/k8s/test-ksqldb-restart.sh
