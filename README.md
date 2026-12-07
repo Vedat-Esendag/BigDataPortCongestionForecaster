@@ -162,12 +162,14 @@ laptop.
 
 ```bash
 make local-up                   # create the cluster, build and load our images, deploy, wire, check
+make local-load-sample          # the 16 sample visits into its Cassandra, for the dashboard
+kubectl port-forward svc/dashboard 8080:8080   # http://localhost:8080 (after source infra/k8s/kind/env.sh)
 make local-check                # check it again later (read-only)
 make local-down                 # delete the cluster and its data
 ```
 
 Needs Docker with 8 GB of memory, kind and kubectl. Cassandra starts empty there, so the dashboard
-shows no visits until the tables are loaded. Details:
+shows no visits until `make local-load-sample` loads the sample (it needs uv and Java 21). Details:
 [infra/k8s/overlays/local/README.md](infra/k8s/overlays/local/README.md).
 
 `make help` lists every target. Before you push: `make lint test`.
