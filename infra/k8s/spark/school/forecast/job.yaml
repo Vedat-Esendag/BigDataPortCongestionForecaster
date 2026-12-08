@@ -1,0 +1,146 @@
+# The ETA and congestion forecasts on the history box (docs/eta-model.md,
+# docs/congestion-forecast.md), in one pod in Spark local mode, like the history-box backfill.
+# Don't apply this file directly: run.sh puts the current code in the forecast-code ConfigMap,
+# sets STEPS, FROM and TO, and applies it.
+#
+# Why one pod and not spark-submit to Kubernetes: the forecast steps read a few GB, and the
+# backfill of the history box ran well this way (local[8], 16 GiB; Oct and Nov in about 40 min
+# each). Why the code comes from a ConfigMap: the image on school (1d621a9) predates the forecast
+# code and has no NumPy, which pyspark.ml needs. The pod installs NumPy itself (same pin as
+# spark/Dockerfile) until an image from main is pushed in #26.
+#
+# Both boxes use the visits of the port box (source=dma) as arrivals, the ones the dashboard
+# shows, so their results compare on the same arrivals and test hours. Outputs:
+#   history box (STEP)       /lake/curated/eta_training_history, congestion_ships_history,
+#                            congestion_counts_history; /models/history/eta, .../congestion
+#   port box (port:STEP)     /lake/curated/eta_training, congestion_ships, congestion_counts;
+#                            /models/eta, /models/congestion (the defaults)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: forecast-history
+  labels:
+    one-off: forecast-history
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 21600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        one-off: forecast-history
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: forecast
+          image: ghcr.io/vedat-esendag/spark-jobs:1d621a9
+          command: [bash, -c]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /spark-local/tmp /spark-local/py /spark-local/app
+              tar xzf /code/code.tgz -C /spark-local/app
+              pip3 install --quiet --no-cache-dir --target /spark-local/py numpy==2.2.6 pytest
+              export HOME=/spark-local CONFIG_DIR=/spark-local/app/config
+              export PYTHONPATH=/spark-local/app/spark:/spark-local/py
+              cd /spark-local/app/spark
+              submit() {
+                /opt/spark/bin/spark-submit --master local[8] --driver-memory 12g \
+                  --conf spark.ui.enabled=false \
+                  --conf spark.local.dir=/spark-local/tmp \
+                  --conf spark.sql.shuffle.partitions=64 \
+                  --conf spark.hadoop.dfs.replication=1 \
+                  --conf spark.sql.session.timeZone=UTC \
+                  --conf spark.driver.extraJavaOptions="-Duser.timezone=UTC -Djava.io.tmpdir=/spark-local/tmp" \
+                  "$@"
+              }
+              for step in $STEPS; do
+                start=$(date +%s)
+                echo "FORECAST $step start $(date -u +%FT%TZ)"
+                # port:<step> runs the same step on the port box, into the default folders
+                curated="$HDFS_URI/lake/curated" source=dma_history sfx=_history
+                models="$HDFS_URI/models/history"
+                if [[ "$step" == port:* ]]; then
+                  step=${step#port:} source=dma sfx="" models="$HDFS_URI/models"
+                fi
+                case "$step" in
+                  test) # pytest runs outside spark-submit, so it needs PySpark on the path,
+                    # and Ivy (the tests' spark-avro package) a home it can write to
+                    py4j=$(ls /opt/spark/python/lib/py4j-*.zip)
+                    JDK_JAVA_OPTIONS=-Duser.home=/spark-local \
+                    PYTHONPATH="$PYTHONPATH:/opt/spark/python:$py4j" python3 -m pytest -q -p no:cacheprovider tests/test_eta_dataset.py \
+                      tests/test_congestion.py tests/test_eta_planning.py ;;
+                  eta-data)
+                    submit jobs/build_eta_dataset.py --source "$source" --visits-source dma \
+                      --from "$FROM" --to "$TO" --output "$curated/eta_training$sfx" ;;
+                  eta-train)
+                    submit training/train_eta.py --start "$FROM" --end "$TO" \
+                      --target residual --near-port-switch --test-fraction 0.15 \
+                      --input "$curated/eta_training$sfx" --model-root "$models/eta" ;;
+                  congestion-data)
+                    submit jobs/build_congestion_dataset.py --source "$source" \
+                      --visits-source dma --from "$FROM" --to "$TO" \
+                      --ships-output "$curated/congestion_ships$sfx" \
+                      --counts-output "$curated/congestion_counts$sfx" ;;
+                  congestion-train)
+                    submit training/train_congestion.py --start "$FROM" --end "$TO" \
+                      --ships "$curated/congestion_ships$sfx" \
+                      --counts "$curated/congestion_counts$sfx" \
+                      --model-root "$models/congestion" ;;
+                  *) echo "unknown step $step" >&2; exit 2 ;;
+                esac
+                echo "FORECAST $step done in $(( $(date +%s) - start )) s"
+              done
+          env:
+            - name: STEPS # set by run.sh
+              value: set-by-run
+            - name: FROM
+              value: set-by-run
+            - name: TO
+              value: set-by-run
+            - name: SPARK_CONF_DIR
+              value: /spark-local/no-conf
+            - name: SPARK_LOCAL_DIRS
+              value: /spark-local/tmp
+            - name: TMPDIR
+              value: /spark-local/tmp
+            - name: HDFS_URI
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: spark-local
+              mountPath: /spark-local
+            - name: code
+              mountPath: /code
+              readOnly: true
+      volumes:
+        - name: spark-local
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: hostpath-custom
+                resources:
+                  requests:
+                    storage: 40Gi
+        - name: code
+          configMap:
+            name: forecast-code

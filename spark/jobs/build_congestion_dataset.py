@@ -6,6 +6,8 @@ Writes /lake/curated/congestion_ships/month=<yyyy-MM>/   one row per ship in vie
 Every month the given days touch is replaced completely; other months stay.
 
 The days must be consecutive (--from/--to): a forecast hour needs the next 24 h of arrivals.
+--source dma_history --visits-source dma: ships in view from the wider history box, arrivals
+counted from the port box, so the counts are the same as with --source dma.
 """
 
 from __future__ import annotations
@@ -26,6 +28,12 @@ from jobs.build_eta_dataset import days_between
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--source", choices=("dma", "dma_history"), default="dma")
+    p.add_argument(
+        "--visits-source",
+        choices=("dma", "dma_history"),
+        help="source of the visits (the arrivals counted); default --source. With --source "
+        "dma_history, dma counts the arrivals the dashboard shows",
+    )
     p.add_argument("--from", dest="start", required=True, help="first day, yyyy-MM-dd")
     p.add_argument("--to", dest="end", required=True, help="last day, yyyy-MM-dd")
     p.add_argument("--port", default="dkebj")
@@ -39,8 +47,13 @@ def main() -> None:
     port = get_port(load_ports(), args.port)
     print(f"[congestion] source {args.source}, {len(days)} days {days[0]}..{days[-1]}")
 
-    std = r1.read_lake(spark, r1.standardized_path(args.source)).where(F.col("day").isin(days))
+    on_days = F.col("day").isin(days)
+    std = r1.read_lake(spark, r1.standardized_path(args.source)).where(on_days)
     positions = r1.class_a_thinned(std, days).persist(StorageLevel.MEMORY_AND_DISK)
+    visits_source = args.visits_source or args.source
+    if visits_source != args.source:
+        std = r1.read_lake(spark, r1.standardized_path(visits_source)).where(on_days)
+        print(f"[congestion] visits from source {visits_source}")
     visits = V.find_visits(std, days).persist(StorageLevel.MEMORY_AND_DISK)
     hours, counts = C.build(spark, positions, visits, port, days)
     month = F.date_format("forecast_ts", "yyyy-MM")

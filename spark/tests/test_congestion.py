@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from pyspark.sql import functions as F
 
 from common import congestion as C
 from common.config import get_port, load_ports
@@ -162,3 +163,37 @@ def test_recent_level_uses_only_days_known_at_the_forecast_hour(spark):
     assert level[T + timedelta(days=9)].large_level == pytest.approx(2.0)
     # 12 h in, no 24 h window has closed yet: no history, so the usual level
     assert level[T + timedelta(hours=12)].level == 1.0
+
+
+def test_calibration_brings_overconfident_chances_down(spark):
+    from training import train_congestion as TC
+
+    # The classifier says 0.3 for ships that never arrive and 0.9 for ships that always do.
+    rows = [(0.3, 0.0)] * 40 + [(0.9, 1.0)] * 10
+    scored = spark.createDataFrame(rows, f"{TC.P} double, {C.label(6)} double")
+    calibrator = TC.fit_calibrator(scored, 6)
+
+    out = TC.calibrated(calibrator, scored.withColumn("forecast_ts", F.lit(T)))
+    got = {r[TC.P_RAW]: r[TC.P] for r in out.select(TC.P_RAW, TC.P).distinct().collect()}
+    assert got[0.3] == pytest.approx(0.0)
+    assert got[0.9] == pytest.approx(1.0)
+    assert "forecast_ts" in out.columns
+
+
+def test_calibration_table_compares_expected_and_arrived_per_hour(spark):
+    from training import train_congestion as TC
+
+    # Two hours; a cargo ship 5 nm out arrives, a fishing boat 80 nm out does not.
+    rows = [
+        (T, "Cargo", 5.0, 0.9, 1.0),
+        (T, "Fishing", 80.0, 0.2, 0.0),
+        (T + timedelta(hours=1), "Cargo", 5.0, 0.7, 1.0),
+    ]
+    ddl = f"forecast_ts timestamp, type string, distance_to_port_nm double, {TC.P} double, "
+    scored = spark.createDataFrame(rows, ddl + f"{C.label(6)} double")
+    table = {(r["group"], r["band"]): r for r in TC.calibration(scored, 6)}
+
+    assert table[("cargo_tanker", "<10nm")]["expected"] == pytest.approx(0.8)  # (0.9 + 0.7) / 2
+    assert table[("cargo_tanker", "all")]["arrived"] == pytest.approx(1.0)
+    assert table[("fishing", "60nm+")]["expected"] == pytest.approx(0.1)
+    assert table[("fishing", "60nm+")]["arrived"] == 0.0

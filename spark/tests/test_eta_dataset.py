@@ -555,3 +555,15 @@ def test_job_reads_the_days_before_and_prints_a_prediction_without_rows():
         "median_ae_min": None,
     }
     assert job.format_error_row(row).endswith("no errors")
+
+
+def test_job_keeps_only_the_rows_of_ships_that_arrive(spark):
+    from jobs import build_eta_dataset as job
+
+    rows = spark.createDataFrame(
+        [("111", 1), ("111", 2), ("222", 3), (None, 4)], "mmsi string, n int"
+    )
+    arrivals = spark.createDataFrame([("111",), ("111",), ("333",)], "mmsi string")
+    kept = job.only_ships(rows, arrivals)
+    assert sorted(r["n"] for r in kept.collect()) == [1, 2]
+    assert kept.columns == ["mmsi", "n"]

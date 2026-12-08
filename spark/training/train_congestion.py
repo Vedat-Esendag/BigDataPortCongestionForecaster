@@ -6,15 +6,20 @@ Model:  per horizon h, a GBTClassifier gives every ship in view its chance of ar
         from ships not in view yet, per hour of the day (unseen_rates), scaled by how busy the
         last LEVEL_DAYS days were against the training period (recent_level): traffic moves
         from month to month (August 15.5 arrivals a day, October 10). common/congestion.py
-        explains the two parts.
+        explains the two parts. The chances are calibrated (fit_calibrator) before they are
+        summed: the raw GBT chances are far too high for the many ships that won't arrive.
 Split:  by forecast hour. The latest --test-fraction of hours is the test period; training hours
-        whose horizon reaches into it are dropped, so no test arrival is seen in training.
+        whose horizon reaches into it are dropped, so no test arrival is seen in training. Of the
+        training hours, the latest CALIBRATION_FRACTION fit the calibrator, the rest the
+        classifier (with the same gap).
 Checks: on the test hours, the error of the counts (all ships, and large ships) against two
         baselines: the average for that hour of the day, and the ships in view heading in
         fast enough to make it by distance / closing speed.
-Output: <model root>/v=<UTC timestamp>/model_<h>h   one PipelineModel per horizon
-        <model root>/v=<UTC timestamp>/metadata/    one JSON line: features, unseen rates and
-                                                    the test errors
+Output: <model root>/v=<UTC timestamp>/model_<h>h        one PipelineModel per horizon
+        <model root>/v=<UTC timestamp>/calibrator_<h>h   its IsotonicRegressionModel
+        <model root>/v=<UTC timestamp>/metadata/         one JSON line: features, unseen rates,
+                                                         the test errors with and without
+                                                         calibration, the calibration table
 """
 
 from __future__ import annotations
@@ -28,18 +33,23 @@ from pyspark.ml import Pipeline, PipelineModel
 from pyspark.ml.classification import GBTClassifier
 from pyspark.ml.feature import Imputer, StringIndexer, VectorAssembler
 from pyspark.ml.functions import vector_to_array
+from pyspark.ml.regression import IsotonicRegression, IsotonicRegressionModel
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from common import congestion as C
 from common import eta_dataset as eta
+from common import eta_planning as plan
 from common.config import lake_path, model_root
 from training.train_eta import SWITCH_MIN_CLOSING_KN, save_model
 
 log = logging.getLogger("train_congestion")
 
 P = "p_arrive"
+P_RAW = "p_arrive_raw"
 LEVEL_DAYS = 7  # recent_level looks back this many days, all known at the forecast hour
+# The latest share of the training hours fits the calibrator, not the classifier.
+CALIBRATION_FRACTION = 0.15
 
 
 def default_model_root() -> str:
@@ -103,6 +113,60 @@ def probability(model: PipelineModel, ships: DataFrame) -> DataFrame:
     return scored.withColumn(P, vector_to_array("probability")[1]).drop(
         "features", "rawPrediction", "probability", "prediction"
     )
+
+
+def fit_calibrator(scored: DataFrame, h: int) -> IsotonicRegressionModel:
+    """A monotone map from the classifier's p_arrive to how often ships with it arrived within h.
+
+    Spark's GBT starts every row at a 50 % chance and 50 small steps don't bring the thousands of
+    ships that plainly won't arrive down to near 0: they keep about 1-2 % each. Summed over the
+    ~250 ships in view of the history box that is several ships too many per hour. Fit it on
+    hours the classifier did not see (split_hours on the training hours).
+    """
+    return IsotonicRegression(featuresCol=P_RAW, labelCol=C.label(h), predictionCol=P).fit(
+        scored.select(F.col(P).alias(P_RAW), C.label(h))
+    )
+
+
+def calibrated(calibrator: IsotonicRegressionModel, scored: DataFrame) -> DataFrame:
+    """p_arrive becomes the calibrated chance; the classifier's own one stays as p_arrive_raw."""
+    return calibrator.transform(scored.withColumnRenamed(P, P_RAW))
+
+
+DISTANCE_BANDS_NM = (10, 30, 60)  # calibration cells: <10, 10-30, 30-60, 60+ nm from the port
+
+
+def distance_band(nm):
+    names = ["<10nm", "10-30nm", "30-60nm"]
+    out = F.lit("60nm+")
+    for edge, name in reversed(list(zip(DISTANCE_BANDS_NM, names, strict=True))):
+        out = F.when(nm < edge, name).otherwise(out)
+    return out
+
+
+def calibration(scored: DataFrame, h: int) -> list[dict]:
+    """Expected against actual arrivals within h, per ship group and distance band.
+
+    expected is the sum of p_arrive and arrived the sum of the label, both per forecast hour, so
+    they read as ships per hour. A calibrated classifier has the two about equal in every cell; a
+    cell where expected is much larger is where a forecast that runs high comes from.
+    """
+    hours = scored.select("forecast_ts").distinct().count() or 1
+    df = scored.withColumn("group", plan.ship_group(F.col("type"))).withColumn(
+        "band", distance_band(F.col("distance_to_port_nm"))
+    )
+    df = df.unionByName(df.withColumn("band", F.lit("all")))
+    rows = (
+        df.groupBy("group", "band")
+        .agg(
+            F.count("*").alias("rows"),
+            (F.sum(P) / hours).alias("expected"),
+            (F.sum(C.label(h)) / hours).alias("arrived"),
+        )
+        .orderBy("group", "band")
+        .collect()
+    )
+    return [r.asDict() for r in rows]
 
 
 def unseen_rates(ships: DataFrame, counts: DataFrame, h: int) -> dict[str, dict[int, float]]:
@@ -272,16 +336,32 @@ def main() -> None:
         test_from,
     )
 
+    # The classifier learns on the earlier training hours, the calibrator on the later ones.
+    fit_s, _, cal_s, _, cal_from = split_hours(train_s, train_c, CALIBRATION_FRACTION)
+    log.info("classifier hours before %s, calibration hours from it", cal_from)
     level = recent_level(counts, test_c, train_c).cache()
-    models, errors, rates = {}, {}, {}
+    models, errors, raw_errors, rates, calib = {}, {}, {}, {}, {}
     for h in C.HORIZONS_H:
-        model = fit_classifier(train_s, h)
+        model = fit_classifier(fit_s, h)
+        calibrator = fit_calibrator(probability(model, cal_s), h)
         unseen = unseen_rates(train_s, train_c, h)
         baseline = hour_of_day_means(train_c, h)
-        fc = forecast(probability(model, test_s), test_c, h, unseen, baseline, level)
+        scored_test = calibrated(calibrator, probability(model, test_s)).cache()
+        fc = forecast(scored_test, test_c, h, unseen, baseline, level)
         errors[f"{h}h"] = count_errors(fc)
+        raw = scored_test.drop(P).withColumnRenamed(P_RAW, P)
+        raw_errors[f"{h}h"] = count_errors(forecast(raw, test_c, h, unseen, baseline, level))
         for row in errors[f"{h}h"]:
             log.info("test next %dh %s", h, row)
+        for row in raw_errors[f"{h}h"]:
+            if row["forecast"] == "model":
+                log.info("test without calibration next %dh %s", h, row)
+        calib[f"{h}h"] = {"test_raw": calibration(raw, h), "test": calibration(scored_test, h)}
+        for part, rows in calib[f"{h}h"].items():
+            for row in rows:
+                log.info("calibration %s next %dh %s", part, h, row)
+        scored_test.unpersist()
+        models[f"calibrator_{h}h"] = calibrator
         models[f"model_{h}h"] = model
         rates[f"{h}h"] = {"unseen": unseen, "hour_of_day": baseline}
 
@@ -297,7 +377,10 @@ def main() -> None:
         "train_mean_24h": train_c.agg(
             F.avg(C.count_column(24)), F.avg(C.count_column(24, True))
         ).first()[:],
+        "calibration_from": cal_from,
         "test_errors": errors,
+        "test_errors_without_calibration": raw_errors,
+        "calibration": calib,
     }
     path = save_model(
         spark,

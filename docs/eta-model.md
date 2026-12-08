@@ -71,6 +71,15 @@ Build it from a range of DMA days instead:
 spark-submit jobs/build_eta_dataset.py --source dma --from 2026-10-01 --to 2026-10-31
 ```
 
+Build it from the wider history box (`clean_dma.py --box history`, Elbe mouth to Hanstholm, about 140 nm out), into its own folder. `--visits-source dma` takes the arrivals from the port box, the ones the dashboard shows, so the two tables have the same arrivals. The job keeps only the rows of ships that arrive, so the through traffic of the wide box costs little: on school, on 8 cores, August to November took 12 minutes and gave 47,074 snapshots (11,016 with the port box).
+
+```bash
+spark-submit jobs/build_eta_dataset.py --source dma_history --visits-source dma \
+  --from 2026-08-01 --to 2026-11-27 --output /lake/curated/eta_training_history
+```
+
+Train on it with `--input /lake/curated/eta_training_history --model-root /models/history/eta`. On school, `infra/k8s/spark/school/forecast/run.sh` runs both boxes in one pod (steps `eta-data` and `eta-train`, `port:` in front for the port box).
+
 Train the model. The validation set is the last 20 % of arrivals by time:
 
 ```bash
@@ -112,20 +121,28 @@ One averaged error doesn't tell a planner much. `common/eta_planning.py` adds tw
 - **Errors at decision times** (`validation_planner_errors`, `test_planner_errors`): the error 2 h, 6 h and 24 h before arrival (±25 %), per ship group, next to distance ÷ speed. The groups are cargo/tanker, service (crew boats and other work boats), fishing and other (mostly passenger). Crew boats are over half the arrivals but rarely need a berth plan. Fishing boats linger in the box for hours, so they make up most of the far-out rows.
 - **A range instead of a point** (`ranges`, `test_range_coverage`): 70 % ranges, fitted on the validation weeks per predicted lead (under 1 h, 1–3 h, 3–8 h, 8–24 h, over 24 h) and ship group, and applied with `with_range`. The test check is that about 70 % of arrivals fall inside.
 
-Test weeks (9–27 Nov), minutes off. The model's median is shown first, with distance ÷ speed in brackets:
+Test weeks (9–27 Nov), run on school on 8 Dec 2026. Both boxes use the same code, the same 1,500 arrivals from the port box's visits and the same test arrivals, so the only difference is how far out the ships are seen. Median minutes off, distance ÷ speed in brackets, and how many arrivals the number rests on:
 
 | | 2 h out | 6 h out | 24 h out |
 |---|---|---|---|
-| All | 56 (21) | **134** (206) | **888** (1,189) |
-| Cargo/tanker | 21 (18) | 529 (662), 3 arrivals | 386 (1,207), 1 arrival |
-| Service | 61 (25) | **117** (293) | **157** (1,359) |
-| Fishing | 88 (23) | **133** (183) | 1,004 (1,106) |
+| All, history box | **19** (15), 191 arrivals | **99** (139), 137 | **332** (3,024), 54 |
+| All, port box | 51 (21), 101 | 138 (206), 48 | 888 (1,189), 17 |
+| Cargo/tanker, history box | **11** (12), 71 | **83** (81), 45 | **348** (2,914), 12 |
+| Cargo/tanker, port box | 21 (18), 29 | 528 (662), 3 | 386 (1,207), 1 |
+| Service, history box | **25** (16), 85 | **93** (121), 61 | 271 (5,583), 35 |
+| Service, port box | 51 (25), 42 | 117 (293), 17 | 157 (1,359), 10 |
+| Fishing, history box | 188 (23), 28 | **128** (183), 27 | **933** (1,106), 6 |
+| Fishing, port box | 88 (23), 28 | 135 (183), 27 | 1,004 (1,106), 6 |
 
-- From 6 h out, the model beats physics clearly.
-- At 2 h, distance ÷ speed is still better, even after the switch point moved from 2 h to 3 h. The move was chosen on the validation weeks, and on the test weeks it lowered the 2 h median from 81 to 56 minutes.
-- For cargo ships, 6 h and 24 h rest on 3 and 1 arrivals, because the box sees them too late. More lead time needs the history box.
+The port-box row reproduces the earlier results (2 h all 56, 6 h 134, 24 h 888) within a few minutes.
 
-The ranges hold up on the test weeks: 70 % of all arrivals fall inside the 70 % range, as do 76 % of cargo/tanker and 73 % of fishing. Service boats are the exception at 59 %, because their ranges close in are only minutes wide.
+- **Coverage is the big gain.** With the history box 3 times as many test arrivals get a forecast 6 h ahead (137 against 48) and 3 times as many 24 h ahead. For cargo ships it is 45 arrivals at 6 h instead of 3, and 12 at 24 h instead of 1.
+- **Cargo ships 6 h out:** 83 minutes off instead of 528. On the median, distance ÷ speed is as good (81), but its mean error is 811 minutes against the model's 182: ships that slow down, wait or call somewhere else first throw physics far off, and the model learns them.
+- **2 h out:** the model is now about as good as distance ÷ speed on the median (19 against 15) and much better on the mean (109 against 197 minutes).
+- **24 h out:** for cargo ships and service boats the model is 8 to 20 times closer than distance ÷ speed, which doesn't work that far out. A 12-knot ship covers the 140 nm of the box in about 12 h, so most cargo ships 24 h out are still beyond it. Service boats at 24 h get worse on the median (271 against 157), but on 35 arrivals instead of 10, so the port-box number was mostly the few easy ones.
+- **Fishing boats close in got worse** (188 minutes at 2 h, against 88 with the port box and 23 for distance ÷ speed). The validation weeks show the same, so it is real: the trees learn from the many fishing boats lingering far out and add too much to the ones steaming home. Fishing boats rarely need a berth plan. If they matter, answering them with distance ÷ speed close in is the simple fix, chosen on the validation weeks.
+
+The ranges still hold on the test weeks: 69 % of all arrivals fall inside the 70 % range, and 68 % of cargo/tanker, 68 % of fishing and 70 % of service (59 % with the port box). They are a little wider on average (933 minutes against 856), because more of the rows are far out.
 
 ## The anchorage
 
@@ -146,7 +163,7 @@ MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NU
 
 ## Known limits
 
-- **Short lead times for ships from far away.** The DMA loader keeps only rows inside the `ports.yaml` bbox, so a cargo ship is mostly first seen 1–2 h out. Crew boats working inside the box, and ships at the anchorage, reach further. The wider history box (`clean_dma.py --box history`, then `--source dma_history`) fixes this. In a one-day test it gave 13 of 15 arrivals snapshots more than 2 h out, up to 19 h. Remember that the live feed itself is estimated to see only 3–5 h out.
+- **The live feed sees the port box only.** The history box gives the model ships 6 to 12 h out in the backtest above. Live, the producer subscribes to aisstream with `bbox` in `config/ports.yaml`, so this only helps once the subscription is widened toward `history_bbox`. The live feed itself is estimated to see only 3–5 h out, so live results may fall between the two boxes.
 - **Congestion features didn't help.** Ships in port as a feature made every rolling-fold check worse. The ship's own trip history helped only a little (mean 276 vs 282), in 2 of 4 folds, so it was left out. The congestion forecast (`docs/congestion-forecast.md`) answers the planner's question directly instead.
 - **Weather is history, not forecasts.** See the weather section above. Wind and wave directions are left out until they're split into sine and cosine.
 - **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 180 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.

@@ -30,7 +30,8 @@ docs/eta-model.md.
 
 LIMIT: the positions only cover the box each source was cut to. DMA days are cut to the port bbox
 in config/ports.yaml (about 30 to 55 km across), so a ship is first seen 1 to 2 hours before it
-enters, unless it waits at the anchorage. Longer lead times need a wider box in the loader.
+enters, unless it waits at the anchorage. source=dma_history (clean_dma.py --box history, about
+140 nm out) sees most ships 6 to 12 hours out; docs/eta-model.md compares the two.
 """
 
 from __future__ import annotations
