@@ -4,8 +4,15 @@ Input:  /lake/curated/eta_training (common.eta_dataset.OUTPUT_COLUMNS), arrivals
 Label:  minutes_to_arrival (default; known for every snapshot) or delay_minutes (only snapshots
         with a broadcast ETA; the live job would add it to the crew's ETA)
 Split:  by arrival time (eta_dataset.time_split): the last 20% of arrivals validate
-Model:  StringIndexer for the text features, Imputer (median) for the numbers, VectorAssembler,
-        GBTRegressor. A FIRST VERSION to have the whole path working: tune it (TODO(F7)).
+Model:  an MLlib Pipeline: StringIndexer for the text features, Imputer (median) for the
+        numbers, VectorAssembler, GBTRegressor.
+Tuning: --tune fits every TUNING_GRID setting (tree depth and count, with or without weighting
+        snapshots by how far out the ship is) and keeps the one with the lowest validation
+        error. A loop of our own rather than CrossValidator or TrainValidationSplit: those split
+        rows at random, so snapshots of one voyage would land on both sides; this validates on
+        the latest arrivals.
+Fallback: --fallback answers with distance / speed in the cells (ship group x predicted band)
+        where that was clearly better on validation (FALLBACK_MARGIN).
 Weather: --weather off (default) leaves the weather columns out; on adds them as features;
         compare keeps only snapshots that have weather and fits two models on exactly the same
         train and validation rows, one without and one with weather, so the difference in their
