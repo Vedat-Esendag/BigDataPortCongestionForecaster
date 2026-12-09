@@ -104,6 +104,37 @@ td .mmsi {
   background: #fbe0de;
   color: #9b1c14;
 }
+/* Weather outlook: blocks that reach a limit in the red of the quality badges. */
+.weather h3 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.95rem;
+}
+/* Nine narrow columns: tighter cells so 48 hours fit the side column without scrolling. */
+.weather th,
+.weather td {
+  padding: 0.3rem 0.25rem;
+  font-size: 0.85rem;
+  text-align: center;
+}
+.weather th[scope="row"] {
+  text-align: left;
+  white-space: nowrap;
+}
+.weather td.over {
+  background: #fbe0de;
+  color: #9b1c14;
+  font-weight: 600;
+}
+.weather-warnings {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.1rem;
+  font-size: 0.9rem;
+}
+.weather-note {
+  font-size: 0.8rem;
+  font-weight: normal;
+  color: #5b6570;
+}
 .pager {
   display: flex;
   align-items: center;

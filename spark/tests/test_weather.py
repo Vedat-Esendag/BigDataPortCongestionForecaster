@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -144,3 +144,106 @@ def test_with_weather_only_drops_rows_missing_any_feature(spark, missing):
 
     assert train_eta.with_weather_only(full).count() == 1
     assert train_eta.with_weather_only(partial).count() == 0
+
+
+# ------------------------------------------------------------------ live forecasts (outlook)
+FC_DDL = "port string, product string, fetched_at timestamp, payload string"
+
+
+def _response(start: str, values: dict[str, list]) -> str:
+    """An Open-Meteo forecast body: hourly arrays from `start`, one hour apart."""
+    first = datetime.fromisoformat(start)
+    n = len(next(iter(values.values())))
+    times = [(first + timedelta(hours=k)).strftime("%Y-%m-%dT%H:%M") for k in range(n)]
+    return json.dumps({"hourly_units": {"time": "iso8601"}, "hourly": {"time": times, **values}})
+
+
+def _forecast_rows(spark, rows):
+    return spark.createDataFrame(rows, FC_DDL)
+
+
+def test_forecast_payloads_become_one_row_per_product_and_hour(spark):
+    raw = _forecast_rows(
+        spark,
+        [
+            (
+                "dkebj",
+                "wind",
+                datetime(2026, 12, 9, 9, 18),
+                _response(
+                    "2026-12-09T00:00",
+                    {
+                        "wind_speed_10m": [10.0, 12.0],
+                        "wind_gusts_10m": [15.0, 41.0],
+                        "wind_direction_10m": [200, 210],
+                        "pressure_msl": [1010.0, 1011.0],
+                    },
+                ),
+            ),
+            (
+                "dkebj",
+                "marine",
+                datetime(2026, 12, 9, 9, 18),
+                _response(
+                    "2026-12-09T00:00", {"wave_height": [0.9, 1.6], "wave_period": [5.0, 5.5]}
+                ),
+            ),
+        ],
+    )
+    rows = wx.parse_forecasts(raw).orderBy("product", "hour").collect()
+
+    assert [(r.product, r.hour.hour) for r in rows] == [
+        ("marine", 0),
+        ("marine", 1),
+        ("wind", 0),
+        ("wind", 1),
+    ]
+    assert rows[1].wave_height_m == 1.6 and rows[1].wind_gust_kn is None
+    assert rows[3].wind_gust_kn == 41.0 and rows[3].wave_height_m is None
+    assert rows[3].wind_dir_deg == 210.0
+
+
+def test_outlook_takes_the_newest_forecast_issued_by_t_and_flags_the_limits(spark):
+    t = datetime(2026, 12, 9, 10)
+
+    def wind(fetched, gusts):
+        return (
+            "dkebj",
+            "wind",
+            fetched,
+            _response(
+                "2026-12-09T09:00",
+                {
+                    "wind_speed_10m": [10.0] * len(gusts),
+                    "wind_gusts_10m": gusts,
+                    "wind_direction_10m": [200] * len(gusts),
+                },
+            ),
+        )
+
+    marine = (
+        "dkebj",
+        "marine",
+        datetime(2026, 12, 9, 9, 18),
+        _response(
+            "2026-12-09T09:00",
+            {"wave_height": [1.0, 1.4, 1.5, 2.0], "wave_period": [5.0, 5.0, 6.0, 6.0]},
+        ),
+    )
+    raw = _forecast_rows(
+        spark,
+        [
+            wind(datetime(2026, 12, 9, 8, 18), [99.0, 99.0, 99.0, 99.0]),  # older: not used
+            wind(datetime(2026, 12, 9, 9, 18), [20.0, 30.0, 39.0, 45.0]),  # newest by t
+            wind(datetime(2026, 12, 9, 10, 18), [1.0, 1.0, 1.0, 1.0]),  # after t: not used
+            marine,
+        ],
+    )
+    rows = wx.outlook(wx.parse_forecasts(raw), t, 2, gust_limit_kn=39, wave_limit_m=1.5).collect()
+
+    # hours t and t + 1 only (the 09:00 hour is before t, 12:00 is past the 2 h)
+    assert [r.hour for r in rows] == [t, t + timedelta(hours=1)]
+    assert [r.wind_gust_kn for r in rows] == [30.0, 39.0]
+    assert [r.wave_height_m for r in rows] == [1.4, 1.5]
+    assert [(r.gust_over, r.wave_over) for r in rows] == [(False, False), (True, True)]
+    assert all(r.issued_at == datetime(2026, 12, 9, 9, 18) for r in rows)

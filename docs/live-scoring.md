@@ -5,6 +5,7 @@ Once an hour, `spark/jobs/score_live.py` turns the live feed into what a port pl
 - **Arrivals:** how many ships will arrive in the next 6, 12 and 24 hours, all ships and large ships.
 - **Ships in port:** how many ships will be in port 6, 12 and 24 hours from now, against how many are there now.
 - **Ships in view:** each ship's chance of arriving within 6, 12 and 24 hours, what its crew typed as destination, and its ETA with a 70 % range.
+- **Weather outlook:** wind, gusts and waves for the next 48 hours from Open-Meteo's newest forecast, with the hours that reach the operating limits flagged.
 
 The API serves the newest hour at `GET /forecast?port=dkebj`. The dashboard shows it as **Next 24 hours** above the movements chart, and hides the panel while there is no forecast.
 
@@ -22,6 +23,30 @@ The scorer runs the training code, so nothing is computed differently live than 
    - **ETA:** the model, its near-port switch, the cells where it falls back to distance ÷ speed, and the ranges.
    - **Congestion:** per horizon, the classifier and its calibrator, the rates for ships not in view yet (per hour of day, times a weekday factor when that helped), and the stay-length curves.
 5. **Score.** The congestion and ships-in-port forecasts are added up the same way as in `training/train_congestion.py` (`docs/congestion-forecast.md`).
+6. **Weather outlook.** See below.
+
+## Weather outlook
+
+The Open-Meteo connectors fetch a 72-hour hourly forecast for the port every hour. One fetch is for wind, gusts and direction (in knots), the other for waves and period. The recorder archives each response unchanged to `/lake/raw/weather_forecast`, with the JSON in `payload`. Until this outlook, nothing read them.
+
+- `common/weather.parse_forecasts` unpacks the hourly arrays into one row per product, fetch and hour.
+- `common/weather.outlook` keeps the newest fetch of each product issued by *t*, so a run never uses a forecast it couldn't have had. It takes the hours *t* to *t* + 47 (`outlook.horizons_hours` in `config/thresholds.yaml`) and flags the hours that reach the limits.
+- The limits are `weather_limits` in `config/thresholds.yaml`: gusts of 39 kn (about 20 m/s, where container cranes usually stop) and waves of 1.5 m (where crew transfer vessels to the wind farms usually stop). These are typical values, not confirmed for Esbjerg.
+- The job writes the outlook to `/lake/curated/live_weather` and the Cassandra table `weather_outlook_by_port`, with the limits on each row. `GET /forecast` returns it as `weather`, `weather_issued_at` and `weather_limits`. Without a recorded forecast, `weather` is empty and the rest of the forecast still runs.
+- The dashboard shows it in the forecast panel, between the totals and the ships. The hours that reach a limit are listed in words ("Waves of 1.5 m or more: 9 Dec, 20:00 – 10 Dec, 05:00"), above the strongest gust and highest waves per 6-hour block, with the blocks over a limit in red.
+
+Dry run on school, 9 Dec 2026 at 11:00 UTC:
+
+```text
+[live] weather next 48 h (issued 09 10:18 UTC; limits gusts 39 kn, waves 1.5 m):
+[live]   09 11:00  gusts   22 kn  waves 1.6 m  waves over limit
+[live]   09 17:00  gusts   24 kn  waves 2.1 m  waves over limit
+...
+[live]   10 23:00  gusts   48 kn  waves 2.9 m  gusts over limit, waves over limit
+[live]   11 05:00  gusts   41 kn  waves 3.2 m  gusts over limit, waves over limit
+```
+
+The outlook is the forecast as issued, not a model of ours. `docs/eta-model.md` (weather) shows how arrivals relate to the waves. In the backtest, weather at the port didn't improve the ETA model, so the models don't use the outlook.
 
 ## Running it
 
@@ -51,7 +76,7 @@ Every hour, writing to the lake and Cassandra:
 kubectl -n bd-gr-05 apply -f infra/k8s/spark/school/live-score/cronjob.yaml
 ```
 
-Before the first run, Cassandra needs the two new tables in `cassandra/schema.cql` (`port_forecast_by_port`, `ship_forecast_by_port`). The cassandra-init Job applies the file and changes nothing that exists. The API and dashboard need an image built from this branch.
+Before the first run, Cassandra needs the three new tables in `cassandra/schema.cql` (`port_forecast_by_port`, `ship_forecast_by_port`, `weather_outlook_by_port`). The cassandra-init Job applies the file and changes nothing that exists. The API and dashboard need an image built from this branch.
 
 ## The live view and the history box
 

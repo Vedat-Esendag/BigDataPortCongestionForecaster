@@ -1,13 +1,17 @@
-"""Score the live feed once: ETA, arrivals and ships in port for the next 6, 12 and 24 hours.
+"""Score the live feed once: ETA, arrivals and ships in port for the next 6, 12 and 24 hours,
+and the weather outlook for the next 48.
 
 Run it a few minutes after each whole hour t (a CronJob, infra/k8s/spark/school/live-score/).
 
     in   /lake/raw/ais_position, ais_static   the live feed (kafka_to_lake.py), last LOOKBACK_DAYS
          <models>/eta/v=<newest>               training/train_eta.py
          <models>/congestion/v=<newest>        training/train_congestion.py
+         /lake/raw/weather_forecast            the Open-Meteo forecasts (kafka_to_lake.py)
     out  /lake/curated/live_ships/day=...      one row per ship in view at t
          /lake/curated/live_forecast/day=...   one row per horizon: arrivals and ships in port
-         Cassandra ship_forecast_by_port, port_forecast_by_port (with --cassandra), for the API
+         /lake/curated/live_weather/day=...    one row per hour ahead: wind, waves, over the limits
+         Cassandra ship_forecast_by_port, port_forecast_by_port, weather_outlook_by_port
+         (with --cassandra), for the API
 
 Everything is computed with the training code: the live rows are put in the DMA layout
 (common.live.standardized) and go through the same visits, ships in view, destination class,
@@ -40,7 +44,8 @@ from common import eta_planning as plan
 from common import live
 from common import occupancy as O
 from common import visits as V
-from common.config import get_port, lake_path, load_ports
+from common import weather as wx
+from common.config import get_port, lake_path, load_ports, load_thresholds
 from common.model_paths import latest_version
 from training import train_congestion as TC
 from training import train_eta as TE
@@ -265,6 +270,51 @@ def score(ships: DataFrame, visits: DataFrame, models: dict, t: datetime, level:
     return scored.select(*SHIP_COLUMNS), forecast
 
 
+OUTLOOK_SCHEMA = (
+    "forecast_ts timestamp, port string, issued_at timestamp, hour timestamp, "
+    "wind_speed_kn double, wind_gust_kn double, wind_dir_deg double, wave_height_m double, "
+    "wave_period_s double, gust_over boolean, wave_over boolean"
+)
+
+
+def weather_outlook(spark: SparkSession, t: datetime, port_id: str, thresholds) -> DataFrame:
+    """The next max(outlook.horizons_hours) hours from the newest forecast issued by t."""
+    days = [(t - timedelta(days=k)).strftime("%Y-%m-%d") for k in (1, 0)]
+    try:
+        raw = spark.read.parquet(lake_path("raw", "weather_forecast"))
+    except Exception:  # no forecast recorded yet: the outlook is empty, the rest still runs
+        return spark.createDataFrame([], OUTLOOK_SCHEMA)
+    raw = raw.where(F.col("day").isin(days) & (F.col("port") == port_id))
+    hours = max(thresholds.horizons_hours)
+    rows = wx.outlook(
+        wx.parse_forecasts(raw), t, hours, thresholds.gust_limit_kn, thresholds.wave_limit_m
+    )
+    return rows.withColumn("forecast_ts", F.lit(t)).select("forecast_ts", *wx.OUTLOOK_COLUMNS)
+
+
+def weather_summary(rows: list, block_h: int = 6) -> list[str]:
+    """Printable lines: per block of hours the strongest gust and highest waves, and the flags."""
+    lines = []
+    for i in range(0, len(rows), block_h):
+        block = rows[i : i + block_h]
+        gust = max((r.wind_gust_kn for r in block if r.wind_gust_kn is not None), default=None)
+        wave = max((r.wave_height_m for r in block if r.wave_height_m is not None), default=None)
+        flags = [
+            name
+            for name, hit in (
+                ("gusts over limit", any(r.gust_over for r in block)),
+                ("waves over limit", any(r.wave_over for r in block)),
+            )
+            if hit
+        ]
+        gust_txt = "-" if gust is None else f"{gust:4.0f} kn"
+        wave_txt = "-" if wave is None else f"{wave:3.1f} m"
+        lines.append(
+            f"{block[0].hour:%d %H:%M}  gusts {gust_txt}  waves {wave_txt}  {', '.join(flags)}"
+        )
+    return lines
+
+
 # ------------------------------------------------------------------ output
 def write_lake(df: DataFrame, name: str, t: datetime) -> None:
     """Append to /lake/curated/<name>/day=<day of t>; a rerun for the same t replaces it."""
@@ -288,6 +338,11 @@ SHIP_CQL = (
     "lon, sog, distance_nm, destination, p_arrive_6h, p_arrive_12h, p_arrive_24h, eta, "
     "eta_lower, eta_upper) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
+WEATHER_CQL = (
+    "INSERT INTO weather_outlook_by_port (port, forecast_ts, hour, issued_at, wind_speed_kn, "
+    "wind_gust_kn, wind_dir_deg, wave_height_m, wave_period_s, gust_over, wave_over, "
+    "gust_limit_kn, wave_limit_m) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 FORECAST_CQL = (
     "INSERT INTO port_forecast_by_port (port, forecast_ts, horizon_h, arrivals, large_arrivals, "
     "in_port, large_in_port, in_port_now, large_in_port_now, ships_in_view, level, "
@@ -299,7 +354,7 @@ def _utc(ts):
     return None if ts is None else ts.replace(tzinfo=timezone.utc)
 
 
-def write_cassandra(port_id: str, ships: list, forecast: list) -> None:
+def write_cassandra(port_id: str, ships: list, forecast: list, weather: list, thresholds) -> None:
     from cassandra.cluster import Cluster
     from cassandra.concurrent import execute_concurrent_with_args
 
@@ -308,6 +363,7 @@ def write_cassandra(port_id: str, ships: list, forecast: list) -> None:
     try:
         session = cluster.connect(os.environ.get("CASSANDRA_KEYSPACE", "portcongestion"))
         ship_stmt, fc_stmt = session.prepare(SHIP_CQL), session.prepare(FORECAST_CQL)
+        wx_stmt = session.prepare(WEATHER_CQL)
         ship_args = [
             (
                 port_id,
@@ -331,7 +387,25 @@ def write_cassandra(port_id: str, ships: list, forecast: list) -> None:
             for r in ships
         ]
         fc_args = [(port_id, _utc(r.forecast_ts), *list(r)[1:]) for r in forecast]
-        for stmt, args in ((ship_stmt, ship_args), (fc_stmt, fc_args)):
+        wx_args = [
+            (
+                port_id,
+                _utc(r.forecast_ts),
+                _utc(r.hour),
+                _utc(r.issued_at),
+                r.wind_speed_kn,
+                r.wind_gust_kn,
+                r.wind_dir_deg,
+                r.wave_height_m,
+                r.wave_period_s,
+                r.gust_over,
+                r.wave_over,
+                thresholds.gust_limit_kn,
+                thresholds.wave_limit_m,
+            )
+            for r in weather
+        ]
+        for stmt, args in ((ship_stmt, ship_args), (fc_stmt, fc_args), (wx_stmt, wx_args)):
             for ok, result in execute_concurrent_with_args(session, stmt, args, concurrency=32):
                 if not ok:
                     raise result
@@ -377,6 +451,9 @@ def main() -> None:
     level = traffic_level(visits, t, train_mean, TC.LEVEL_DAYS)
     ship_rows, forecast = score(ships, visits, models, t, level)
     ship_list, fc_list = ship_rows.collect(), forecast.collect()
+    thresholds = load_thresholds()
+    weather = weather_outlook(spark, t, port.id, thresholds).cache()
+    wx_list = weather.collect()
 
     print(f"[live] ships in view {len(ship_list)}, traffic level {level[0]:.2f} / {level[1]:.2f}")
     for r in fc_list:
@@ -393,11 +470,20 @@ def main() -> None:
             f"{r.distance_to_port_nm:6.1f} nm  dest {r.destination:<9} "
             f"p6 {r.p_arrive_6h:.2f} p24 {r.p_arrive_24h:.2f}  eta {eta_txt}"
         )
+    issued = f"issued {wx_list[0].issued_at:%d %H:%M} UTC" if wx_list else "no forecast found"
+    print(
+        f"[live] weather next {len(wx_list)} h ({issued}; limits gusts "
+        f"{thresholds.gust_limit_kn:g} kn, waves {thresholds.wave_limit_m:g} m):"
+    )
+    for line in weather_summary(wx_list):
+        print(f"[live]   {line}")
     if not args.dry_run:
         write_lake(ship_rows, "live_ships", t)
         write_lake(forecast, "live_forecast", t)
+        if wx_list:
+            write_lake(weather, "live_weather", t)
         if args.cassandra:
-            write_cassandra(port.id, ship_list, fc_list)
+            write_cassandra(port.id, ship_list, fc_list, wx_list, thresholds)
         print("[live] written")
     spark.stop()
 

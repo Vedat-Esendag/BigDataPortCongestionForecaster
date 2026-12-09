@@ -23,7 +23,8 @@ class FixtureStore:
         self._visits = sorted(
             parse_documents(Visit, rows, store="fixture"), key=lambda v: v.arrival
         )
-        # {"port": ..., "horizons": [rows of port_forecast_by_port], "ships": [rows]}
+        # {"port": ..., "horizons": [rows of port_forecast_by_port], "ships": [rows],
+        #  "weather": [rows of weather_outlook_by_port]}
         self._forecast = (
             json.loads(forecast_path.read_text())
             if forecast_path is not None and forecast_path.exists()
@@ -50,4 +51,4 @@ class FixtureStore:
         f = self._forecast
         if f is None or f["port"] != port:
             return None
-        return port_forecast(port, f["horizons"], f["ships"])
+        return port_forecast(port, f["horizons"], f["ships"], f.get("weather"))

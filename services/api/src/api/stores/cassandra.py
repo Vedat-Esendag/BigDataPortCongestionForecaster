@@ -45,6 +45,7 @@ STAYS_CQL = "SELECT * FROM stays_by_vessel WHERE mmsi = ? AND arrival >= ? AND a
 # The newest hour first (clustering order), so the first rows are the latest forecast.
 FORECAST_CQL = "SELECT * FROM port_forecast_by_port WHERE port = ? LIMIT 6"
 SHIPS_CQL = "SELECT * FROM ship_forecast_by_port WHERE port = ? AND forecast_ts = ?"
+WEATHER_CQL = "SELECT * FROM weather_outlook_by_port WHERE port = ? AND forecast_ts = ?"
 
 # Stand-ins for "no limit" in a range query on a timestamp column.
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -159,7 +160,8 @@ class CassandraStore:
         latest = rows[0]["forecast_ts"]
         horizons = [row for row in rows if row["forecast_ts"] == latest]
         ships = await self._query(SHIPS_CQL, port, latest)
-        return port_forecast(port, horizons, ships)
+        weather = await self._query(WEATHER_CQL, port, latest)
+        return port_forecast(port, horizons, ships, weather)
 
 
 def _month_overlaps(month: str, start: datetime | None, end: datetime | None) -> bool:

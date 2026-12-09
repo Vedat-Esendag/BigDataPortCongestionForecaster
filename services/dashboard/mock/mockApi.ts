@@ -65,6 +65,11 @@ export function mockApi(): Plugin {
             ...forecast.horizons[0],
             horizons: forecast.horizons,
             ships: [...forecast.ships].sort((a, b) => b.p_arrive_24h - a.p_arrive_24h),
+            weather: forecast.weather,
+            weather_issued_at: forecast.weather[0]?.issued_at ?? null,
+            weather_limits: forecast.weather[0]
+              ? { gust_kn: forecast.weather[0].gust_limit_kn, wave_m: forecast.weather[0].wave_limit_m }
+              : null,
           };
         } else if (url.pathname === "/visits") {
           body = visits.filter(

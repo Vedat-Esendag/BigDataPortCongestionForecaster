@@ -16,12 +16,13 @@ FEATURE_COLUMNS: list[str] = []
 
 
 def parse_weather_forecast(forecast: DataFrame) -> DataFrame:
-    """Unpack the raw JSON `payload` of weather.forecast into one row per port and hour.
+    """Unpack the raw JSON `payload` of weather.forecast into one row per port, product and hour.
 
-    TODO(F6): parse the Open-Meteo columnar hourly arrays (time[], wind_speed_10m[], ...) with
-              from_json and arrays_zip + explode. Marine and wind products arrive separately.
+    common.weather.parse_forecasts does the work; the live outlook (jobs/score_live.py) uses it.
     """
-    raise NotImplementedError("TODO(F6): parse_weather_forecast")
+    from common import weather
+
+    return weather.parse_forecasts(forecast)
 
 
 def build_features(

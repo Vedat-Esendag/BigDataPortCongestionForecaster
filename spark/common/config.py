@@ -63,6 +63,8 @@ class Thresholds:
     bunching_min_arrivals: int
     warning: AlertLevel
     critical: AlertLevel
+    gust_limit_kn: float
+    wave_limit_m: float
 
 
 def config_dir() -> Path:
@@ -131,6 +133,8 @@ def load_thresholds(path: Path | None = None) -> Thresholds:
         bunching_min_arrivals=int(raw["outlook"]["bunching_min_arrivals"]),
         warning=AlertLevel(**raw["alerts"]["warning"]),
         critical=AlertLevel(**raw["alerts"]["critical"]),
+        gust_limit_kn=float(raw["weather_limits"]["gust_kn"]),
+        wave_limit_m=float(raw["weather_limits"]["wave_m"]),
     )
 
 

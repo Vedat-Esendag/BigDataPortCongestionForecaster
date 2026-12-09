@@ -84,6 +84,27 @@ CREATE TABLE IF NOT EXISTS port_forecast_by_port (
 ) WITH CLUSTERING ORDER BY (forecast_ts DESC, horizon_h ASC)
   AND default_time_to_live = 172800;
 
+-- The weather outlook written with the forecast: the next 48 hours of the newest Open-Meteo
+-- forecast issued by forecast_ts, and whether each hour reaches the limits in
+-- config/thresholds.yaml (weather_limits), which are stored with the row.
+CREATE TABLE IF NOT EXISTS weather_outlook_by_port (
+  port           text,
+  forecast_ts    timestamp, -- the hour t of the forecast run
+  hour           timestamp, -- the hour the weather is for, from t on
+  issued_at      timestamp, -- when Open-Meteo's forecast was fetched
+  wind_speed_kn  double,
+  wind_gust_kn   double,
+  wind_dir_deg   double,
+  wave_height_m  double,
+  wave_period_s  double,
+  gust_over      boolean,
+  wave_over      boolean,
+  gust_limit_kn  double,
+  wave_limit_m   double,
+  PRIMARY KEY ((port), forecast_ts, hour)
+) WITH CLUSTERING ORDER BY (forecast_ts DESC, hour ASC)
+  AND default_time_to_live = 172800;
+
 CREATE TABLE IF NOT EXISTS ship_forecast_by_port (
   port          text,
   forecast_ts   timestamp,

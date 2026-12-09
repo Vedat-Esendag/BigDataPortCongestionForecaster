@@ -80,6 +80,24 @@ export interface ShipForecast {
   eta_upper: string | null;
 }
 
+/** One hour of the weather outlook (Open-Meteo's forecast), with whether it reaches the limits. */
+export interface WeatherHour {
+  hour: string;
+  wind_speed_kn: number | null;
+  wind_gust_kn: number | null;
+  wind_dir_deg: number | null;
+  wave_height_m: number | null;
+  wave_period_s: number | null;
+  gust_over: boolean | null;
+  wave_over: boolean | null;
+}
+
+/** Gusts that stop cranes and waves that stop crew boats (config/thresholds.yaml). */
+export interface WeatherLimits {
+  gust_kn: number;
+  wave_m: number;
+}
+
 /** The newest live forecast (spark/jobs/score_live.py), from GET /forecast. */
 export interface PortForecast {
   port: string;
@@ -93,4 +111,8 @@ export interface PortForecast {
   horizons: HorizonForecast[];
   /** Most likely to arrive first. */
   ships: ShipForecast[];
+  /** The next 48 hours, oldest first; empty without a recorded weather forecast. */
+  weather?: WeatherHour[];
+  weather_issued_at?: string | null;
+  weather_limits?: WeatherLimits | null;
 }

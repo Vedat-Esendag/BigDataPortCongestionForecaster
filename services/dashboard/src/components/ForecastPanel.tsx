@@ -1,17 +1,6 @@
-import { expected, percent } from "../format";
+import { clock, expected, percent } from "../format";
 import type { PortForecast } from "../types";
-
-// Times in UTC, like the rest of the dashboard.
-const clock = (iso: string | null) =>
-  iso
-    ? new Date(iso).toLocaleString([], {
-        day: "numeric",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        timeZone: "UTC",
-      })
-    : "–";
+import { WeatherOutlook } from "./WeatherOutlook";
 
 // Ships below this chance of arriving within 24 h are left out of the list: most ships in view
 // sail past, and the planner needs the ones that come.
@@ -58,6 +47,11 @@ export function ForecastPanel({ forecast, merchantOnly }: Props) {
           </tr>
         </tbody>
       </table>
+      <WeatherOutlook
+        hours={forecast.weather ?? []}
+        limits={forecast.weather_limits ?? null}
+        issuedAt={forecast.weather_issued_at ?? null}
+      />
       <div className="table-scroll">
         <table>
           <thead>

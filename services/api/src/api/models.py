@@ -97,6 +97,28 @@ class ShipForecast(BaseModel):
     eta_upper: datetime | None
 
 
+class WeatherHour(BaseModel):
+    """One hour of the weather outlook (weather_outlook_by_port), from Open-Meteo's forecast."""
+
+    hour: datetime
+    wind_speed_kn: float | None
+    wind_gust_kn: float | None
+    wind_dir_deg: float | None
+    wave_height_m: float | None
+    wave_period_s: float | None
+    # Whether the hour reaches weather_limits (config/thresholds.yaml); None without a value.
+    gust_over: bool | None
+    wave_over: bool | None
+
+
+class WeatherLimits(BaseModel):
+    """The limits the outlook was flagged with: gusts that stop cranes, waves that stop crew boats
+    (weather_limits in config/thresholds.yaml)."""
+
+    gust_kn: float
+    wave_m: float
+
+
 class PortForecast(BaseModel):
     """The newest live forecast for a port: one hour t, three horizons, the ships in view."""
 
@@ -112,11 +134,28 @@ class PortForecast(BaseModel):
     horizons: list[HorizonForecast]
     # Most likely to arrive first.
     ships: list[ShipForecast]
+    # The next 48 hours, oldest first; empty when no weather forecast was recorded.
+    weather: list[WeatherHour] = []
+    weather_issued_at: datetime | None = None
+    weather_limits: WeatherLimits | None = None
 
 
-def port_forecast(port: str, horizon_rows: list[dict], ship_rows: list[dict]) -> PortForecast:
-    """Build a PortForecast from rows of port_forecast_by_port (one t) and ship_forecast_by_port."""
+def port_forecast(
+    port: str,
+    horizon_rows: list[dict],
+    ship_rows: list[dict],
+    weather_rows: list[dict] | None = None,
+) -> PortForecast:
+    """Build a PortForecast from rows of port_forecast_by_port (one t), ship_forecast_by_port and
+    weather_outlook_by_port."""
     first = horizon_rows[0]
+    weather = sorted((WeatherHour(**row) for row in weather_rows or []), key=lambda w: w.hour)
+    head = (weather_rows or [{}])[0]
+    limits = (
+        WeatherLimits(gust_kn=head["gust_limit_kn"], wave_m=head["wave_limit_m"])
+        if head.get("gust_limit_kn") is not None and head.get("wave_limit_m") is not None
+        else None
+    )
     ships = sorted(
         (ShipForecast(**row) for row in ship_rows),
         key=lambda s: -(s.p_arrive_24h or 0.0),
@@ -134,4 +173,7 @@ def port_forecast(port: str, horizon_rows: list[dict], ship_rows: list[dict]) ->
             (HorizonForecast(**row) for row in horizon_rows), key=lambda h: h.horizon_h
         ),
         ships=ships,
+        weather=weather,
+        weather_issued_at=head.get("issued_at"),
+        weather_limits=limits,
     )

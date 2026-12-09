@@ -85,6 +85,17 @@ spec:
                     submit training/train_eta.py --start "$FROM" --end "$TO" \
                       --target residual --near-port-switch --test-fraction 0.15 --tune --fallback \
                       --input "$curated/eta_training$sfx" --model-root "$models/eta" ;;
+                  eta-data-wx) # the ETA table with Open-Meteo history from /data/weather/dkebj
+                    submit jobs/build_eta_dataset.py --source "$source" --visits-source dma \
+                      --from "$FROM" --to "$TO" --weather-dir "$HDFS_URI/data/weather/dkebj" \
+                      --output "$curated/eta_training${sfx}_wx" ;;
+                  eta-train-wx:*) # eta-train-wx:off|on|compare on that table, into its own
+                    # model folder so the live job keeps loading the eta models
+                    wx=${step#eta-train-wx:}
+                    submit training/train_eta.py --start "$FROM" --end "$TO" \
+                      --target residual --near-port-switch --test-fraction 0.15 --tune --fallback \
+                      --weather "$wx" --input "$curated/eta_training${sfx}_wx" \
+                      --model-root "$models/eta_wx_$wx" ;;
                   congestion-data)
                     submit jobs/build_congestion_dataset.py --source "$source" \
                       --visits-source dma --from "$FROM" --to "$TO" \
@@ -120,6 +131,7 @@ spec:
               value: >-
                 tests/test_eta_dataset.py tests/test_congestion.py tests/test_eta_planning.py
                 tests/test_destination.py tests/test_occupancy.py tests/test_live_scoring.py
+                tests/test_weather.py tests/test_config.py
             - name: SPARK_CONF_DIR
               value: /spark-local/no-conf
             - name: SPARK_LOCAL_DIRS

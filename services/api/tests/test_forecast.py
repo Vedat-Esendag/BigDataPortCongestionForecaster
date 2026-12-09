@@ -32,3 +32,35 @@ def test_forecast_when_the_store_is_down_is_503():
     with TestClient(app) as client:
         response = client.get("/forecast")
     assert response.status_code == 503
+
+
+def test_forecast_carries_the_48_hour_weather_outlook_with_its_limits(client):
+    body = client.get("/forecast").json()
+
+    weather = body["weather"]
+    assert len(weather) == 48
+    hours = [w["hour"] for w in weather]
+    assert hours == sorted(hours)
+    assert body["weather_limits"] == {"gust_kn": 39.0, "wave_m": 1.5}
+    assert body["weather_issued_at"] is not None
+    over = [w for w in weather if w["gust_over"]]
+    assert over and all(w["wind_gust_kn"] >= 39 for w in over)
+
+
+def test_a_forecast_without_weather_rows_has_an_empty_outlook():
+    from api.models import port_forecast
+
+    horizon = {
+        "forecast_ts": "2026-12-09T10:00:00Z",
+        "horizon_h": 6,
+        "arrivals": 1.0,
+        "large_arrivals": 0.5,
+        "in_port": None,
+        "large_in_port": None,
+        "in_port_now": 3,
+        "large_in_port_now": 1,
+        "ships_in_view": 0,
+    }
+    forecast = port_forecast("dkebj", [horizon], [])
+
+    assert forecast.weather == [] and forecast.weather_limits is None

@@ -21,6 +21,13 @@ outlook:
   # Arrivals in one slot at or above this count flag the slot as bunched.
   bunching_min_arrivals: 4
 
+weather_limits:
+  # Hours of the weather outlook at or above these levels are flagged on the dashboard.
+  # Typical values, not confirmed for Esbjerg: container cranes usually stop in gusts around
+  # 20 m/s (39 kn), and crew transfer vessels to the wind farms usually stop near 1.5 m waves.
+  gust_kn: 39
+  wave_m: 1.5
+
 alerts:
   # An alert fires when any metric reaches its level. Critical wins over warning.
   warning:

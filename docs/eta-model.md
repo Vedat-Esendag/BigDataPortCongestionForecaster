@@ -118,6 +118,36 @@ To see whether weather helps, train with `--weather compare`. Only snapshots tha
 
 This is weather that happened, not the forecast the live system would have had. So it shows whether weather explains delays; proving that live predictions from forecasts improve needs forecasts issued before each snapshot.
 
+On school the files are in `/data/weather/dkebj` (Open-Meteo archive and marine APIs, lat 55.45, lon 8.20, 1 Aug – 27 Nov 2026, 2,856 hours with no gaps). The forecast Job runs it with `eta-data-wx eta-train-wx:off eta-train-wx:on`. Those steps write `eta_training_history_wx` and the models `/models/history/eta_wx_off` and `eta_wx_on`, so the live job keeps loading `/models/history/eta`.
+
+**Results, 9 Dec 2026.** Every one of the 47,074 snapshots got weather.
+
+How late arrivals were against the crew's ETA, by wave height at the snapshot (median per snapshot):
+
+| Waves | Arrivals | Crew's ETA late by | Against distance ÷ speed |
+|---|---|---|---|
+| under 1 m | 1,141 | 8.5 h | −4 min |
+| 1–1.5 m | 762 | 9.8 h | −3 min |
+| 1.5–2 m | 372 | 18.7 h | −5 min |
+| 2–3 m | 192 | 24.5 h | −4 min |
+| 3 m and up | 25 | 61 h | −4 h |
+
+The crew's ETA falls further behind the rougher the sea, but distance ÷ speed barely changes. So ships don't sail much slower in waves; they wait longer before setting off or coming in, and their broadcast ETA isn't updated. Far-out snapshots meet more open-sea weather, so part of the trend may come from lead time; this table doesn't separate the two.
+
+Wind and waves as features, same rows, same tuning, test weeks, median minutes off without the fallback (the two runs picked different fallback cells):
+
+| | 2 h out | 6 h out | 24 h out |
+|---|---|---|---|
+| All ships, without weather → with | 17 → 18 | 91 → 95 | 330 → 285 |
+| Cargo/tanker | 11 → 11 | 75 → 74 | 383 → 353 |
+| Service | 20 → 23 | 78 → 80 | 256 → 242 |
+| Fishing | 103 → 75 | 242 → 218 | 1,020 → 881 |
+
+- **Weather helps only far out.** At 24 h every group improved (all ships 330 to 285 minutes, 14 %), but on 54 arrivals. Close in it changes nothing or makes things a little worse.
+- **Overall it doesn't pay.** Over all test snapshots the median got worse (164 to 179 minutes), and on validation the mean improved by 1 % while the median got worse. The ranges got wider (mean 960 against 864 minutes) with slightly lower coverage (71 % against 73 %).
+- **Run-to-run noise is about this size.** The run without weather has the same settings and rows as `/models/history/eta`, yet cargo ships 6 h out came out at 75 instead of 56 minutes. Spark's GBT isn't exactly repeatable, and the groups are small. Differences of 10–20 % on fewer than 60 arrivals aren't meaningful.
+- **So the ETA model stays without weather.** The weather at the port is a poor proxy for the weather the ship meets. Weather along the route, or a forecast for the arrival hour, are the better candidates. Both need more downloads.
+
 ## What a planner sees: errors at decision times, and ranges
 
 One averaged error doesn't tell a planner much. `common/eta_planning.py` adds two things, and the training job writes both into the metadata:
@@ -187,7 +217,7 @@ MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NU
 
 - **The live feed sees the port box only.** The history box gives the model ships 6 to 12 h out in the backtest above. Live, the producer subscribes to aisstream with `bbox` in `config/ports.yaml`, and aisstream's receivers hear ships only about 5–8 nm out, so live a ship gets an ETA only about 30 minutes before arriving. Widening the subscription likely adds little; a feed with wider coverage would (`docs/live-scoring.md`).
 - **Congestion features didn't help.** Ships in port as a feature made every rolling-fold check worse. The ship's own trip history helped only a little (mean 276 vs 282), in 2 of 4 folds, so it was left out. The congestion forecast (`docs/congestion-forecast.md`) answers the planner's question directly instead.
-- **Weather is history, not forecasts.** See the weather section above. Wind and wave directions are left out until they're split into sine and cosine.
+- **Weather is history, not forecasts, and it didn't improve the model** (see the weather section above). Wind and wave directions are left out until they're split into sine and cosine.
 - **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 180 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.
 - **No live scoring yet.** The streaming job should load the newest model and build the same feature columns from the live positions. It should then show the prediction plus the range from `ranges` in the metadata (`eta_planning.with_range`).
 

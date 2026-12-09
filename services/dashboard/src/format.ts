@@ -24,3 +24,59 @@ export function expected(n: number | null): string {
   if (n === null) return "–";
   return n < 10 ? n.toFixed(1) : String(Math.round(n));
 }
+
+// The stretches of hours a flag is set in, for "gusts over the limit from 18:00 to 22:00".
+// `hours` is in time order, one per hour; `end` is the hour after the last flagged one.
+export interface Span {
+  start: string;
+  end: string;
+}
+export function spans<T extends { hour: string }>(
+  hours: T[],
+  flagged: (h: T) => boolean | null,
+): Span[] {
+  const out: Span[] = [];
+  let start: string | null = null;
+  let last: string | null = null;
+  for (const h of hours) {
+    if (flagged(h)) {
+      start ??= h.hour;
+      last = h.hour;
+    } else if (start !== null && last !== null) {
+      out.push({ start, end: nextHour(last) });
+      start = last = null;
+    }
+  }
+  if (start !== null && last !== null) out.push({ start, end: nextHour(last) });
+  return out;
+}
+
+function nextHour(iso: string): string {
+  return new Date(new Date(iso).getTime() + 3_600_000).toISOString();
+}
+
+// [1..8] in blocks of 3 -> [[1,2,3],[4,5,6],[7,8]].
+export function blocks<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+// The largest value, or null when there is none.
+export function largest(values: (number | null)[]): number | null {
+  const known = values.filter((v): v is number => v !== null);
+  return known.length ? Math.max(...known) : null;
+}
+
+// "9 Dec, 18:00" in UTC, like the rest of the dashboard; "–" without a time.
+export function clock(iso: string | null): string {
+  return iso
+    ? new Date(iso).toLocaleString([], {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "UTC",
+      })
+    : "–";
+}
