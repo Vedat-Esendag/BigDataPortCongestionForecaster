@@ -36,6 +36,9 @@ class DownStore:
     async def stays(self, mmsi: int, start: datetime | None, end: datetime | None) -> list[Visit]:
         raise StoreUnavailable("cassandra", "fake outage")
 
+    async def forecast(self, port: str) -> None:
+        raise StoreUnavailable("cassandra", "fake outage")
+
 
 @pytest.fixture
 def client():

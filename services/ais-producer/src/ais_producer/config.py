@@ -33,6 +33,9 @@ class Settings:
     readiness_max_age_seconds: int = 600
     position_topic: str = "ais.position"
     static_topic: str = "ais.static"
+    # Which box of config/ports.yaml to subscribe to: bbox (the port, the default) or
+    # history_bbox (about 140 nm out, the box the history-box models are trained on).
+    subscription_box: str = "bbox"
 
 
 def _path(env_name: str, default: Path) -> Path:
@@ -56,14 +59,27 @@ def load_settings() -> Settings:
         auto_register_schemas=os.environ.get("SCHEMA_AUTO_REGISTER", "false").lower() == "true",
         websocket_open_timeout=float(os.environ.get("AISSTREAM_OPEN_TIMEOUT", "60")),
         readiness_max_age_seconds=int(os.environ.get("PRODUCER_READINESS_MAX_AGE_SECONDS", "600")),
+        subscription_box=_box_name(os.environ.get("AISSTREAM_BOX", "bbox")),
     )
 
 
-def load_bounding_boxes(ports_config: Path) -> list[list[list[float]]]:
-    """One aisstream box per port, in aisstream's [[lat, lon], [lat, lon]] corner format."""
+SUBSCRIPTION_BOXES = ("bbox", "history_bbox")
+
+
+def _box_name(name: str) -> str:
+    if name not in SUBSCRIPTION_BOXES:
+        raise SystemExit(f"AISSTREAM_BOX must be one of {', '.join(SUBSCRIPTION_BOXES)}")
+    return name
+
+
+def load_bounding_boxes(ports_config: Path, key: str = "bbox") -> list[list[list[float]]]:
+    """One aisstream box per port, in aisstream's [[lat, lon], [lat, lon]] corner format.
+
+    key "history_bbox" takes each port's wider box, and its bbox where it has none.
+    """
     ports = yaml.safe_load(ports_config.read_text())["ports"]
     boxes = []
     for port in ports:
-        box = port["bbox"]
+        box = port.get(key) or port["bbox"]
         boxes.append([[box["min_lat"], box["min_lon"]], [box["max_lat"], box["max_lon"]]])
     return boxes

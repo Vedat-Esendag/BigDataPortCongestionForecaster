@@ -207,6 +207,7 @@ def _training_table(spark: SparkSession, arrivals: int = 30):
                 day_of_week=float(arrival.isoweekday() % 7 + 1),
                 type="Cargo" if n % 2 else "Tanker",
                 nav=None,
+                destination="esbjerg",
                 large=True,
                 distance_speed_minutes=minutes,
                 minutes_to_arrival=minutes,
@@ -221,7 +222,7 @@ def _training_table(spark: SparkSession, arrivals: int = 30):
         "broadcast_minutes_to_arrival double, hour_of_day double, day_of_week double, "
         "distance_speed_minutes double, minutes_since_departure double, "
         "closing_speed_kn double, closing_minutes double, "
-        "type string, nav string, wind_speed_kn double, wind_gust_kn double, "
+        "type string, nav string, destination string, wind_speed_kn double, wind_gust_kn double, "
         "wave_height_m double, wave_period_s double, "
         "large boolean, eta_broadcast timestamp, eta_sent_ts timestamp, "
         "minutes_to_arrival double, delay_minutes double, month string"
@@ -521,6 +522,24 @@ def test_type_is_the_last_one_reported_before_the_snapshot(spark):
     snaps = eta.snapshots(positions, arrivals, PORT).collect()
 
     assert {(r.type, r.length, r.large) for r in snaps} == {("Tanker", 200.0, True)}
+
+
+def test_destination_is_the_last_one_sent_before_the_snapshot(spark):
+    # "DK EBJ" from 1 h before arrival; earlier only an empty text, which says nothing.
+    rows = _approach("219000001", ARRIVAL, hours=2)
+    late = ARRIVAL - timedelta(hours=1)
+    rows = [(*r, "Cargo", 150.0, "DK EBJ" if r[1] >= late else "  ") for r in rows]
+    after = ARRIVAL + timedelta(minutes=5)  # a text sent after the arrival is never used
+    rows.append(("219000001", after, *SEA, 1.0, 90.0, None, 7.0, "Cargo", 150.0, "NLRTM"))
+    positions = spark.createDataFrame(
+        rows, POSITION_DDL + ", shiptype string, length double, dest string"
+    )
+    arrivals = _arrivals(spark, [(1, "219000001", "A", "Cargo", 150.0, True, ARRIVAL)])
+
+    snaps = eta.snapshots(positions, arrivals, PORT).collect()
+
+    assert {r.destination for r in snaps if r.snapshot_ts >= late} == {"esbjerg"}
+    assert {r.destination for r in snaps if r.snapshot_ts < late} == {"none"}
 
 
 def test_months_given_are_cleared_even_without_new_rows(spark, tmp_path: Path):

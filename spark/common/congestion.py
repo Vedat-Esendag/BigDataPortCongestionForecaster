@@ -48,7 +48,8 @@ NUMERIC_FEATURES = [
     "hour_of_day",
     "day_of_week",
 ]
-CATEGORICAL_FEATURES = ["type", "nav"]
+# destination: common.destination's class of the last destination text sent (eta_dataset.known_at)
+CATEGORICAL_FEATURES = ["type", "nav", "destination"]
 
 
 def label(h: int) -> str:
@@ -83,7 +84,8 @@ def ship_hours(positions: DataFrame, port: Port) -> DataFrame:
     positions: the standardized columns (esbjerg_r1.class_a_thinned), with shiptype and length.
     A ship whose last position is inside the harbour zone is in port, not approaching, and is
     left out, as are harbour craft (eta_dataset.HARBOUR_CRAFT_TYPES), which never count as
-    arrivals. Type and length are what the ship had reported by then (eta_dataset.known_at).
+    arrivals. Type, length and destination are what the ship had reported by then
+    (eta_dataset.known_at).
     """
     p = positions.select("mmsi", "ts", "lat", "lon", "sog", "cog", "nav", "draught")
     p = p.join(eta.known_at(positions), ["mmsi", "ts"], "left")

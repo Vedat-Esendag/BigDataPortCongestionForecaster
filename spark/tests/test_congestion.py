@@ -112,6 +112,7 @@ def test_training_path_forecasts_counts(spark):
                     1.0,
                     "Cargo",
                     None,
+                    "esbjerg" if close else "elsewhere",
                     True,
                     *([1.0, 1.0, 1.0] if close else [0.0, 0.0, 0.0]),
                 )
@@ -121,8 +122,8 @@ def test_training_path_forecasts_counts(spark):
         "forecast_ts timestamp, mmsi string, distance_to_port_nm double, sog double, cog double, "
         "closing_speed_kn double, closing_minutes double, length double, draught double, "
         "minutes_since_departure double, hour_of_day double, day_of_week double, type string, "
-        "nav string, large boolean, arrives_within_6h double, arrives_within_12h double, "
-        "arrives_within_24h double"
+        "nav string, destination string, large boolean, arrives_within_6h double, "
+        "arrives_within_12h double, arrives_within_24h double"
     )
     count_ddl = (
         "forecast_ts timestamp, arrivals_6h double, arrivals_12h double, arrivals_24h double, "
@@ -143,6 +144,10 @@ def test_training_path_forecasts_counts(spark):
 
     assert errors[("all", "model")]["mae"] < 0.3
     assert errors[("all", "model")]["mae"] < errors[("all", "hour_of_day")]["mae"]
+
+    # one unseen arrival every hour, whatever the day: every weekday factor is 1
+    factors = TC.weekday_factors(train_s, train_c, 6)
+    assert all(v == pytest.approx(1.0) for v in factors["all"].values())
 
 
 def test_recent_level_uses_only_days_known_at_the_forecast_hour(spark):

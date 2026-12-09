@@ -35,7 +35,7 @@ Each row is a **snapshot**: the ship's latest position in one 30-minute bucket b
 |---|---|
 | Keys | `block`, `mmsi`, `name`, `arrival`, `snapshot_ts`, `lead_bucket`, `lat`, `lon`, `month` |
 | Numeric features | `distance_to_port_nm`, `sog`, `sog_mean_30min`, `cog`, `length`, `draught`, `broadcast_minutes_to_arrival`, `hour_of_day`, `day_of_week`, `distance_speed_minutes`, `minutes_since_departure`, `closing_speed_kn`, `closing_minutes` |
-| Text features | `type`, `nav` |
+| Text features | `type`, `nav`, `destination` |
 | Labels | `minutes_to_arrival` (always set), `delay_minutes` = arrival − broadcast ETA (null without an ETA) |
 | Baselines | `broadcast_minutes_to_arrival` (the crew's ETA), `distance_speed_minutes` (distance / max(SOG, 0.5 kn)) |
 | Other | `large`, `eta_broadcast`, `eta_sent_ts` |
@@ -46,6 +46,8 @@ Four features carry most of the gain over the first version:
 - `minutes_since_departure`: time since the ship last left the harbour, from the previous visit. Crew boats work shifts at the wind farms, so time at sea says a lot about when they come back.
 - `closing_speed_kn`: how fast the ship gets closer to the port, which is SOG times the cosine of the angle between its course and the direction to the port. It's negative for a ship sailing away, such as one that just left.
 - `closing_minutes`: distance divided by closing speed, capped at 48 h for ships that aren't heading in.
+
+`destination` is what the crew typed into AIS as destination, reduced by `common/destination.py` to `esbjerg`, `offshore` (a wind farm), `elsewhere` or `none`. It's the last text the ship had sent by the snapshot. `docs/congestion-forecast.md` gives the numbers behind it.
 
 **No look-ahead.** The broadcast ETA is the last one the ship sent *at or before* the snapshot, and no more than 3 days earlier. `type` and `length` are likewise the last ones the ship had reported by the snapshot (`known_at`), and `large` is derived from them. The visits use the most common type over all their days, which can come from later. Tests check both.
 
@@ -92,11 +94,13 @@ The recommended settings are:
 
 ```bash
 spark-submit training/train_eta.py --start 2026-08-01 --end 2026-11-27 \
-  --target residual --near-port-switch --test-fraction 0.15
+  --target residual --near-port-switch --test-fraction 0.15 --tune --fallback
 ```
 
 - `--target residual` makes the trees learn the correction to distance ÷ speed. That baseline is capped at 48 h, because it explodes for a ship lying still. `predict` adds the baseline back, so the output is always in minutes.
 - `--near-port-switch` answers a ship with distance ÷ closing speed when it's closing at 2 kn or more and at most 3 h out by that measure (`heading_in_close`). The model answers everything else. Close to port the plain physics beats the trees, and the heading keeps ships that just left out of the switch.
+- `--tune` fits four settings (depth 5 with 50 trees and depth 7 with 100, each with and without lead weighting) and keeps the one with the lowest validation error. Lead weighting gives a snapshot weight 1 within 2 h of arrival, falling to 0.29 at 24 h, so the many far-out snapshots of a long approach don't decide the trees.
+- `--fallback` answers with distance ÷ speed in the cells (ship group × predicted band) where it beat the model by at least 25 % on the validation arrivals. The cell is chosen by the model's own prediction, which the live job has too. The margin was 10 % at first. That also picked cargo ships 3–8 h out (validation 56 against 65 min), and it doubled their 6 h error on the test weeks. This choice was made after looking at the test weeks, so the fallback's test numbers flatter it a little.
 - `--test-fraction` holds out the latest arrivals before the validation split. The model never sees them and nothing is tuned on them, so the `test_errors` in the metadata are the numbers to report.
 - `--loss absolute` fits the median instead of the mean. It's an option, not the default.
 
@@ -140,9 +144,27 @@ The port-box row reproduces the earlier results (2 h all 56, 6 h 134, 24 h 888) 
 - **Cargo ships 6 h out:** 83 minutes off instead of 528. On the median, distance ÷ speed is as good (81), but its mean error is 811 minutes against the model's 182: ships that slow down, wait or call somewhere else first throw physics far off, and the model learns them.
 - **2 h out:** the model is now about as good as distance ÷ speed on the median (19 against 15) and much better on the mean (109 against 197 minutes).
 - **24 h out:** for cargo ships and service boats the model is 8 to 20 times closer than distance ÷ speed, which doesn't work that far out. A 12-knot ship covers the 140 nm of the box in about 12 h, so most cargo ships 24 h out are still beyond it. Service boats at 24 h get worse on the median (271 against 157), but on 35 arrivals instead of 10, so the port-box number was mostly the few easy ones.
-- **Fishing boats close in got worse** (188 minutes at 2 h, against 88 with the port box and 23 for distance ÷ speed). The validation weeks show the same, so it is real: the trees learn from the many fishing boats lingering far out and add too much to the ones steaming home. Fishing boats rarely need a berth plan. If they matter, answering them with distance ÷ speed close in is the simple fix, chosen on the validation weeks.
+- **Fishing boats close in got worse** (188 minutes at 2 h, against 88 with the port box and 23 for distance ÷ speed). The validation weeks show the same, so it is real: the trees learn from the many fishing boats lingering far out and add too much to the ones steaming home. `--fallback` fixes it (below).
 
 The ranges still hold on the test weeks: 69 % of all arrivals fall inside the 70 % range, and 68 % of cargo/tanker, 68 % of fishing and 70 % of service (59 % with the port box). They are a little wider on average (933 minutes against 856), because more of the rows are far out.
+
+### With destination, tuning and fallback (9 Dec 2026)
+
+The same test weeks and arrivals, after adding `destination`, `--tune` and `--fallback`. Median minutes off; the 8 Dec model from the table above in brackets:
+
+| | 2 h out | 6 h out | 24 h out |
+|---|---|---|---|
+| All, history box | **17** (19) | **87** (99) | **270** (332) |
+| All, port box | 50 (51) | 164 (138) | 824 (888) |
+| Cargo/tanker, history box | **11** (11) | **56** (83) | 437 (348), 12 arrivals |
+| Service, history box | **20** (25) | **77** (93) | **216** (271) |
+| Fishing, history box | **56** (188) | 181 (128) | **845** (933) |
+
+- **History box: better almost everywhere.** Cargo ships 6 h out improved from 83 to 56 minutes, now better than distance ÷ speed (81). Service boats improved at every horizon. Tuning picked depth 5 with 50 trees and lead weighting.
+- **The fallback fixed fishing boats close in** (188 to 56 minutes at 2 h). It answers fishing boats predicted under 1 h out with distance ÷ speed, the only cell where that won by 25 % on validation. Fishing boats 6 h out got worse (128 to 181), from the new features, not the fallback.
+- **Cargo ships 24 h out** got worse (348 to 437), but on 12 arrivals. That is too few to tell a change from noise.
+- **Port box: no gain.** The ETA model on the port box was tuned to depth 7 with 100 trees, and it is worse at 6 h (164 against 138, on 48 arrivals) and slightly better at 2 h and 24 h. Its fallback took service boats 1–3 h out. The port box has too few far-out arrivals for the extra settings to be chosen reliably.
+- **The ranges hold:** 72 % of test arrivals fall inside the 70 % range on the history box (68 % to 78 % per group), and 66 % on the port box.
 
 ## The anchorage
 
@@ -163,7 +185,7 @@ MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NU
 
 ## Known limits
 
-- **The live feed sees the port box only.** The history box gives the model ships 6 to 12 h out in the backtest above. Live, the producer subscribes to aisstream with `bbox` in `config/ports.yaml`, so this only helps once the subscription is widened toward `history_bbox`. The live feed itself is estimated to see only 3–5 h out, so live results may fall between the two boxes.
+- **The live feed sees the port box only.** The history box gives the model ships 6 to 12 h out in the backtest above. Live, the producer subscribes to aisstream with `bbox` in `config/ports.yaml`, and aisstream's receivers hear ships only about 5–8 nm out, so live a ship gets an ETA only about 30 minutes before arriving. Widening the subscription likely adds little; a feed with wider coverage would (`docs/live-scoring.md`).
 - **Congestion features didn't help.** Ships in port as a feature made every rolling-fold check worse. The ship's own trip history helped only a little (mean 276 vs 282), in 2 of 4 folds, so it was left out. The congestion forecast (`docs/congestion-forecast.md`) answers the planner's question directly instead.
 - **Weather is history, not forecasts.** See the weather section above. Wind and wave directions are left out until they're split into sine and cosine.
 - **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 180 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.

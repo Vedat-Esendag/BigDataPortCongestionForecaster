@@ -62,3 +62,46 @@ DROP TABLE IF EXISTS ship_prediction_by_port_day;
 DROP TABLE IF EXISTS port_outlook_by_port_day;
 DROP TABLE IF EXISTS weather_delay_by_port;
 DROP TABLE IF EXISTS eval_metrics_by_port_day;
+
+-- The live forecast, written every hour by spark/jobs/score_live.py and read by the API
+-- (/forecast). Rows expire after two days: the newest hour is what the dashboard shows, and
+-- the lake (/lake/curated/live_forecast, live_ships) keeps the history.
+CREATE TABLE IF NOT EXISTS port_forecast_by_port (
+  port               text,
+  forecast_ts        timestamp, -- the whole hour t the forecast is made at
+  horizon_h          int,       -- 6, 12 or 24: the window (t, t + h]
+  arrivals           double,    -- expected arrivals in the window
+  large_arrivals     double,
+  in_port            double,    -- expected ships in port at t + h
+  large_in_port      double,
+  in_port_now        int,
+  large_in_port_now  int,
+  ships_in_view      bigint,
+  level              double,    -- recent traffic against the training period
+  eta_version        text,
+  congestion_version text,
+  PRIMARY KEY ((port), forecast_ts, horizon_h)
+) WITH CLUSTERING ORDER BY (forecast_ts DESC, horizon_h ASC)
+  AND default_time_to_live = 172800;
+
+CREATE TABLE IF NOT EXISTS ship_forecast_by_port (
+  port          text,
+  forecast_ts   timestamp,
+  mmsi          bigint,
+  name          text,
+  ship_type     text,
+  large         boolean,
+  lat           double,
+  lon           double,
+  sog           double,
+  distance_nm   double,
+  destination   text,      -- esbjerg, offshore, elsewhere or none
+  p_arrive_6h   double,
+  p_arrive_12h  double,
+  p_arrive_24h  double,
+  eta           timestamp, -- if it comes: when, and the 70 % range
+  eta_lower     timestamp,
+  eta_upper     timestamp,
+  PRIMARY KEY ((port), forecast_ts, mmsi)
+) WITH CLUSTERING ORDER BY (forecast_ts DESC, mmsi ASC)
+  AND default_time_to_live = 172800;

@@ -45,7 +45,7 @@ spec:
               set -euo pipefail
               mkdir -p /spark-local/tmp /spark-local/py /spark-local/app
               tar xzf /code/code.tgz -C /spark-local/app
-              pip3 install --quiet --no-cache-dir --target /spark-local/py numpy==2.2.6 pytest
+              pip3 install --quiet --no-cache-dir --target /spark-local/py numpy==2.2.6 pytest ruff==0.17.3
               export HOME=/spark-local CONFIG_DIR=/spark-local/app/config
               export PYTHONPATH=/spark-local/app/spark:/spark-local/py
               cd /spark-local/app/spark
@@ -73,25 +73,38 @@ spec:
                     # and Ivy (the tests' spark-avro package) a home it can write to
                     py4j=$(ls /opt/spark/python/lib/py4j-*.zip)
                     JDK_JAVA_OPTIONS=-Duser.home=/spark-local \
-                    PYTHONPATH="$PYTHONPATH:/opt/spark/python:$py4j" python3 -m pytest -q -p no:cacheprovider tests/test_eta_dataset.py \
-                      tests/test_congestion.py tests/test_eta_planning.py ;;
+                    PYTHONPATH="$PYTHONPATH:/opt/spark/python:$py4j" python3 -m pytest -q \
+                      -p no:cacheprovider $(ls $TESTS 2>/dev/null) ;;
+                  lint) # make lint on the shipped code (ruff as pinned in versions.env)
+                    (cd /spark-local/app && /spark-local/py/bin/ruff check spark || true
+                     /spark-local/py/bin/ruff format --diff spark || true) ;;
                   eta-data)
                     submit jobs/build_eta_dataset.py --source "$source" --visits-source dma \
                       --from "$FROM" --to "$TO" --output "$curated/eta_training$sfx" ;;
                   eta-train)
                     submit training/train_eta.py --start "$FROM" --end "$TO" \
-                      --target residual --near-port-switch --test-fraction 0.15 \
+                      --target residual --near-port-switch --test-fraction 0.15 --tune --fallback \
                       --input "$curated/eta_training$sfx" --model-root "$models/eta" ;;
                   congestion-data)
                     submit jobs/build_congestion_dataset.py --source "$source" \
                       --visits-source dma --from "$FROM" --to "$TO" \
                       --ships-output "$curated/congestion_ships$sfx" \
-                      --counts-output "$curated/congestion_counts$sfx" ;;
+                      --counts-output "$curated/congestion_counts$sfx" \
+                      --stays-output "$curated/congestion_stays$sfx" ;;
                   congestion-train)
                     submit training/train_congestion.py --start "$FROM" --end "$TO" \
                       --ships "$curated/congestion_ships$sfx" \
                       --counts "$curated/congestion_counts$sfx" \
+                      --stays "$curated/congestion_stays$sfx" --tune \
                       --model-root "$models/congestion" ;;
+                  live) # one live scoring run of the newest models (port:live for the port
+                    # box ones, which match the live subscription); TO as yyyy-MM-ddTHH:mm
+                    # picks the hour; prints only, writes nothing
+                    submit jobs/score_live.py --models-root "$models" --at "$TO" --dry-run ;;
+                  job:*) # spark/jobs/<name>.py FROM TO; job:<name>:<arg> adds one argument
+                    spec=${step#job:} name=${step#job:} name=${name%%:*}
+                    extra=${spec#"$name"} extra=${extra#:}
+                    submit "jobs/$name.py" "$FROM" "$TO" $extra ;;
                   *) echo "unknown step $step" >&2; exit 2 ;;
                 esac
                 echo "FORECAST $step done in $(( $(date +%s) - start )) s"
@@ -103,6 +116,10 @@ spec:
               value: set-by-run
             - name: TO
               value: set-by-run
+            - name: TESTS # the test step: the forecast tests (the rest need Kafka or Cassandra)
+              value: >-
+                tests/test_eta_dataset.py tests/test_congestion.py tests/test_eta_planning.py
+                tests/test_destination.py tests/test_occupancy.py tests/test_live_scoring.py
             - name: SPARK_CONF_DIR
               value: /spark-local/no-conf
             - name: SPARK_LOCAL_DIRS

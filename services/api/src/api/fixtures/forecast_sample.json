@@ -1,0 +1,35 @@
+{
+  "port": "dkebj",
+  "horizons": [
+    {"forecast_ts": "2026-12-09T10:00:00Z", "horizon_h": 6, "arrivals": 4.6, "large_arrivals": 1.2,
+     "in_port": 21.3, "large_in_port": 6.1, "in_port_now": 22, "large_in_port_now": 6,
+     "ships_in_view": 4, "level": 0.92, "eta_version": "v=20261209T010000Z",
+     "congestion_version": "v=20261209T013000Z"},
+    {"forecast_ts": "2026-12-09T10:00:00Z", "horizon_h": 12, "arrivals": 8.1, "large_arrivals": 2.0,
+     "in_port": 19.8, "large_in_port": 5.7, "in_port_now": 22, "large_in_port_now": 6,
+     "ships_in_view": 4, "level": 0.92, "eta_version": "v=20261209T010000Z",
+     "congestion_version": "v=20261209T013000Z"},
+    {"forecast_ts": "2026-12-09T10:00:00Z", "horizon_h": 24, "arrivals": 14.9, "large_arrivals": 3.6,
+     "in_port": 20.4, "large_in_port": 5.9, "in_port_now": 22, "large_in_port_now": 6,
+     "ships_in_view": 4, "level": 0.92, "eta_version": "v=20261209T010000Z",
+     "congestion_version": "v=20261209T013000Z"}
+  ],
+  "ships": [
+    {"mmsi": 219000101, "name": "SAMPLE CRANE", "ship_type": "HSC", "large": false,
+     "lat": 55.42, "lon": 8.30, "sog": 18.5, "distance_nm": 6.4, "destination": "esbjerg",
+     "p_arrive_6h": 0.91, "p_arrive_12h": 0.94, "p_arrive_24h": 0.95,
+     "eta": "2026-12-09T10:25:00Z", "eta_lower": "2026-12-09T10:18:00Z", "eta_upper": "2026-12-09T10:41:00Z"},
+    {"mmsi": 219000102, "name": "SAMPLE TRADER", "ship_type": "Cargo", "large": true,
+     "lat": 55.38, "lon": 8.05, "sog": 11.2, "distance_nm": 15.3, "destination": "esbjerg",
+     "p_arrive_6h": 0.62, "p_arrive_12h": 0.81, "p_arrive_24h": 0.86,
+     "eta": "2026-12-09T11:40:00Z", "eta_lower": "2026-12-09T11:05:00Z", "eta_upper": "2026-12-09T13:10:00Z"},
+    {"mmsi": 219000103, "name": "SAMPLE PASSER", "ship_type": "Tanker", "large": true,
+     "lat": 55.55, "lon": 8.00, "sog": 12.8, "distance_nm": 17.9, "destination": "elsewhere",
+     "p_arrive_6h": 0.01, "p_arrive_12h": 0.02, "p_arrive_24h": 0.03,
+     "eta": null, "eta_lower": null, "eta_upper": null},
+    {"mmsi": 219000104, "name": "SAMPLE TRAWLER", "ship_type": "Fishing", "large": false,
+     "lat": 55.35, "lon": 8.25, "sog": 3.1, "distance_nm": 8.2, "destination": "none",
+     "p_arrive_6h": 0.08, "p_arrive_12h": 0.15, "p_arrive_24h": 0.22,
+     "eta": "2026-12-09T15:20:00Z", "eta_lower": "2026-12-09T12:30:00Z", "eta_upper": "2026-12-10T02:00:00Z"}
+  ]
+}

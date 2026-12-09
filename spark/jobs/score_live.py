@@ -1,0 +1,406 @@
+"""Score the live feed once: ETA, arrivals and ships in port for the next 6, 12 and 24 hours.
+
+Run it a few minutes after each whole hour t (a CronJob, infra/k8s/spark/school/live-score/).
+
+    in   /lake/raw/ais_position, ais_static   the live feed (kafka_to_lake.py), last LOOKBACK_DAYS
+         <models>/eta/v=<newest>               training/train_eta.py
+         <models>/congestion/v=<newest>        training/train_congestion.py
+    out  /lake/curated/live_ships/day=...      one row per ship in view at t
+         /lake/curated/live_forecast/day=...   one row per horizon: arrivals and ships in port
+         Cassandra ship_forecast_by_port, port_forecast_by_port (with --cassandra), for the API
+
+Everything is computed with the training code: the live rows are put in the DMA layout
+(common.live.standardized) and go through the same visits, ships in view, destination class,
+classifier, calibrator and ETA model. Live differs from the backtest in two ways, both named in
+docs/live-scoring.md: the live feed only covers the box it is subscribed to, and the recent
+traffic level is counted from the live visits.
+
+Pick the models that match the live box: --models-root hdfs://.../models for the port box
+(the default subscription), .../models/history once the subscription covers the history box.
+
+Example:  spark-submit jobs/score_live.py --at 2026-12-09T10:00 --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+from pyspark.ml import PipelineModel
+from pyspark.ml.regression import IsotonicRegressionModel
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+
+from common import congestion as C
+from common import esbjerg_r1 as r1
+from common import eta_dataset as eta
+from common import eta_planning as plan
+from common import live
+from common import occupancy as O
+from common import visits as V
+from common.config import get_port, lake_path, load_ports
+from common.model_paths import latest_version
+from training import train_congestion as TC
+from training import train_eta as TE
+
+LOOKBACK_DAYS = 8  # visits for minutes_since_departure and the recent traffic level
+SHIP_COLUMNS = [
+    "forecast_ts",
+    "mmsi",
+    "name",
+    "type",
+    "large",
+    "lat",
+    "lon",
+    "sog",
+    "distance_to_port_nm",
+    "destination",
+    *[f"p_arrive_{h}h" for h in C.HORIZONS_H],
+    "eta",
+    "eta_lower",
+    "eta_upper",
+]
+FORECAST_COLUMNS = [
+    "forecast_ts",
+    "horizon_h",
+    "arrivals",
+    "large_arrivals",
+    "in_port",
+    "large_in_port",
+    "in_port_now",
+    "large_in_port_now",
+    "ships_in_view",
+    "level",
+    "eta_version",
+    "congestion_version",
+]
+
+
+# ------------------------------------------------------------------ models
+def _list_dirs(spark: SparkSession, root: str) -> list[str]:
+    jvm = spark.sparkContext._jvm
+    path = jvm.org.apache.hadoop.fs.Path(root)
+    fs = path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    if not fs.exists(path):
+        return []
+    return [s.getPath().getName() for s in fs.listStatus(path) if s.isDirectory()]
+
+
+def read_metadata(spark: SparkSession, folder: str) -> dict:
+    return json.loads(spark.read.text(f"{folder}/metadata").first()[0])
+
+
+def load_models(spark: SparkSession, root: str) -> dict:
+    """The newest ETA and congestion versions under root (…/eta, …/congestion)."""
+    out = {}
+    for kind in ("eta", "congestion"):
+        version = latest_version(_list_dirs(spark, f"{root}/{kind}"))
+        if version is None:
+            raise SystemExit(f"no {kind} model under {root}/{kind}")
+        folder = f"{root}/{kind}/{version}"
+        out[kind] = {"version": version, "meta": read_metadata(spark, folder), "folder": folder}
+    out["eta"]["model"] = PipelineModel.load(f"{out['eta']['folder']}/model")
+    for h in C.HORIZONS_H:
+        folder = out["congestion"]["folder"]
+        out["congestion"][h] = (
+            PipelineModel.load(f"{folder}/model_{h}h"),
+            IsotonicRegressionModel.load(f"{folder}/calibrator_{h}h"),
+        )
+    return out
+
+
+# ------------------------------------------------------------------ features
+def live_rows(spark: SparkSession, days: list[str]) -> DataFrame:
+    """The live feed of `days` in the DMA layout (common.live.standardized)."""
+    on_days = F.col("day").isin(days)
+    positions = spark.read.parquet(lake_path("raw", "ais_position")).where(on_days)
+    positions = positions.where(
+        F.col("lat").between(-90, 90) & F.col("lon").between(-180, 180) & F.col("mmsi").isNotNull()
+    ).withColumn("sog", F.when(F.col("sog") < 102.3, F.col("sog")))
+    static = spark.read.parquet(lake_path("raw", "ais_static")).where(on_days)
+    return live.standardized(positions, static)
+
+
+def ships_at(std: DataFrame, days: list[str], t: datetime, port) -> tuple[DataFrame, DataFrame]:
+    """(ships in view at t with the ETA and congestion features, the visits of `days`)."""
+    spark = std.sparkSession
+    positions = r1.class_a_thinned(std, days).where(F.col("ts") < F.lit(t))
+    visits = V.find_visits(std.where(F.col("ts") < F.lit(t)), days)
+    times = spark.createDataFrame([(t,)], "forecast_ts timestamp")
+    ships = C.ship_hours(positions, port).join(F.broadcast(times), "forecast_ts")
+    ships = C.with_departures(ships, visits)
+
+    # the ETA features ship_hours does not have
+    recent = positions.where(F.col("ts") >= F.lit(t - timedelta(minutes=30)))
+    sog_mean = recent.groupBy("mmsi").agg(F.avg("sog").alias("sog_mean_30min"))
+    etas = r1.eta_messages(std, days).where(
+        (F.col("eta_ts") <= F.lit(t))
+        & (F.col("eta_ts") >= F.lit(t - timedelta(seconds=eta.ETA_LOOKBACK_S)))
+    )
+    last_eta = etas.groupBy("mmsi").agg(F.max_by("eta_dt", "eta_ts").alias("eta_broadcast"))
+    names = positions.groupBy("mmsi").agg(F.max_by("name", "ts").alias("name"))
+    speed = F.greatest(F.coalesce(F.col("sog"), F.lit(0.0)), F.lit(eta.MIN_SPEED_KN))
+    ships = (
+        ships.join(sog_mean, "mmsi", "left")
+        .join(last_eta, "mmsi", "left")
+        .join(names, "mmsi", "left")
+        .withColumn(
+            "broadcast_minutes_to_arrival",
+            eta._minutes_between(F.col("forecast_ts"), F.col("eta_broadcast")),
+        )
+        .withColumn("distance_speed_minutes", F.col("distance_to_port_nm") / speed * F.lit(60.0))
+    )
+    return ships, visits
+
+
+def traffic_level(visits: DataFrame, t: datetime, train_mean_24h, days_back: int) -> tuple:
+    """(level, large_level): arrivals per day over the `days_back` days before t against the
+    training mean (train_congestion.recent_level, from the live visits). 1.0 when unknown."""
+    arrivals = eta.arrivals_from_visits(visits).where(
+        (F.col("arrival") > F.lit(t - timedelta(days=days_back))) & (F.col("arrival") <= F.lit(t))
+    )
+    r = arrivals.agg(F.count("*").alias("n"), F.sum(F.col("large").cast("int")).alias("l")).first()
+    mean_all, mean_large = train_mean_24h
+    level = (r["n"] / days_back) / mean_all if mean_all and r["n"] else 1.0
+    large = (r["l"] / days_back) / mean_large if mean_large and r["l"] else 1.0
+    return level, large
+
+
+# ------------------------------------------------------------------ scoring
+def score(ships: DataFrame, visits: DataFrame, models: dict, t: datetime, level: tuple):
+    """(ship rows with SHIP_COLUMNS, forecast rows with FORECAST_COLUMNS) for the hour t."""
+    spark = ships.sparkSession
+    em, cm = models["eta"], models["congestion"]
+    meta = em["meta"]
+    switch = meta.get("near_port_switch") is not None
+    scored = TE.in_minutes(TE.predict(em["model"], ships, meta["target"], switch), meta["label"])
+    scored = TE.with_fallbacks(scored, meta.get("fallbacks") or [])
+    scored = plan.with_range(scored, meta["ranges"])
+
+    def after(minutes: str):
+        return F.timestamp_seconds(
+            eta._seconds(F.col("forecast_ts")) + F.col(minutes) * F.lit(60.0)
+        )
+
+    scored = (
+        scored.withColumn("eta", after(plan.PREDICTED))
+        .withColumn("eta_lower", after("range_lower_min"))
+        .withColumn("eta_upper", after("range_upper_min"))
+    )
+    keep = [c for c in scored.columns if c in ships.columns] + ["eta", "eta_lower", "eta_upper"]
+    scored = scored.select(*keep)
+    for h in C.HORIZONS_H:
+        model, calibrator = cm[h]
+        p = TC.calibrated(calibrator, TC.probability(model, scored))
+        # keep only the columns before, plus the chance (the pipeline adds *_idx and *_imp)
+        scored = p.select(*keep, F.col(TC.P).alias(f"p_arrive_{h}h"))
+        keep = [*keep, f"p_arrive_{h}h"]
+    scored = scored.cache()
+
+    times = spark.createDataFrame(
+        [(t, *level)], "forecast_ts timestamp, level double, large_level double"
+    )
+    stays = O.port_stays(visits)
+    now = O.in_port(times, stays).cache()
+    in_port_now = now.agg(
+        F.count("*").alias("a"), F.sum(F.col("large").cast("int")).alias("l")
+    ).first()
+    occupancy = (cm["meta"].get("occupancy") or {}).get("survival")
+    rows = []
+    for h in C.HORIZONS_H:
+        rates = cm["meta"]["rates"][f"{h}h"]
+        unseen = {k: {int(hr): v for hr, v in r.items()} for k, r in rates["unseen"].items()}
+        weekday = rates.get("weekday")
+        p = F.col(f"p_arrive_{h}h")
+        seen = scored.agg(
+            F.coalesce(F.sum(p), F.lit(0.0)).alias("a"),
+            F.coalesce(F.sum(F.when(F.col("large"), p)), F.lit(0.0)).alias("l"),
+        ).first()
+        extra = times.select(
+            TC.unseen_now(unseen, weekday, "all").alias("a"),
+            TC.unseen_now(unseen, weekday, "large").alias("l"),
+        ).first()
+        in_port = large_in_port = None
+        if occupancy:
+            stay = O.still_there(now, occupancy, h).first() if in_port_now["a"] else None
+            w = O.group_weight(occupancy, h, F.col("type"))
+            new = scored.agg(
+                F.coalesce(F.sum(p * w), F.lit(0.0)).alias("a"),
+                F.coalesce(F.sum(F.when(F.col("large"), p * w)), F.lit(0.0)).alias("l"),
+            ).first()
+            in_port = (
+                (stay["_stay"] if stay else 0.0)
+                + new["a"]
+                + extra["a"] * O.mean_survival(occupancy["all"], h)
+            )
+            large_in_port = (
+                (stay["_stay_large"] if stay else 0.0)
+                + new["l"]
+                + extra["l"] * O.mean_survival(occupancy["cargo_tanker"], h)
+            )
+        rows.append(
+            (
+                t,
+                h,
+                seen["a"] + extra["a"],
+                seen["l"] + extra["l"],
+                in_port,
+                large_in_port,
+                int(in_port_now["a"]),
+                int(in_port_now["l"] or 0),
+                scored.count(),
+                level[0],
+                em["version"],
+                cm["version"],
+            )
+        )
+    forecast = spark.createDataFrame(
+        rows,
+        "forecast_ts timestamp, horizon_h int, arrivals double, large_arrivals double, "
+        "in_port double, large_in_port double, in_port_now int, large_in_port_now int, "
+        "ships_in_view long, level double, eta_version string, congestion_version string",
+    )
+    return scored.select(*SHIP_COLUMNS), forecast
+
+
+# ------------------------------------------------------------------ output
+def write_lake(df: DataFrame, name: str, t: datetime) -> None:
+    """Append to /lake/curated/<name>/day=<day of t>; a rerun for the same t replaces it."""
+    day = t.strftime("%Y-%m-%d")
+    out = df.withColumn("day", F.lit(day))
+    path = lake_path("curated", name)
+    existing = None
+    try:
+        existing = df.sparkSession.read.parquet(f"{path}/day={day}")
+    except Exception:  # the first run of the day: nothing there yet
+        existing = None
+    if existing is not None:
+        keep = existing.where(F.col("forecast_ts") != F.lit(t)).withColumn("day", F.lit(day))
+        out = keep.select(*out.columns).unionByName(out).cache()
+        out.count()  # read the old rows before their folder is replaced
+    r1.replace_partitions(df.sparkSession, out, path, "day", [day])
+
+
+SHIP_CQL = (
+    "INSERT INTO ship_forecast_by_port (port, forecast_ts, mmsi, name, ship_type, large, lat, "
+    "lon, sog, distance_nm, destination, p_arrive_6h, p_arrive_12h, p_arrive_24h, eta, "
+    "eta_lower, eta_upper) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+FORECAST_CQL = (
+    "INSERT INTO port_forecast_by_port (port, forecast_ts, horizon_h, arrivals, large_arrivals, "
+    "in_port, large_in_port, in_port_now, large_in_port_now, ships_in_view, level, "
+    "eta_version, congestion_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+
+def _utc(ts):
+    return None if ts is None else ts.replace(tzinfo=timezone.utc)
+
+
+def write_cassandra(port_id: str, ships: list, forecast: list) -> None:
+    from cassandra.cluster import Cluster
+    from cassandra.concurrent import execute_concurrent_with_args
+
+    points = os.environ.get("CASSANDRA_CONTACT_POINTS", "cassandra").split(",")
+    cluster = Cluster(points, port=int(os.environ.get("CASSANDRA_PORT", "9042")))
+    try:
+        session = cluster.connect(os.environ.get("CASSANDRA_KEYSPACE", "portcongestion"))
+        ship_stmt, fc_stmt = session.prepare(SHIP_CQL), session.prepare(FORECAST_CQL)
+        ship_args = [
+            (
+                port_id,
+                _utc(r.forecast_ts),
+                int(r.mmsi),
+                r.name,
+                r.type,
+                r.large,
+                r.lat,
+                r.lon,
+                r.sog,
+                r.distance_to_port_nm,
+                r.destination,
+                r.p_arrive_6h,
+                r.p_arrive_12h,
+                r.p_arrive_24h,
+                _utc(r.eta),
+                _utc(r.eta_lower),
+                _utc(r.eta_upper),
+            )
+            for r in ships
+        ]
+        fc_args = [(port_id, _utc(r.forecast_ts), *list(r)[1:]) for r in forecast]
+        for stmt, args in ((ship_stmt, ship_args), (fc_stmt, fc_args)):
+            for ok, result in execute_concurrent_with_args(session, stmt, args, concurrency=32):
+                if not ok:
+                    raise result
+    finally:
+        cluster.shutdown()
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument(
+        "--at", help="the hour to score, yyyy-MM-ddTHH:mm (default: the last whole hour)"
+    )
+    p.add_argument("--port", default="dkebj")
+    p.add_argument(
+        "--models-root",
+        default=os.environ.get("HDFS_URI", "hdfs://namenode:8020").rstrip("/") + "/models",
+        help="folder with eta/ and congestion/ (port box: …/models, history box: …/models/history)",
+    )
+    p.add_argument("--cassandra", action="store_true", help="also write the Cassandra tables")
+    p.add_argument("--dry-run", action="store_true", help="print, write nothing")
+    args = p.parse_args()
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    t = (
+        datetime.fromisoformat(args.at)
+        if args.at
+        else now.replace(minute=0, second=0, microsecond=0)
+    )
+    days = [(t - timedelta(days=k)).strftime("%Y-%m-%d") for k in range(LOOKBACK_DAYS, -1, -1)]
+    spark = SparkSession.builder.appName("score-live").getOrCreate()
+    spark.conf.set("spark.sql.session.timeZone", "UTC")
+    port = get_port(load_ports(), args.port)
+    models = load_models(spark, args.models_root.rstrip("/"))
+    print(
+        f"[live] t {t:%Y-%m-%d %H:%M} UTC, eta {models['eta']['version']}, "
+        f"congestion {models['congestion']['version']}"
+    )
+
+    std = live_rows(spark, days).cache()
+    ships, visits = ships_at(std, days, t, port)
+    visits = visits.cache()
+    train_mean = models["congestion"]["meta"].get("train_mean_24h") or [None, None]
+    level = traffic_level(visits, t, train_mean, TC.LEVEL_DAYS)
+    ship_rows, forecast = score(ships, visits, models, t, level)
+    ship_list, fc_list = ship_rows.collect(), forecast.collect()
+
+    print(f"[live] ships in view {len(ship_list)}, traffic level {level[0]:.2f} / {level[1]:.2f}")
+    for r in fc_list:
+        print(
+            f"[live] next {r.horizon_h:>2} h: arrivals {r.arrivals:.1f} (large "
+            f"{r.large_arrivals:.1f}); in port then {r.in_port or 0:.1f} (large "
+            f"{r.large_in_port or 0:.1f}); in port now {r.in_port_now}"
+        )
+    likely = sorted(ship_list, key=lambda r: -(r.p_arrive_24h or 0))[:15]
+    for r in likely:
+        eta_txt = f"{r.eta:%d %H:%M}" if r.eta else "-"
+        print(
+            f"[live]   {r.mmsi:>10} {str(r.name)[:18]:<18} {str(r.type)[:9]:<9} "
+            f"{r.distance_to_port_nm:6.1f} nm  dest {r.destination:<9} "
+            f"p6 {r.p_arrive_6h:.2f} p24 {r.p_arrive_24h:.2f}  eta {eta_txt}"
+        )
+    if not args.dry_run:
+        write_lake(ship_rows, "live_ships", t)
+        write_lake(forecast, "live_forecast", t)
+        if args.cassandra:
+            write_cassandra(port.id, ship_list, fc_list)
+        print("[live] written")
+    spark.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,6 +2,7 @@
 // It answers the same paths the real API will have, from the files in this folder.
 // /movements is counted from visits.json, so the chart and the table always agree.
 import type { Plugin } from "vite";
+import forecast from "../../api/src/api/fixtures/forecast_sample.json";
 import ports from "./ports.json";
 import visits from "./visits.json";
 
@@ -57,6 +58,14 @@ export function mockApi(): Plugin {
 
         if (url.pathname === "/ports") {
           body = ports;
+        } else if (url.pathname === "/forecast") {
+          // the API's own sample, shaped like the rows: the API sorts and groups them
+          body = {
+            port: forecast.port,
+            ...forecast.horizons[0],
+            horizons: forecast.horizons,
+            ships: [...forecast.ships].sort((a, b) => b.p_arrive_24h - a.p_arrive_24h),
+          };
         } else if (url.pathname === "/visits") {
           body = visits.filter(
             (v) =>

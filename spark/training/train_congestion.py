@@ -40,6 +40,7 @@ from pyspark.sql import functions as F
 from common import congestion as C
 from common import eta_dataset as eta
 from common import eta_planning as plan
+from common import occupancy as O
 from common.config import lake_path, model_root
 from training.train_eta import SWITCH_MIN_CLOSING_KN, save_model
 
@@ -169,21 +170,75 @@ def calibration(scored: DataFrame, h: int) -> list[dict]:
     return [r.asDict() for r in rows]
 
 
-def unseen_rates(ships: DataFrame, counts: DataFrame, h: int) -> dict[str, dict[int, float]]:
-    """Per hour of day, the mean arrivals within h by ships that were not in view (all, large)."""
+# Settings tried by --tune per horizon, picked on the calibration hours (Brier score of the
+# calibrated chances: the mean squared difference between chance and outcome).
+TUNING_GRID: list[dict] = [{"max_depth": 5, "max_iter": 50}, {"max_depth": 7, "max_iter": 100}]
+
+
+def brier(scored: DataFrame, h: int) -> float:
+    return scored.agg(F.avg(F.pow(F.col(P) - F.col(C.label(h)), 2))).first()[0]
+
+
+def fit_tuned(
+    fit_s: DataFrame, cal_s: DataFrame, h: int, grid: list[dict]
+) -> tuple[PipelineModel, IsotonicRegressionModel, dict, list[dict]]:
+    """Fit each setting on fit_s, calibrate it on cal_s; keep the lowest Brier score on cal_s.
+
+    The calibrator is fitted and scored on the same hours, which flatters every setting alike.
+    """
+    best, trials = None, []
+    for setting in grid:
+        model = fit_classifier(fit_s, h, **setting)
+        cal_scored = probability(model, cal_s)
+        calibrator = fit_calibrator(cal_scored, h)
+        score = brier(calibrated(calibrator, cal_scored), h)
+        trials.append({**setting, "calibration_brier": score})
+        log.info("tuning next %dh %s", h, trials[-1])
+        if best is None or score < best[3]:
+            best = (model, calibrator, setting, score)
+    return best[0], best[1], best[2], trials
+
+
+def weekday_factors(ships: DataFrame, counts: DataFrame, h: int) -> dict[str, dict[int, float]]:
+    """Per day of the week (1 = Sunday), unseen arrivals within h against the mean (all, large).
+
+    Crew boats work shifts and cargo calls follow schedules, so a Monday morning sees other
+    unseen arrivals than a Sunday morning. A factor and not a rate per weekday and hour: four
+    months hold only ~17 of each weekday, too few for 168 separate rates.
+    """
+    unseen = _unseen_per_hour(ships, counts, h)
+    mean = unseen.agg(F.avg("a").alias("a"), F.avg("l").alias("l")).first()
+    rows = (
+        unseen.groupBy(F.dayofweek("forecast_ts").alias("d"))
+        .agg(F.avg("a").alias("a"), F.avg("l").alias("l"))
+        .collect()
+    )
+    return {
+        "all": {r.d: (r.a / mean["a"] if mean["a"] else 1.0) for r in rows},
+        "large": {r.d: (r.l / mean["l"] if mean["l"] else 1.0) for r in rows},
+    }
+
+
+def _unseen_per_hour(ships: DataFrame, counts: DataFrame, h: int) -> DataFrame:
+    """forecast_ts, a, l: arrivals within h by ships not in view at t (all, large)."""
     seen = ships.groupBy("forecast_ts").agg(
         F.sum(C.label(h)).alias("_seen"),
         F.sum(F.when(F.col("large"), F.col(C.label(h))).otherwise(0.0)).alias("_seen_large"),
     )
     j = counts.join(seen, "forecast_ts", "left").fillna(0.0, subset=["_seen", "_seen_large"])
+    return j.select(
+        "forecast_ts",
+        F.greatest(F.col(C.count_column(h)) - F.col("_seen"), F.lit(0.0)).alias("a"),
+        F.greatest(F.col(C.count_column(h, True)) - F.col("_seen_large"), F.lit(0.0)).alias("l"),
+    )
+
+
+def unseen_rates(ships: DataFrame, counts: DataFrame, h: int) -> dict[str, dict[int, float]]:
+    """Per hour of day, the mean arrivals within h by ships that were not in view (all, large)."""
     rows = (
-        j.groupBy(F.hour("forecast_ts").alias("hour"))
-        .agg(
-            F.avg(F.greatest(F.col(C.count_column(h)) - F.col("_seen"), F.lit(0.0))).alias("a"),
-            F.avg(
-                F.greatest(F.col(C.count_column(h, True)) - F.col("_seen_large"), F.lit(0.0))
-            ).alias("l"),
-        )
+        _unseen_per_hour(ships, counts, h)
+        .groupBy(F.hour("forecast_ts").alias("hour"))
+        .agg(F.avg("a").alias("a"), F.avg("l").alias("l"))
         .collect()
     )
     return {"all": {r.hour: r.a for r in rows}, "large": {r.hour: r.l for r in rows}}
@@ -229,6 +284,14 @@ def recent_level(counts: DataFrame, times: DataFrame, fit_counts: DataFrame) -> 
     )
 
 
+def _by_weekday(factors: dict[int, float] | None):
+    """A column with the factor of forecast_ts's day of the week (1 without factors)."""
+    out = F.lit(1.0)
+    for day, value in sorted((factors or {}).items()):
+        out = F.when(F.dayofweek("forecast_ts") == int(day), F.lit(float(value))).otherwise(out)
+    return out
+
+
 def _by_hour(rates: dict[int, float]):
     """A column with the rate of forecast_ts's hour of day (0 for an hour never seen)."""
     out = F.lit(0.0)
@@ -244,10 +307,12 @@ def forecast(
     unseen: dict[str, dict[int, float]],
     baseline: dict[str, dict[int, float]],
     level: DataFrame | None = None,
+    weekday: dict[str, dict[int, float]] | None = None,
 ) -> DataFrame:
     """Per forecast hour: the actual counts, the model's forecast and both baselines.
 
     model         sum of p_arrive over ships in view + unseen rate x recent level (1 without)
+                  x the weekday factor (weekday_factors; 1 without)
     hour_of_day   mean count for that hour of day
     heading_in    ships in view closing at >= SWITCH_MIN_CLOSING_KN that reach the port within
                   h by distance / closing speed + unseen rate
@@ -273,8 +338,8 @@ def forecast(
         "forecast_ts",
         F.col(C.count_column(h)).alias("actual"),
         F.col(C.count_column(h, True)).alias("large_actual"),
-        (F.col("_p") + _by_hour(unseen["all"]) * F.col("level")).alias("model"),
-        (F.col("_p_large") + _by_hour(unseen["large"]) * F.col("large_level")).alias("large_model"),
+        (F.col("_p") + unseen_now(unseen, weekday, "all")).alias("model"),
+        (F.col("_p_large") + unseen_now(unseen, weekday, "large")).alias("large_model"),
         _by_hour(baseline["all"]).alias("hour_of_day"),
         _by_hour(baseline["large"]).alias("large_hour_of_day"),
         (F.col("_fast") + _by_hour(unseen["all"])).alias("heading_in"),
@@ -283,12 +348,23 @@ def forecast(
     return out
 
 
-def count_errors(fc: DataFrame) -> list[dict]:
+def unseen_now(unseen: dict, weekday: dict | None, ships: str):
+    """Expected arrivals within h from ships not in view yet: rate x recent level x weekday.
+
+    Needs the columns forecast_ts and level / large_level.
+    """
+    level = F.col("level" if ships == "all" else "large_level")
+    return _by_hour(unseen[ships]) * level * _by_weekday((weekday or {}).get(ships))
+
+
+def count_errors(
+    fc: DataFrame, names: tuple[str, ...] = ("model", "hour_of_day", "heading_in")
+) -> list[dict]:
     """Mean absolute error and bias (forecast - actual) of each forecast, all and large ships."""
     rows = []
     for prefix in ("", "large_"):
         actual = F.col(f"{prefix}actual")
-        for name in ("model", "hour_of_day", "heading_in"):
+        for name in names:
             col = F.col(f"{prefix}{name}")
             r = fc.agg(
                 F.count("*").alias("n"),
@@ -309,14 +385,82 @@ def count_errors(fc: DataFrame) -> list[dict]:
     return rows
 
 
+def occupancy_forecast(
+    scored: DataFrame,
+    occ: DataFrame,
+    stay: DataFrame,
+    level: DataFrame,
+    h: int,
+    unseen: dict,
+    weekday: dict | None,
+    curves: dict[str, list[float]],
+    occ_baseline: dict[str, dict[int, float]],
+) -> DataFrame:
+    """Per forecast hour: ships in port at t + h, actual and forecast (common.occupancy).
+
+    model         expected still in port (O.still_there) + expected arrivals within h that are
+                  still in port at t + h: each ship in view's p_arrive x the mean survival of its
+                  group, and the unseen arrivals x the mean survival of all (large: cargo/tanker)
+    persistence   the ships in port at t (nothing changes)
+    hour_of_day   mean ships in port at that hour of day in the training period
+    """
+    weight = O.group_weight(curves, h, F.col("type"))
+    new = scored.groupBy("forecast_ts").agg(
+        F.sum(F.col(P) * weight).alias("_new"),
+        F.sum(F.when(F.col("large"), F.col(P) * weight).otherwise(0.0)).alias("_new_large"),
+    )
+    j = (
+        occ.join(stay, "forecast_ts", "left")
+        .join(new, "forecast_ts", "left")
+        .join(level, "forecast_ts", "left")
+        .fillna(0.0, subset=["_stay", "_stay_large", "_new", "_new_large"])
+        .fillna(1.0, subset=["level", "large_level"])
+    )
+    s_all = F.lit(O.mean_survival(curves["all"], h))
+    s_large = F.lit(O.mean_survival(curves["cargo_tanker"], h))
+    return j.select(
+        "forecast_ts",
+        F.col(f"in_port_{h}h").alias("actual"),
+        F.col(f"large_in_port_{h}h").alias("large_actual"),
+        (F.col("_stay") + F.col("_new") + unseen_now(unseen, weekday, "all") * s_all).alias(
+            "model"
+        ),
+        (
+            F.col("_stay_large")
+            + F.col("_new_large")
+            + unseen_now(unseen, weekday, "large") * s_large
+        ).alias("large_model"),
+        F.col("in_port_now").alias("persistence"),
+        F.col("large_in_port_now").alias("large_persistence"),
+        _by_hour(occ_baseline["all"]).alias("hour_of_day"),
+        _by_hour(occ_baseline["large"]).alias("large_hour_of_day"),
+    )
+
+
+def occupancy_hour_means(occ: DataFrame, h: int) -> dict[str, dict[int, float]]:
+    """The baseline: mean ships in port at t + h per hour of day of t (all, large)."""
+    rows = (
+        occ.groupBy(F.hour("forecast_ts").alias("hour"))
+        .agg(F.avg(f"in_port_{h}h").alias("a"), F.avg(f"large_in_port_{h}h").alias("l"))
+        .collect()
+    )
+    return {"all": {r.hour: r.a for r in rows}, "large": {r.hour: r.l for r in rows}}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Train and test the congestion forecast")
     p.add_argument("--start", required=True, help="first forecast day, yyyy-MM-dd")
     p.add_argument("--end", required=True, help="last forecast day, yyyy-MM-dd")
     p.add_argument("--ships", default=lake_path("curated", "congestion_ships"))
     p.add_argument("--counts", default=lake_path("curated", "congestion_counts"))
+    p.add_argument(
+        "--stays",
+        default=lake_path("curated", "congestion_stays"),
+        help="stays in port (common.occupancy); the ships-in-port forecast is skipped without",
+    )
     p.add_argument("--test-fraction", type=float, default=0.15)
     p.add_argument("--model-root", default=default_model_root())
+    p.add_argument("--tune", action="store_true", help="pick tree settings from TUNING_GRID")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO)
@@ -337,18 +481,57 @@ def main() -> None:
     )
 
     # The classifier learns on the earlier training hours, the calibrator on the later ones.
-    fit_s, _, cal_s, _, cal_from = split_hours(train_s, train_c, CALIBRATION_FRACTION)
+    fit_s, fit_c, cal_s, cal_c, cal_from = split_hours(train_s, train_c, CALIBRATION_FRACTION)
     log.info("classifier hours before %s, calibration hours from it", cal_from)
     level = recent_level(counts, test_c, train_c).cache()
-    models, errors, raw_errors, rates, calib = {}, {}, {}, {}, {}
+    cal_level = recent_level(counts, cal_c, fit_c).cache()
+
+    # Ships in port: stays known before the test period give the survival curves.
+    occ = stays = curves = in_port_now = None
+    if args.stays:
+        stays = spark.read.parquet(args.stays).select(*O.STAY_COLUMNS).cache()
+        curves = O.survival(stays, until=test_from)
+        in_port_now = O.in_port(test_c, stays).cache()
+        occ = O.counts(counts.select("forecast_ts"), stays, C.HORIZONS_H).cache()
+    models, errors, raw_errors, rates, calib, settings, occ_errors = {}, {}, {}, {}, {}, {}, {}
     for h in C.HORIZONS_H:
-        model = fit_classifier(fit_s, h)
-        calibrator = fit_calibrator(probability(model, cal_s), h)
+        grid = TUNING_GRID if args.tune else [{}]
+        model, calibrator, setting, trials = fit_tuned(fit_s, cal_s, h, grid)
+        settings[f"{h}h"] = {"chosen": setting, "trials": trials}
         unseen = unseen_rates(train_s, train_c, h)
         baseline = hour_of_day_means(train_c, h)
+        # Weekday factors only when they help on the calibration hours (rates from the fit hours).
+        cal_scored = calibrated(calibrator, probability(model, cal_s)).cache()
+        fit_unseen, fit_base = unseen_rates(fit_s, fit_c, h), hour_of_day_means(fit_c, h)
+        fit_weekday = weekday_factors(fit_s, fit_c, h)
+        mae = {}
+        for name, wd in (("without", None), ("with", fit_weekday)):
+            fc_cal = forecast(cal_scored, cal_c, h, fit_unseen, fit_base, cal_level, wd)
+            mae[name] = fc_cal.agg(F.avg(F.abs(F.col("model") - F.col("actual")))).first()[0]
+        weekday = weekday_factors(train_s, train_c, h) if mae["with"] < mae["without"] else None
+        log.info("weekday factors next %dh: calibration MAE %s, used %s", h, mae, bool(weekday))
+        cal_scored.unpersist()
         scored_test = calibrated(calibrator, probability(model, test_s)).cache()
-        fc = forecast(scored_test, test_c, h, unseen, baseline, level)
+        fc = forecast(scored_test, test_c, h, unseen, baseline, level, weekday)
         errors[f"{h}h"] = count_errors(fc)
+        if weekday is not None:
+            plain = forecast(scored_test, test_c, h, unseen, baseline, level)
+            errors[f"{h}h_without_weekday"] = count_errors(plain, ("model",))
+        if occ is not None:
+            ofc = occupancy_forecast(
+                scored_test,
+                occ.join(test_c.select("forecast_ts"), "forecast_ts"),
+                O.still_there(in_port_now, curves, h),
+                level,
+                h,
+                unseen,
+                weekday,
+                curves,
+                occupancy_hour_means(occ.join(train_c.select("forecast_ts"), "forecast_ts"), h),
+            )
+            occ_errors[f"{h}h"] = count_errors(ofc, ("model", "persistence", "hour_of_day"))
+            for row in occ_errors[f"{h}h"]:
+                log.info("test ships in port in %dh %s", h, row)
         raw = scored_test.drop(P).withColumnRenamed(P_RAW, P)
         raw_errors[f"{h}h"] = count_errors(forecast(raw, test_c, h, unseen, baseline, level))
         for row in errors[f"{h}h"]:
@@ -363,7 +546,7 @@ def main() -> None:
         scored_test.unpersist()
         models[f"calibrator_{h}h"] = calibrator
         models[f"model_{h}h"] = model
-        rates[f"{h}h"] = {"unseen": unseen, "hour_of_day": baseline}
+        rates[f"{h}h"] = {"unseen": unseen, "hour_of_day": baseline, "weekday": weekday}
 
     metadata = {
         "horizons_h": list(C.HORIZONS_H),
@@ -378,6 +561,16 @@ def main() -> None:
             F.avg(C.count_column(24)), F.avg(C.count_column(24, True))
         ).first()[:],
         "calibration_from": cal_from,
+        "tree_settings": settings,
+        # ships in port: survival curves per ship group (S[k] = share of stays > k x step) and
+        # the test errors of the forecast against persistence and the hour-of-day mean
+        "occupancy": {
+            "step_min": O.STEP_MIN,
+            "survival": curves,
+            "test_errors": occ_errors,
+        }
+        if curves
+        else None,
         "test_errors": errors,
         "test_errors_without_calibration": raw_errors,
         "calibration": calib,

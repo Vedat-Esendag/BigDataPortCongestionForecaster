@@ -90,7 +90,7 @@ async def stream(
     stop: asyncio.Event,
     backoff: Backoff | None = None,
 ) -> None:
-    boxes = load_bounding_boxes(settings.ports_config)
+    boxes = load_bounding_boxes(settings.ports_config, settings.subscription_box)
     backoff = backoff or Backoff()
     empty_connections = 0
     log.info("subscribing to %d bounding boxes", len(boxes))

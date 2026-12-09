@@ -1,0 +1,119 @@
+# Live scoring on the school cluster: spark/jobs/score_live.py once an hour, 7 minutes past.
+# It reads the last 8 days of the live feed from the raw zone, scores the ships in view with the
+# newest models, and writes the forecast to /lake/curated/live_* and to Cassandra
+# (port_forecast_by_port, ship_forecast_by_port), where the API's /forecast reads it.
+#
+# Like the forecast Job (../forecast/job.yaml), the code comes from the forecast-code ConfigMap
+# that ../forecast/run.sh packs (each run.sh call repacks it from that working tree), and the pod installs NumPy and the Cassandra driver itself:
+# image 1d621a9 predates the forecast code. Once an image built from main is on school, switch to
+# its /opt/app/spark and drop the pip line.
+#
+# Models: /models (the port box) matches the default live subscription (config/ports.yaml bbox).
+# If the producer subscribes to history_bbox (AISSTREAM_BOX), set MODELS_ROOT to
+# $(HDFS_URI)/models/history. docs/live-scoring.md.
+#
+# Apply:   kubectl -n bd-gr-05 apply -f infra/k8s/spark/school/live-score/cronjob.yaml
+# Pause:   kubectl -n bd-gr-05 patch cronjob live-score -p '{"spec":{"suspend":true}}'
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: live-score
+  labels:
+    app.kubernetes.io/part-of: port-forecaster
+    spark-job: live-score
+spec:
+  schedule: "7 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid # a slow run is never doubled
+  startingDeadlineSeconds: 900
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2400
+      ttlSecondsAfterFinished: 7200
+      template:
+        metadata:
+          labels:
+            spark-job: live-score
+        spec:
+          automountServiceAccountToken: false
+          enableServiceLinks: false # CASSANDRA_PORT must stay a number (see job-load-cassandra.yaml)
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 185
+            runAsGroup: 185
+          containers:
+            - name: score
+              image: ghcr.io/vedat-esendag/spark-jobs:1d621a9
+              command: [bash, -c]
+              args:
+                - |
+                  set -euo pipefail
+                  mkdir -p /spark-local/tmp /spark-local/py /spark-local/app
+                  tar xzf /code/code.tgz -C /spark-local/app
+                  pip3 install --quiet --no-cache-dir --target /spark-local/py \
+                    numpy==2.2.6 cassandra-driver==3.29.2
+                  export HOME=/spark-local CONFIG_DIR=/spark-local/app/config
+                  export PYTHONPATH=/spark-local/app/spark:/spark-local/py
+                  cd /spark-local/app/spark
+                  /opt/spark/bin/spark-submit --master local[2] --driver-memory 3g \
+                    --conf spark.ui.enabled=false \
+                    --conf spark.local.dir=/spark-local/tmp \
+                    --conf spark.sql.shuffle.partitions=8 \
+                    --conf spark.hadoop.dfs.replication=1 \
+                    --conf spark.sql.session.timeZone=UTC \
+                    --conf spark.driver.extraJavaOptions="-Duser.timezone=UTC -Djava.io.tmpdir=/spark-local/tmp" \
+                    jobs/score_live.py --models-root "$MODELS_ROOT" --cassandra
+              env:
+                - name: HDFS_URI
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: HDFS_URI
+                - name: MODELS_ROOT
+                  value: $(HDFS_URI)/models
+                - name: CASSANDRA_CONTACT_POINTS
+                  value: cassandra
+                - name: CASSANDRA_PORT
+                  value: "9042"
+                - name: CASSANDRA_KEYSPACE
+                  value: portcongestion
+                - name: SPARK_CONF_DIR
+                  value: /spark-local/no-conf
+                - name: SPARK_LOCAL_DIRS
+                  value: /spark-local/tmp
+                - name: TMPDIR
+                  value: /spark-local/tmp
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 4Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: code
+                  mountPath: /code
+                  readOnly: true
+                - name: spark-local
+                  mountPath: /spark-local
+          volumes:
+            - name: code
+              configMap:
+                name: forecast-code
+            - name: spark-local
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: hostpath-custom
+                    resources:
+                      requests:
+                        storage: 5Gi

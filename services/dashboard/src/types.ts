@@ -50,3 +50,47 @@ export interface PortInfo {
   berth_area: number[][];
 }
 
+
+/** Expected arrivals in the next `horizon_h` hours and ships in port then. From GET /forecast. */
+export interface HorizonForecast {
+  horizon_h: number;
+  arrivals: number;
+  large_arrivals: number;
+  in_port: number | null;
+  large_in_port: number | null;
+}
+
+/** One ship in view at the forecast hour, with its chances of arriving and its ETA. */
+export interface ShipForecast {
+  mmsi: number;
+  name: string | null;
+  ship_type: string | null;
+  large: boolean | null;
+  lat: number;
+  lon: number;
+  sog: number | null;
+  distance_nm: number | null;
+  /** esbjerg, offshore, elsewhere or none: what the crew typed as destination. */
+  destination: string | null;
+  p_arrive_6h: number | null;
+  p_arrive_12h: number | null;
+  p_arrive_24h: number | null;
+  eta: string | null;
+  eta_lower: string | null;
+  eta_upper: string | null;
+}
+
+/** The newest live forecast (spark/jobs/score_live.py), from GET /forecast. */
+export interface PortForecast {
+  port: string;
+  forecast_ts: string;
+  in_port_now: number;
+  large_in_port_now: number;
+  ships_in_view: number;
+  level: number | null;
+  eta_version: string | null;
+  congestion_version: string | null;
+  horizons: HorizonForecast[];
+  /** Most likely to arrive first. */
+  ships: ShipForecast[];
+}

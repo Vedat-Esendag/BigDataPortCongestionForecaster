@@ -9,6 +9,7 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 # Shipped inside the package, so it is in the image too.
 DEFAULT_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "visits_sample.json"
+DEFAULT_FORECAST_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "forecast_sample.json"
 VISITS_SOURCES = ("fixture", "cassandra")
 
 
@@ -16,6 +17,7 @@ VISITS_SOURCES = ("fixture", "cassandra")
 class Settings:
     visits_source: str
     visits_fixture: Path
+    forecast_fixture: Path
     cassandra_contact_points: tuple[str, ...]
     cassandra_port: int
     cassandra_keyspace: str
@@ -35,6 +37,7 @@ def load_settings() -> Settings:
     return Settings(
         visits_source=source,
         visits_fixture=Path(fixture) if fixture else DEFAULT_FIXTURE,
+        forecast_fixture=Path(os.environ.get("FORECAST_FIXTURE", DEFAULT_FORECAST_FIXTURE)),
         cassandra_contact_points=tuple(
             os.environ.get("CASSANDRA_CONTACT_POINTS", "localhost").split(",")
         ),

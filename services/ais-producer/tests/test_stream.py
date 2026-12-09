@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import websockets
+import yaml
 from test_mapping import position_envelope, static_envelope
 
 from ais_producer.backoff import Backoff
@@ -161,3 +162,10 @@ def test_stream_stops_after_three_connections_close_without_messages():
     assert len(subscriptions) == 3
     assert fatal_message is not None
     assert "likely invalid API key" in fatal_message
+
+
+def test_the_wider_history_box_can_be_subscribed_instead():
+    port = yaml.safe_load(PORTS_CONFIG.read_text())["ports"][0]
+    boxes = load_bounding_boxes(PORTS_CONFIG, "history_bbox")
+    wide = port["history_bbox"]
+    assert boxes[0] == [[wide["min_lat"], wide["min_lon"]], [wide["max_lat"], wide["max_lon"]]]

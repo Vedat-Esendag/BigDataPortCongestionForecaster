@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from api.models import Visit
+from api.models import PortForecast, Visit
 from api.settings import Settings
 
 
@@ -36,12 +36,16 @@ class VisitStore(Protocol):
         """One vessel's visits, any port, with an arrival in the range, newest first."""
         ...
 
+    async def forecast(self, port: str) -> PortForecast | None:
+        """The newest live forecast for `port` (spark/jobs/score_live.py), None if none yet."""
+        ...
+
 
 def create_store(settings: Settings) -> VisitStore:
     if settings.visits_source == "fixture":
         from api.stores.fixture import FixtureStore
 
-        return FixtureStore(settings.visits_fixture)
+        return FixtureStore(settings.visits_fixture, settings.forecast_fixture)
     from api.stores.cassandra import CassandraStore
 
     return CassandraStore(settings)

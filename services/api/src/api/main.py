@@ -3,6 +3,7 @@
 Where each answer comes from:
     /visits, /movements, /vessels/{mmsi}/stays   the visits store (VISITS_SOURCE)   stores/
     /ports                                        config/ports.yaml
+    /forecast                                     the live forecast (Cassandra, or a sample)
 
 The app keeps no data of its own, so any number of copies can run behind one Service.
 """
@@ -21,7 +22,7 @@ from prometheus_client import make_asgi_app
 
 from api.errors import StoreUnavailable
 from api.ports import load_ports
-from api.routes import health, ports, visits
+from api.routes import forecast, health, ports, visits
 from api.settings import Settings, load_settings
 from api.stores import create_store
 
@@ -62,7 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET"],
         allow_headers=["*"],
     )
-    for router_module in (health, ports, visits):
+    for router_module in (health, ports, visits, forecast):
         app.include_router(router_module.router)
     app.mount("/metrics", make_asgi_app())
     return app

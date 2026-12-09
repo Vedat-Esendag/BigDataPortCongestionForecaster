@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run the forecast steps on the history box on the school cluster, in one pod (job.yaml).
-#   run.sh FROM TO STEP...    STEP is test, eta-data, eta-train, congestion-data or
-#                             congestion-train; they run in the order given
+#   run.sh FROM TO STEP...    STEP is lint, test, eta-data, eta-train, congestion-data,
+#                             congestion-train, live (a dry live scoring run of the hour TO,
+#                             yyyy-MM-ddTHH:mm) or job:NAME[:ARG] (spark/jobs/NAME.py FROM TO
+#                             [ARG]); they run in the order given
 # For example, the whole chain on August to November:
 #   run.sh 2026-08-01 2026-11-27 eta-data eta-train congestion-data congestion-train
 # port:STEP runs a step on the port box instead (source dma, the default folders and models),
@@ -15,7 +17,7 @@ cd "$(dirname "$0")/../../../../.."
 NAMESPACE=bd-gr-05
 JOB=infra/k8s/spark/school/forecast/job.yaml
 k="kubectl -n $NAMESPACE"
-[[ $# -ge 3 ]] || { sed -n '2,11p' "$0" | sed 's/^# *//' >&2; exit 2; }
+[[ $# -ge 3 ]] || { sed -n '2,13p' "$0" | sed 's/^# *//' >&2; exit 2; }
 FROM=$1 TO=$2
 shift 2
 STEPS="$*"
@@ -26,7 +28,8 @@ trap 'rm -rf "$tmp"' EXIT
 native() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 
 tar czf "$tmp/code.tgz" --exclude=__pycache__ --exclude=.venv \
-  spark/common spark/jobs spark/training spark/streaming spark/batch spark/tests config versions.env
+  spark/common spark/jobs spark/training spark/streaming spark/batch spark/tests config versions.env \
+  ruff.toml spark/pyproject.toml
 $k create configmap forecast-code --from-file=code.tgz="$(native "$tmp/code.tgz")" \
   --dry-run=client -o yaml | $k apply -f -
 

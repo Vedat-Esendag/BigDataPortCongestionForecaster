@@ -20,6 +20,7 @@ from pyspark.sql import functions as F
 
 from common import congestion as C
 from common import esbjerg_r1 as r1
+from common import occupancy as O
 from common import visits as V
 from common.config import get_port, lake_path, load_ports
 from jobs.build_eta_dataset import days_between
@@ -39,6 +40,11 @@ def main() -> None:
     p.add_argument("--port", default="dkebj")
     p.add_argument("--ships-output", default=lake_path("curated", "congestion_ships"))
     p.add_argument("--counts-output", default=lake_path("curated", "congestion_counts"))
+    p.add_argument(
+        "--stays-output",
+        default=lake_path("curated", "congestion_stays"),
+        help="the stays in port (common.occupancy.port_stays), for the ships-in-port forecast",
+    )
     args = p.parse_args()
 
     days = days_between(args.start, args.end)
@@ -65,6 +71,10 @@ def main() -> None:
     months = sorted({d[:7] for d in days})
     r1.replace_partitions(spark, hours if n_rows else None, args.ships_output, "month", months)
     r1.replace_partitions(spark, counts if n_hours else None, args.counts_output, "month", months)
+    stays = O.port_stays(visits).withColumn("month", F.date_format("arrival", "yyyy-MM"))
+    n_stays = stays.count()
+    print(f"[congestion] stays in port {n_stays:,}")
+    r1.replace_partitions(spark, stays if n_stays else None, args.stays_output, "month", months)
     for h in C.HORIZONS_H:
         r = counts.agg(
             F.avg(C.count_column(h)).alias("all"), F.avg(C.count_column(h, True)).alias("large")

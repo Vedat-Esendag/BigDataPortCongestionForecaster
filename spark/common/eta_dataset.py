@@ -41,6 +41,7 @@ from collections.abc import Sequence
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
+from common import destination as dst
 from common import esbjerg_r1 as r1
 from common import visits as V
 from common import weather as wx
@@ -78,7 +79,9 @@ NUMERIC_FEATURES: list[str] = [
     "closing_minutes",
 ]
 # Text features, indexed by the training job (unknown values get their own index).
-CATEGORICAL_FEATURES: list[str] = ["type", "nav"]
+# destination: what the crew typed as destination, as common.destination classes it (esbjerg,
+# offshore, elsewhere, none), the last one sent at or before the snapshot.
+CATEGORICAL_FEATURES: list[str] = ["type", "nav", "destination"]
 FEATURE_COLUMNS: list[str] = NUMERIC_FEATURES + CATEGORICAL_FEATURES
 
 LABELS = ("minutes_to_arrival", "delay_minutes")
@@ -210,6 +213,8 @@ def snapshots(
     p = positions.select("mmsi", "ts", "lat", "lon", "sog", "cog", "nav", "draught")
     if known:
         p = p.join(known_at(positions), ["mmsi", "ts"], "left")
+    else:
+        p = p.join(destination_at(positions), ["mmsi", "ts"], "left")
     lead_s = _seconds(F.col("arrival")) - _seconds(F.col("ts"))
     after_previous = F.col("_previous_arrival").isNull() | (
         F.col("ts") > F.col("_previous_arrival")
@@ -258,25 +263,44 @@ def snapshots(
     )
 
 
-def known_at(positions: DataFrame) -> DataFrame:
-    """mmsi, ts, type and length as the ship had reported them at or before ts.
-
-    The last type other than null or "Undefined" ("Undefined" if none yet) and the last
-    non-null length, so a snapshot never uses what the ship reports later on. The visits take
-    the most common type over all their days instead, which can come from after the snapshot.
-    """
-    so_far = (
+def _so_far() -> Window:
+    return (
         Window.partitionBy("mmsi")
         .orderBy("ts")
         .rowsBetween(Window.unboundedPreceding, Window.currentRow)
     )
+
+
+def _destination(positions: DataFrame) -> Column:
+    """destination (common.destination class) of the last text sent at or before ts."""
+    if "dest" not in positions.columns:
+        return F.lit("none").alias("destination")
+    last = F.last(dst.sent(F.col("dest")), ignorenulls=True).over(_so_far())
+    return dst.destination_class(last).alias("destination")
+
+
+def known_at(positions: DataFrame) -> DataFrame:
+    """mmsi, ts, type, length and destination as the ship had reported them at or before ts.
+
+    The last type other than null or "Undefined" ("Undefined" if none yet), the last non-null
+    length and the last destination text that said something (_destination), so a snapshot
+    never uses what the ship reports later on. The visits take the most common type over all
+    their days instead, which can come from after the snapshot.
+    """
+    so_far = _so_far()
     told = F.when(F.col("shiptype") != "Undefined", F.col("shiptype"))
     return positions.select(
         "mmsi",
         "ts",
         F.coalesce(F.last(told, ignorenulls=True).over(so_far), F.lit("Undefined")).alias("type"),
         F.last("length", ignorenulls=True).over(so_far).alias("length"),
+        _destination(positions),
     ).dropDuplicates(["mmsi", "ts"])
+
+
+def destination_at(positions: DataFrame) -> DataFrame:
+    """mmsi, ts and destination only (known_at, for positions without type and length)."""
+    return positions.select("mmsi", "ts", _destination(positions)).dropDuplicates(["mmsi", "ts"])
 
 
 def with_broadcast_eta(snaps: DataFrame, etas: DataFrame) -> DataFrame:

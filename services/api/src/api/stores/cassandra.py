@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from api.errors import StoreUnavailable, parse_documents
-from api.models import Visit
+from api.models import PortForecast, Visit, port_forecast
 from api.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -42,6 +42,9 @@ VISITS_CQL = (
     " WHERE port = ? AND month = ? AND arrival >= ? AND arrival < ?"
 )
 STAYS_CQL = "SELECT * FROM stays_by_vessel WHERE mmsi = ? AND arrival >= ? AND arrival < ?"
+# The newest hour first (clustering order), so the first rows are the latest forecast.
+FORECAST_CQL = "SELECT * FROM port_forecast_by_port WHERE port = ? LIMIT 6"
+SHIPS_CQL = "SELECT * FROM ship_forecast_by_port WHERE port = ? AND forecast_ts = ?"
 
 # Stand-ins for "no limit" in a range query on a timestamp column.
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -148,6 +151,15 @@ class CassandraStore:
 
     async def _months(self) -> list[tuple[str, str]]:
         return [(row["port"], row["month"]) for row in await self._query(MONTHS_CQL)]
+
+    async def forecast(self, port: str) -> PortForecast | None:
+        rows = await self._query(FORECAST_CQL, port)
+        if not rows:
+            return None
+        latest = rows[0]["forecast_ts"]
+        horizons = [row for row in rows if row["forecast_ts"] == latest]
+        ships = await self._query(SHIPS_CQL, port, latest)
+        return port_forecast(port, horizons, ships)
 
 
 def _month_overlaps(month: str, start: datetime | None, end: datetime | None) -> bool:

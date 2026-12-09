@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { ForecastPanel } from "./components/ForecastPanel";
 import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { StaysTable } from "./components/StaysTable";
-import type { MovementBucket, PortInfo, Visit } from "./types";
+import type { MovementBucket, PortForecast, PortInfo, Visit } from "./types";
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`/api${path}`);
@@ -31,6 +32,7 @@ export default function App() {
   const [mmsi, setMmsi] = useState("");
   const [stays, setStays] = useState<Visit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [forecast, setForecast] = useState<PortForecast | null>(null);
 
   // The first configured port is the default, so the map starts there.
   useEffect(() => {
@@ -57,6 +59,19 @@ export default function App() {
       })
       .catch((e: Error) => setError(e.message));
   }, [merchantOnly]);
+
+  // The live forecast, refreshed every 5 minutes (it is computed once an hour). No forecast yet
+  // (404) or none reachable just hides the panel: the history views work without it.
+  useEffect(() => {
+    if (!portId) return;
+    const load = () =>
+      getJson<PortForecast>(`/forecast?port=${portId}`)
+        .then(setForecast)
+        .catch(() => setForecast(null));
+    load();
+    const timer = setInterval(load, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [portId]);
 
   // A full MMSI asks the API for that vessel's stays, newest first.
   useEffect(() => {
@@ -111,6 +126,7 @@ export default function App() {
       <main>
         <div className="map-column">{port ? <PortMap port={port} /> : <p>Loading ports...</p>}</div>
         <div className="side-column">
+          {forecast && <ForecastPanel forecast={forecast} merchantOnly={merchantOnly} />}
           <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
           <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
         </div>

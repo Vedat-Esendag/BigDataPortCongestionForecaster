@@ -11,17 +11,23 @@ from datetime import datetime
 from pathlib import Path
 
 from api.errors import parse_documents
-from api.models import Visit
+from api.models import PortForecast, Visit, port_forecast
 from api.stores import in_range
 
 
 class FixtureStore:
     name = "fixture"
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, forecast_path: Path | None = None) -> None:
         rows = json.loads(path.read_text())
         self._visits = sorted(
             parse_documents(Visit, rows, store="fixture"), key=lambda v: v.arrival
+        )
+        # {"port": ..., "horizons": [rows of port_forecast_by_port], "ships": [rows]}
+        self._forecast = (
+            json.loads(forecast_path.read_text())
+            if forecast_path is not None and forecast_path.exists()
+            else None
         )
 
     def try_connect(self) -> None:
@@ -39,3 +45,9 @@ class FixtureStore:
     async def stays(self, mmsi: int, start: datetime | None, end: datetime | None) -> list[Visit]:
         mine = [v for v in self._visits if v.mmsi == mmsi and in_range(v.arrival, start, end)]
         return sorted(mine, key=lambda v: v.arrival, reverse=True)
+
+    async def forecast(self, port: str) -> PortForecast | None:
+        f = self._forecast
+        if f is None or f["port"] != port:
+            return None
+        return port_forecast(port, f["horizons"], f["ships"])
