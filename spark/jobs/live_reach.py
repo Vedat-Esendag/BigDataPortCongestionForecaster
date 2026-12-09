@@ -38,7 +38,10 @@ def reach(std: DataFrame, days: list[str], port) -> DataFrame:
         & (F.col("ts") >= F.col("arrival") - F.expr(f"INTERVAL {MAX_LEAD_H} HOURS"))
     )
     back = Window.partitionBy("mmsi", "arrival").orderBy(F.desc("ts"))
-    gap = eta._minutes_between(F.col("ts"), F.lag("ts").over(back))  # to the next later row
+    # to the next later row; the latest row's next is the arrival itself, so a track that stops
+    # well before the arrival counts as broken, and a single position before it is kept
+    later = F.coalesce(F.lag("ts").over(back), F.col("arrival"))
+    gap = eta._minutes_between(F.col("ts"), later)
     j = j.withColumn("_gap", gap).withColumn(
         "_broken", F.sum((F.col("_gap") > GAP_MIN).cast("int")).over(back)
     )

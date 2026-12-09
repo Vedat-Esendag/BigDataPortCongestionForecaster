@@ -124,6 +124,10 @@ def live_rows(spark: SparkSession, days: list[str]) -> DataFrame:
     positions = positions.where(
         F.col("lat").between(-90, 90) & F.col("lon").between(-180, 180) & F.col("mmsi").isNotNull()
     ).withColumn("sog", F.when(F.col("sog") < 102.3, F.col("sog")))
+    # AIS sends course 360 for "not available": without this it would read as due north
+    positions = positions.withColumn(
+        "cog", F.when((F.col("cog") >= 0) & (F.col("cog") < 360), F.col("cog"))
+    )
     static = spark.read.parquet(lake_path("raw", "ais_static")).where(on_days)
     return live.standardized(positions, static)
 
@@ -153,7 +157,7 @@ def ships_at(std: DataFrame, days: list[str], t: datetime, port) -> tuple[DataFr
         .join(names, "mmsi", "left")
         .withColumn(
             "broadcast_minutes_to_arrival",
-            eta._minutes_between(F.col("forecast_ts"), F.col("eta_broadcast")),
+            eta._minutes_between(F.col("position_ts"), F.col("eta_broadcast")),
         )
         .withColumn("distance_speed_minutes", F.col("distance_to_port_nm") / speed * F.lit(60.0))
     )
@@ -162,39 +166,67 @@ def ships_at(std: DataFrame, days: list[str], t: datetime, port) -> tuple[DataFr
 
 def traffic_level(visits: DataFrame, t: datetime, train_mean_24h, days_back: int) -> tuple:
     """(level, large_level): arrivals per day over the `days_back` days before t against the
-    training mean (train_congestion.recent_level, from the live visits). 1.0 when unknown."""
+    training mean (train_congestion.recent_level, from the live visits).
+
+    1.0 when unknown: no training mean, or no arrivals at all (no live data yet, rather than a
+    week without ships). With arrivals, a count of 0 large ones is kept, as in training.
+    """
     arrivals = eta.arrivals_from_visits(visits).where(
         (F.col("arrival") > F.lit(t - timedelta(days=days_back))) & (F.col("arrival") <= F.lit(t))
     )
     r = arrivals.agg(F.count("*").alias("n"), F.sum(F.col("large").cast("int")).alias("l")).first()
+    if not r["n"]:
+        return 1.0, 1.0
     mean_all, mean_large = train_mean_24h
-    level = (r["n"] / days_back) / mean_all if mean_all and r["n"] else 1.0
-    large = (r["l"] / days_back) / mean_large if mean_large and r["l"] else 1.0
+    level = (r["n"] / days_back) / mean_all if mean_all else 1.0
+    large = ((r["l"] or 0) / days_back) / mean_large if mean_large else 1.0
     return level, large
 
 
 # ------------------------------------------------------------------ scoring
+def eta_inputs(ships: DataFrame) -> DataFrame:
+    """The ships with their time-related features taken at the position, as in ETA training.
+
+    The ETA model learned minutes to arrival from each snapshot's own time (eta_dataset), but
+    ship_hours takes the hour of day and the time since departure at the forecast hour t, up
+    to IN_VIEW_MIN after the position. The arrival classifiers keep those: they were trained
+    on ship_hours.
+    """
+    age = eta._minutes_between(F.col("position_ts"), F.col("forecast_ts"))
+    since = F.col("minutes_since_departure") - age  # negative: it left after the position
+    return (
+        ships.withColumn("hour_of_day", F.hour("position_ts").cast("double"))
+        .withColumn("day_of_week", F.dayofweek("position_ts").cast("double"))
+        .withColumn("minutes_since_departure", F.when(since >= 0, since))
+    )
+
+
 def score(ships: DataFrame, visits: DataFrame, models: dict, t: datetime, level: tuple):
     """(ship rows with SHIP_COLUMNS, forecast rows with FORECAST_COLUMNS) for the hour t."""
     spark = ships.sparkSession
     em, cm = models["eta"], models["congestion"]
     meta = em["meta"]
     switch = meta.get("near_port_switch") is not None
-    scored = TE.in_minutes(TE.predict(em["model"], ships, meta["target"], switch), meta["label"])
-    scored = TE.with_fallbacks(scored, meta.get("fallbacks") or [])
-    scored = plan.with_range(scored, meta["ranges"])
+    etas = TE.in_minutes(
+        TE.predict(em["model"], eta_inputs(ships), meta["target"], switch), meta["label"]
+    )
+    etas = TE.with_fallbacks(etas, meta.get("fallbacks") or [])
+    etas = plan.with_range(etas, meta["ranges"])
 
     def after(minutes: str):
+        # the model's minutes count from the position, like the snapshots it learned from
         return F.timestamp_seconds(
-            eta._seconds(F.col("forecast_ts")) + F.col(minutes) * F.lit(60.0)
+            eta._seconds(F.col("position_ts")) + F.col(minutes) * F.lit(60.0)
         )
 
-    scored = (
-        scored.withColumn("eta", after(plan.PREDICTED))
-        .withColumn("eta_lower", after("range_lower_min"))
-        .withColumn("eta_upper", after("range_upper_min"))
+    etas = etas.select(
+        "mmsi",
+        after(plan.PREDICTED).alias("eta"),
+        after("range_lower_min").alias("eta_lower"),
+        after("range_upper_min").alias("eta_upper"),
     )
-    keep = [c for c in scored.columns if c in ships.columns] + ["eta", "eta_lower", "eta_upper"]
+    scored = ships.join(etas, "mmsi", "left")
+    keep = [*ships.columns, "eta", "eta_lower", "eta_upper"]
     scored = scored.select(*keep)
     for h in C.HORIZONS_H:
         model, calibrator = cm[h]
@@ -357,6 +389,7 @@ def _utc(ts):
 def write_cassandra(port_id: str, ships: list, forecast: list, weather: list, thresholds) -> None:
     from cassandra.cluster import Cluster
     from cassandra.concurrent import execute_concurrent_with_args
+    from cassandra.query import BatchStatement
 
     points = os.environ.get("CASSANDRA_CONTACT_POINTS", "cassandra").split(",")
     cluster = Cluster(points, port=int(os.environ.get("CASSANDRA_PORT", "9042")))
@@ -405,10 +438,17 @@ def write_cassandra(port_id: str, ships: list, forecast: list, weather: list, th
             )
             for r in weather
         ]
-        for stmt, args in ((ship_stmt, ship_args), (fc_stmt, fc_args), (wx_stmt, wx_args)):
+        # Ships and weather first. The API picks the newest hour from port_forecast_by_port, so
+        # its rows go last and in one batch: one partition, so all of them appear at once, and
+        # only after the rest is in. A failed run leaves the previous hour as the newest.
+        for stmt, args in ((ship_stmt, ship_args), (wx_stmt, wx_args)):
             for ok, result in execute_concurrent_with_args(session, stmt, args, concurrency=32):
                 if not ok:
                     raise result
+        batch = BatchStatement()
+        for row in fc_args:
+            batch.add(fc_stmt, row)
+        session.execute(batch)
     finally:
         cluster.shutdown()
 

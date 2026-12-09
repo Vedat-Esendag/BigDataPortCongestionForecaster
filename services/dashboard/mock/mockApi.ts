@@ -2,7 +2,9 @@
 // It answers the same paths the real API will have, from the files in this folder.
 // /movements is counted from visits.json, so the chart and the table always agree.
 import type { Plugin } from "vite";
-import forecast from "../../api/src/api/fixtures/forecast_sample.json";
+// A copy of services/api/src/api/fixtures/forecast_sample.json: the dashboard image is built
+// from services/dashboard alone, so the mock can't import from the API's folder.
+import forecast from "./forecast.json";
 import ports from "./ports.json";
 import visits from "./visits.json";
 

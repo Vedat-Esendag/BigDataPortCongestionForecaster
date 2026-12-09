@@ -29,6 +29,9 @@ export function WeatherOutlook({ hours, limits, issuedAt }: Props) {
   if (hours.length === 0) return null;
   const gusty = spans(hours, (h) => h.gust_over);
   const rough = spans(hours, (h) => h.wave_over);
+  // An hour without a value has no flag: it was never checked, so it can't count as calm.
+  const noGust = hours.filter((h) => h.wind_gust_kn === null).length;
+  const noWave = hours.filter((h) => h.wave_height_m === null).length;
   const groups = blocks(hours, BLOCK_H);
   return (
     <div className="weather">
@@ -48,7 +51,17 @@ export function WeatherOutlook({ hours, limits, issuedAt }: Props) {
               Waves of {limits.wave_m} m or more: {clock(s.start)} – {clock(s.end)}
             </li>
           ))}
-          {gusty.length === 0 && rough.length === 0 && (
+          {noGust > 0 && (
+            <li>
+              No gust forecast for {noGust} of {hours.length} hours.
+            </li>
+          )}
+          {noWave > 0 && (
+            <li>
+              No wave forecast for {noWave} of {hours.length} hours.
+            </li>
+          )}
+          {gusty.length === 0 && rough.length === 0 && noGust === 0 && noWave === 0 && (
             <li>
               No hour reaches the limits ({limits.gust_kn} kn gusts, {limits.wave_m} m waves).
             </li>

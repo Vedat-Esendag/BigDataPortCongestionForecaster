@@ -89,7 +89,8 @@ def test_ships_at_builds_the_training_features_from_the_live_feed(spark):
     ship = rows[0]
     assert (ship.forecast_ts, ship.type, ship.destination) == (T, "Cargo", "esbjerg")
     assert ship.sog_mean_30min == pytest.approx(10.0)
-    assert ship.broadcast_minutes_to_arrival == pytest.approx(120.0)
+    # counted from the last position (5 min before T), as in ETA training
+    assert ship.broadcast_minutes_to_arrival == pytest.approx(125.0)
     assert ship.distance_speed_minutes == pytest.approx(ship.distance_to_port_nm / 10.0 * 60.0)
 
 
@@ -109,3 +110,21 @@ def test_traffic_level_compares_recent_arrivals_with_the_training_mean(spark):
 
     assert level == pytest.approx(0.5)  # one arrival a day against two
     assert large == pytest.approx(2.0)
+
+
+def test_traffic_level_keeps_a_week_without_large_ships_at_zero(spark):
+    from jobs import score_live
+
+    visits = spark.createDataFrame(
+        [
+            (1, 1, "A", "Fishing", 20.0, False, T - timedelta(days=d, hours=1), T, 600.0, None)
+            for d in range(7)
+        ],
+        "block int, mmsi long, name string, ship_type string, length double, large boolean, "
+        "arrival timestamp, departure timestamp, stay_min double, quality_reason string",
+    )
+
+    level, large = score_live.traffic_level(visits, T, [2.0, 0.5], 7)
+
+    assert level == pytest.approx(0.5)
+    assert large == 0.0  # a week of arrivals, none of them large: not "unknown"

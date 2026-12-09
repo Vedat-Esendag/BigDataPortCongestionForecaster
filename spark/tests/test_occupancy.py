@@ -11,13 +11,14 @@ from common import occupancy as O
 T = datetime(2026, 10, 3, 12, 0, 0)
 STAY_DDL = (
     "mmsi string, type string, large boolean, arrival timestamp, departure timestamp, "
-    "complete boolean"
+    "arrival_known boolean, complete boolean"
 )
 
 
-def _stay(mmsi, arrival, minutes, type_="Cargo", complete=True):
+def _stay(mmsi, arrival, minutes, type_="Cargo", complete=True, arrival_known=True):
     departure = None if minutes is None else arrival + timedelta(minutes=minutes)
-    return (mmsi, type_, type_ in ("Cargo", "Tanker"), arrival, departure, complete)
+    large = type_ in ("Cargo", "Tanker")
+    return (mmsi, type_, large, arrival, departure, arrival_known, complete)
 
 
 def test_survival_is_the_share_of_stays_longer_than_each_step(spark):
@@ -48,6 +49,8 @@ def test_survival_counts_ships_still_in_port_as_staying_at_least_that_long(spark
             _stay("2", T, 120),  # leaves after `until`: still in port then
             _stay("3", T, None, complete=False),  # never seen leaving
             _stay("4", T + timedelta(hours=2), 30),  # arrives after `until`: not counted
+            # already inside when the data starts and never seen leaving: not counted
+            _stay("5", T, None, complete=False, arrival_known=False),
         ],
         STAY_DDL,
     )

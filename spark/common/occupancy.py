@@ -34,12 +34,16 @@ from common import visits as V
 
 STEP_MIN = 30  # the survival curve has one point per half hour
 LONGEST_MIN = 14 * 24 * 60  # beyond two weeks S stays at its last value
-STAY_COLUMNS = ["mmsi", "type", "large", "arrival", "departure", "complete"]
+STAY_COLUMNS = ["mmsi", "type", "large", "arrival", "departure", "arrival_known", "complete"]
 FAR_FUTURE = "9999-01-01 00:00:00"
 
 
 def port_stays(visits: DataFrame) -> DataFrame:
-    """One row per stay (STAY_COLUMNS). complete: arrival and departure were both seen."""
+    """One row per stay (STAY_COLUMNS).
+
+    arrival_known: the ship was seen coming in (not already inside when the data starts, where
+    `arrival` is only its first position). complete: arrival and departure were both seen.
+    """
     inside_at_start = F.coalesce(
         F.col("quality_reason").contains(V.REASON_INSIDE_AT_START), F.lit(False)
     )
@@ -50,6 +54,7 @@ def port_stays(visits: DataFrame) -> DataFrame:
         "large",
         "arrival",
         "departure",
+        (~inside_at_start).alias("arrival_known"),
         (~inside_at_start & F.col("departure").isNotNull()).alias("complete"),
     )
 
@@ -63,7 +68,9 @@ def survival(stays: DataFrame, until: datetime | None = None) -> dict[str, list[
     `until`; stays already inside when the data starts are left out (their length is unknown).
     A group with no stays gets the curve of all ships.
     """
-    df = stays.where(F.col("complete") | F.col("departure").isNull())
+    # stays still running count as censored, but only with a known arrival: for a ship already
+    # inside when the data starts, the time spent so far is unknown
+    df = stays.where(F.col("arrival_known") & (F.col("complete") | F.col("departure").isNull()))
     end = F.col("departure")
     if until is not None:
         df = df.where(F.col("arrival") < F.lit(until))
