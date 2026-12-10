@@ -1,0 +1,112 @@
+# Build our images from one commit on main and push them to ghcr.io, with the same make targets
+# as on a laptop: make images-push, then make spark-image-check. For when a laptop can't push:
+# on 11 Dec 2026 two spark-jobs layers timed out on every upload to ghcr.io, from two networks.
+#
+# Run it by hand: Actions > Push images > Run workflow, with a commit SHA on main. The tag is the
+# short SHA, exactly as make images-push sets it. A commit that is not on main is refused.
+#
+# GITHUB_TOKEN may only write a package that grants this repository access: once per package
+# (spark-jobs, pf/ais-producer), on GitHub: Package settings > Manage Actions access > add this
+# repository with the Write role.
+name: Push images
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit on main to build (full or short SHA)
+        required: true
+        type: string
+      images:
+        description: Images to build and push, separated by spaces
+        required: true
+        type: string
+        default: spark-jobs pf/ais-producer
+
+# One run per commit at a time; a second run for the same commit waits for the first.
+concurrency:
+  group: push-images-${{ inputs.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  push:
+    name: Build and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Inputs reach the shell only through env, never inside a run script.
+      SHA: ${{ inputs.sha }}
+      IMAGES: ${{ inputs.images }}
+      REGISTRY: ghcr.io/vedat-esendag
+    steps:
+      - name: Check the inputs
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::sha must be 7 to 40 hex characters"; exit 1; }
+          for image in $IMAGES; do
+            case "$image" in
+              spark-jobs | pf/ais-producer) ;;
+              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer)"; exit 1 ;;
+            esac
+          done
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0 # the whole history, to check the commit is on main
+
+      - name: Refuse a commit that is not on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main ||
+            { echo "::error::$SHA is not on main"; exit 1; }
+          echo "TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          git log -1 --format='Building %H (%s)'
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: make images-push
+        run: make images-push IMAGES="$IMAGES" REGISTRY="$REGISTRY"
+
+      # Anonymous checks: the school cluster has no pull secret. Log out first, so no stored
+      # login can help.
+      - name: Log out of ghcr.io
+        run: docker logout ghcr.io
+
+      - name: make spark-image-check
+        if: contains(inputs.images, 'spark-jobs')
+        run: make spark-image-check TAG="$TAG" REGISTRY="$REGISTRY"
+
+      - name: ETA code and Python packages inside spark-jobs
+        if: contains(inputs.images, 'spark-jobs')
+        run: |
+          docker run --rm --platform linux/amd64 --entrypoint bash "$REGISTRY/spark-jobs:$TAG" -c '
+            set -e
+            python3 -c "import numpy, cassandra; print(\"numpy\", numpy.__version__, \"cassandra-driver\", cassandra.__version__)"
+            ls -l /opt/app/spark/training/train_eta.py /opt/app/spark/training/train_congestion.py \
+              /opt/app/spark/jobs/build_eta_dataset.py /opt/app/spark/jobs/build_congestion_dataset.py
+          '
+
+      - name: Anonymous pull of pf/ais-producer
+        if: contains(inputs.images, 'pf/ais-producer')
+        run: docker pull -q --platform linux/amd64 "$REGISTRY/pf/ais-producer:$TAG"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Images at \`${TAG:-?}\`"
+            for image in $IMAGES; do
+              digest="$(docker buildx imagetools inspect "$REGISTRY/$image:${TAG:-none}" \
+                --format '{{.Manifest.Digest}}' 2>/dev/null || echo 'not pushed')"
+              echo "- \`$REGISTRY/$image:${TAG:-?}\` $digest"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
