@@ -1,0 +1,195 @@
+{
+  "stage": "select",
+  "created": "2026-12-10T22:59:49+00:00",
+  "input": {
+    "label": "history-box table /lake/curated/eta_training_history, read-only copy from school (10 Dec 2026), built by PR #65's dataset code",
+    "rows_sha256": "38a453061db52e9350a402654ee9b1b2d0323e29e9100b08b43e17a214ea4485",
+    "snapshots": 47074,
+    "arrivals": 1500,
+    "ships": 273,
+    "first_arrival": "2026-08-01T00:06:00",
+    "last_arrival": "2026-11-27T20:55:00"
+  },
+  "config": {
+    "first_arrival_day": "2026-08-01",
+    "last_arrival_day": "2026-11-27",
+    "validation_from": "2026-10-16T00:00:00",
+    "test_from": "2026-11-09T00:00:00",
+    "backtest_origins": [
+      "2026-09-01T00:00:00",
+      "2026-10-01T00:00:00",
+      "2026-11-09T00:00:00"
+    ],
+    "bands_min": [
+      0.0,
+      30.0,
+      60.0,
+      180.0,
+      360.0,
+      720.0,
+      1440.0
+    ],
+    "crew_max_ahead_min": 4320.0,
+    "resamples": 2000,
+    "seed": 20261211,
+    "level": 0.95,
+    "tie_rel": 0.01,
+    "feature_groups": [
+      "destination",
+      "weather"
+    ],
+    "hybrid_cutoffs_min": [
+      0.0,
+      30.0,
+      60.0,
+      90.0,
+      120.0,
+      180.0,
+      240.0,
+      360.0,
+      480.0,
+      720.0,
+      1440.0
+    ],
+    "fallback_margins": [
+      0.75,
+      0.9
+    ]
+  },
+  "fixed": {
+    "label": "minutes_to_arrival",
+    "target": "residual",
+    "loss": "squared",
+    "near_port_switch": false
+  },
+  "splits": {
+    "train": {
+      "snapshots": 32710,
+      "arrivals": 1015,
+      "ships": 217,
+      "first_arrival": "2026-08-01T00:06:00",
+      "last_arrival": "2026-10-15T22:56:04"
+    },
+    "validation": {
+      "snapshots": 8066,
+      "arrivals": 255,
+      "ships": 102,
+      "first_arrival": "2026-10-16T03:12:04",
+      "last_arrival": "2026-11-08T18:53:07"
+    }
+  },
+  "feature_groups_skipped": {
+    "weather": "no values in the training rows"
+  },
+  "trials": [
+    {
+      "groups": [],
+      "setting": {
+        "max_depth": 5,
+        "max_iter": 50,
+        "weighted": false
+      },
+      "mae": 371.1531837312943
+    },
+    {
+      "groups": [],
+      "setting": {
+        "max_depth": 5,
+        "max_iter": 50,
+        "weighted": true
+      },
+      "mae": 359.2153164402346
+    },
+    {
+      "groups": [],
+      "setting": {
+        "max_depth": 7,
+        "max_iter": 100,
+        "weighted": false
+      },
+      "mae": 382.2407935359525
+    },
+    {
+      "groups": [],
+      "setting": {
+        "max_depth": 7,
+        "max_iter": 100,
+        "weighted": true
+      },
+      "mae": 394.42264011745107
+    },
+    {
+      "groups": [
+        "destination"
+      ],
+      "setting": {
+        "max_depth": 5,
+        "max_iter": 50,
+        "weighted": false
+      },
+      "mae": 376.93657878248314
+    },
+    {
+      "groups": [
+        "destination"
+      ],
+      "setting": {
+        "max_depth": 5,
+        "max_iter": 50,
+        "weighted": true
+      },
+      "mae": 366.6567137979201
+    },
+    {
+      "groups": [
+        "destination"
+      ],
+      "setting": {
+        "max_depth": 7,
+        "max_iter": 100,
+        "weighted": false
+      },
+      "mae": 387.40036197768467
+    },
+    {
+      "groups": [
+        "destination"
+      ],
+      "setting": {
+        "max_depth": 7,
+        "max_iter": 100,
+        "weighted": true
+      },
+      "mae": 393.3001587804329
+    }
+  ],
+  "lowest_validation_mae": 359.2153164402346,
+  "chosen": {
+    "groups": [],
+    "setting": {
+      "max_depth": 5,
+      "max_iter": 50,
+      "weighted": true
+    },
+    "validation_mae": 359.2153164402346,
+    "numeric": [
+      "distance_to_port_nm",
+      "sog",
+      "sog_mean_30min",
+      "cog",
+      "length",
+      "draught",
+      "broadcast_minutes_to_arrival",
+      "hour_of_day",
+      "day_of_week",
+      "distance_speed_minutes",
+      "minutes_since_departure",
+      "closing_speed_kn",
+      "closing_minutes"
+    ],
+    "categorical": [
+      "type",
+      "nav"
+    ]
+  }
+}
