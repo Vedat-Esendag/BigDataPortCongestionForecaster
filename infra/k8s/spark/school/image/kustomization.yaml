@@ -5,7 +5,8 @@ kind: Component
 # >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`
 # (or the Push images workflow, .github/workflows/push-images.yml, which runs it on GitHub).
 # The tag is the git commit it was built from (e953311, main after #64: the first image with the
-# ETA and congestion training code). To move to a new build, push it, check it with
+# ETA and congestion training code; digest
+# sha256:e06108d4f90eabf3e4399bf2ac67aee98b18127819812a0db8af753e6c129b33). To move to a new build, push it, check it with
 # `make spark-image-check TAG=<sha>` and change newTag here; the replacements copy it to the
 # executors. Applying ../ after a change restarts all four recorders (they resume from their
 # checkpoints): make k8s-diff-spark, then make k8s-apply-spark.
