@@ -53,6 +53,15 @@ A **gradient-boosted tree model** (Spark MLlib `GBTRegressor`), in one MLlib pip
 
 Every method is scored on the same snapshots. The crew ETA exists on fewer rows, so its own count is always shown next to it, and there is a second table with only the rows where it exists.
 
+## The hybrid
+
+Close to port, distance ÷ speed is as good as the model or better; far out, the model wins. The hybrid uses each where it is good:
+
+- if **distance ÷ speed says less than the cutoff** and the ship is **heading in** (closing on the port at 2 kn or more), answer with distance ÷ speed;
+- otherwise, answer with the model.
+
+The switch uses distance ÷ speed's own prediction, because the true time to arrival isn't known when we predict. The "heading in" part matters: a ship lying still just off the port is close, so distance ÷ speed says "soon", but it may wait for hours. A first run on validation tried the switch without it, and it was worse than the model at every cutoff; the heading-in version was then added as a second option, still before the test weeks were scored ([`results/selection.md`](results/selection.md) shows both). The cutoff and which version to use are chosen on validation (below). On top of it, PR #65's **fallback** can send whole cells (ship group × predicted time band) to distance ÷ speed; it is kept only if it helps on validation.
+
 ## The splits
 
 All splits are by **arrival time**, so all snapshots of one approach land on the same side, and the past always trains while the future is scored. The boundaries are fixed in [`config/eta_eval.yaml`](../../config/eta_eval.yaml) and written into the model's metadata.
@@ -73,9 +82,13 @@ Each choice is made on validation by the **mean absolute error (MAE)**: on avera
 
 **Tie rule** (fixed before any result was seen): among the options within **1 %** of the best validation MAE, take the **simplest**. Simplest means the fewest additions to the base model:
 
-- features and settings: fewer optional feature groups, then fewer trees × depth, then no weighting.
+- features and settings: fewer optional feature groups, then fewer trees × depth, then no weighting;
+- hybrid: the smaller cutoff (0 means the model alone), then the version without the heading-in condition;
+- fallback: none, then the stricter margin.
 
 So two settings that are 0.1 minutes apart count as equal, and the simpler one wins.
+
+The fallback's cells are fitted on the first half of the validation arrivals and judged on the second half, so a cell is never judged on the rows that chose it.
 
 The test stage refuses to run a second time (`test.json` exists), so test results can't be tuned by rerunning.
 

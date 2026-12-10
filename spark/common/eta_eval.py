@@ -43,6 +43,8 @@ class EvalConfig:
     tie_rel: float
     feature_groups: tuple[str, ...]
     hybrid_cutoffs_min: tuple[float, ...]
+    hybrid_gates: tuple[str, ...]
+    heading_in_min_closing_kn: float
     fallback_margins: tuple[float, ...]
 
     def as_dict(self) -> dict:
@@ -75,6 +77,8 @@ def load_eta_eval(path: Path | None = None) -> EvalConfig:
         tie_rel=float(raw["selection"]["tie_rel"]),
         feature_groups=tuple(raw["selection"]["feature_groups"]),
         hybrid_cutoffs_min=tuple(float(c) for c in raw["selection"]["hybrid_cutoffs_min"]),
+        hybrid_gates=tuple(raw["selection"]["hybrid_gates"]),
+        heading_in_min_closing_kn=float(raw["selection"]["heading_in_min_closing_kn"]),
         fallback_margins=tuple(float(m) for m in raw["selection"]["fallback_margins"]),
     )
     if not cfg.validation_from < cfg.test_from:

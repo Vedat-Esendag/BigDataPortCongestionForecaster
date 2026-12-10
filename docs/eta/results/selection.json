@@ -1,6 +1,6 @@
 {
   "stage": "select",
-  "created": "2026-12-10T22:59:49+00:00",
+  "created": "2026-12-10T23:13:22+00:00",
   "input": {
     "label": "history-box table /lake/curated/eta_training_history, read-only copy from school (10 Dec 2026), built by PR #65's dataset code",
     "rows_sha256": "38a453061db52e9350a402654ee9b1b2d0323e29e9100b08b43e17a214ea4485",
@@ -51,6 +51,11 @@
       720.0,
       1440.0
     ],
+    "hybrid_gates": [
+      "plain",
+      "heading_in"
+    ],
+    "heading_in_min_closing_kn": 2.0,
     "fallback_margins": [
       0.75,
       0.9
@@ -191,5 +196,210 @@
       "type",
       "nav"
     ]
+  },
+  "hybrid": {
+    "rule": "distance / speed (capped) when its own prediction is below cutoff_min (gate heading_in: and the ship closes on the port at min_closing_kn or more), else the model",
+    "chosen_on": "validation split, mean absolute error, tie rule (smaller cutoff, then the plain gate)",
+    "trials": [
+      {
+        "gate": "plain",
+        "cutoff_min": 0.0,
+        "mae": 359.2153164402346,
+        "share_distance_speed": 0.0
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 30.0,
+        "mae": 368.84432321161523,
+        "share_distance_speed": 0.05950905033473841
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 60.0,
+        "mae": 379.61888624429025,
+        "share_distance_speed": 0.10476072402677908
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 90.0,
+        "mae": 390.37987274003905,
+        "share_distance_speed": 0.15509546243491198
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 120.0,
+        "mae": 399.74619839852596,
+        "share_distance_speed": 0.20443838333746592
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 180.0,
+        "mae": 416.199645496674,
+        "share_distance_speed": 0.27522935779816515
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 240.0,
+        "mae": 424.95582644953566,
+        "share_distance_speed": 0.3432928341185222
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 360.0,
+        "mae": 438.6101624897162,
+        "share_distance_speed": 0.42276221175303746
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 480.0,
+        "mae": 450.3474629037774,
+        "share_distance_speed": 0.47929580957103896
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 720.0,
+        "mae": 459.15925272830606,
+        "share_distance_speed": 0.5503347384081329
+      },
+      {
+        "gate": "plain",
+        "cutoff_min": 1440.0,
+        "mae": 470.256825233165,
+        "share_distance_speed": 0.6016612943218448
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 30.0,
+        "mae": 356.84762567572426,
+        "share_distance_speed": 0.04549962806843541
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 60.0,
+        "mae": 355.50469555792336,
+        "share_distance_speed": 0.07686585668237045
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 90.0,
+        "mae": 354.64802516034115,
+        "share_distance_speed": 0.10550458715596331
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 120.0,
+        "mae": 354.46635288962824,
+        "share_distance_speed": 0.13501115794693777
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 180.0,
+        "mae": 353.83113480176735,
+        "share_distance_speed": 0.18100669476816267
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 240.0,
+        "mae": 353.41529451581476,
+        "share_distance_speed": 0.22539052814282173
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 360.0,
+        "mae": 353.8815492961184,
+        "share_distance_speed": 0.28217208033721797
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 480.0,
+        "mae": 356.6156121987269,
+        "share_distance_speed": 0.32420034713612694
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 720.0,
+        "mae": 356.5159780503841,
+        "share_distance_speed": 0.37503099429704934
+      },
+      {
+        "gate": "heading_in",
+        "cutoff_min": 1440.0,
+        "mae": 358.15863677211394,
+        "share_distance_speed": 0.3967270022315894
+      }
+    ],
+    "lowest_validation_mae": 353.41529451581476,
+    "gate": "heading_in",
+    "min_closing_kn": 2.0,
+    "cutoff_min": 30.0,
+    "validation_mae": 356.84762567572426
+  },
+  "fallback": {
+    "chosen_on": "cells fitted on validation arrivals before second_half_from, judged on the ones from it; tie rule (none, then the stricter margin)",
+    "second_half_from": "2026-10-30 07:44:03",
+    "trials": [
+      {
+        "margin": null,
+        "cells": [],
+        "mae_second_half": 363.1471938116381
+      },
+      {
+        "margin": 0.75,
+        "cells": [
+          {
+            "band": "1-3h",
+            "group": "service",
+            "n": 149,
+            "model_median_min": 16.901660247983727,
+            "distance_speed_median_min": 9.5905591834712
+          },
+          {
+            "band": "<1h",
+            "group": "service",
+            "n": 144,
+            "model_median_min": 5.0179706097541565,
+            "distance_speed_median_min": 3.10774914479577
+          }
+        ],
+        "mae_second_half": 376.11916951706155
+      },
+      {
+        "margin": 0.9,
+        "cells": [
+          {
+            "band": "1-3h",
+            "group": "cargo_tanker",
+            "n": 161,
+            "model_median_min": 13.919560444827901,
+            "distance_speed_median_min": 11.01076085508096
+          },
+          {
+            "band": "3-8h",
+            "group": "cargo_tanker",
+            "n": 255,
+            "model_median_min": 62.17255883602482,
+            "distance_speed_median_min": 47.55738200592421
+          },
+          {
+            "band": "1-3h",
+            "group": "service",
+            "n": 149,
+            "model_median_min": 16.901660247983727,
+            "distance_speed_median_min": 9.5905591834712
+          },
+          {
+            "band": "<1h",
+            "group": "service",
+            "n": 144,
+            "model_median_min": 5.0179706097541565,
+            "distance_speed_median_min": 3.10774914479577
+          }
+        ],
+        "mae_second_half": 376.3613916945486
+      }
+    ],
+    "lowest_mae_second_half": 363.1471938116381,
+    "margin": null,
+    "cells": []
   }
 }

@@ -215,11 +215,85 @@ def test_arrival_ids_are_per_ship_and_time(spark):
     from training import evaluate_eta as job
 
     t0 = datetime(2026, 10, 1)
-    df = spark.createDataFrame(
-        [("1", t0, 10.0, 5.0, None), ("1", t0 + timedelta(hours=9), 20.0, 21.0, 30.0)],
-        f"mmsi string, arrival timestamp, {plan.TRUTH} double, distance_speed_minutes double, "
-        "broadcast_minutes_to_arrival double",
-    ).withColumn(plan.PREDICTED, F.col(plan.TRUTH))
+    df = (
+        spark.createDataFrame(
+            [("1", t0, 10.0, 5.0, None), ("1", t0 + timedelta(hours=9), 20.0, 21.0, 30.0)],
+            f"mmsi string, arrival timestamp, {plan.TRUTH} double, distance_speed_minutes double, "
+            "broadcast_minutes_to_arrival double",
+        )
+        .withColumn(plan.PREDICTED, F.col(plan.TRUTH))
+        .withColumn("model_minutes", F.col(plan.TRUTH))
+    )
     got = job.collect(df, job.answers({}))
     assert got["arrival_id"].tolist() == ["1|2026-10-01T00:00:00", "1|2026-10-01T09:00:00"]
     assert np.isnan(got["crew_raw"][0]) and got["crew_raw"][1] == 30.0
+
+
+def test_hybrid_uses_distance_speed_below_the_cutoff_only(spark):
+    from training import train_eta as TE
+
+    # ds 20 (below 60): distance / speed; ds 200: the model; ds null: the model (capped -> 2880)
+    rows = [
+        ("Cargo", 50.0, 25.0, 20.0),
+        ("Cargo", 300.0, 250.0, 200.0),
+        ("Cargo", 70.0, 60.0, None),
+    ]
+    scored = _scored(spark, rows)
+    got = [r[plan.PREDICTED] for r in TE.with_hybrid(scored, 60).collect()]
+    assert got == [20.0, 300.0, 70.0]
+    assert [r[plan.PREDICTED] for r in TE.with_hybrid(scored, 0).collect()] == [50.0, 300.0, 70.0]
+
+
+def test_cutoff_choice_prefers_the_smaller_cutoff_on_a_tie(spark):
+    from training import evaluate_eta as job
+
+    # Close in, distance / speed is exact and the model 30 min off; far out, both are 10 min off.
+    rows = [("Cargo", 50.0 + 30, 50.0, 50.0)] * 10 + [("Cargo", 500.0 + 10, 500.0, 500.0 + 10)] * 10
+    cfg = ev.EvalConfig(
+        **{**CFG.__dict__, "hybrid_cutoffs_min": (0.0, 60.0, 1440.0), "hybrid_gates": ("plain",)}
+    )
+    scored = _scored(spark, rows).withColumn("closing_speed_kn", F.lit(10.0))
+    out = job.choose_cutoff(scored, cfg)
+    maes = {t["cutoff_min"]: t["mae"] for t in out["trials"]}
+    assert maes == {0.0: 20.0, 60.0: 5.0, 1440.0: 5.0}
+    assert out["cutoff_min"] == 60.0  # 1440 is as good: the smaller cutoff wins
+    assert (out["gate"], out["min_closing_kn"]) == ("plain", None)
+
+
+def test_heading_in_gate_leaves_ships_not_closing_to_the_model(spark):
+    from training import evaluate_eta as job
+    from training import train_eta as TE
+
+    # Both near by distance / speed (20 min); only the first is closing on the port.
+    scored = spark.createDataFrame(
+        [("Cargo", 50.0, 25.0, 20.0, 5.0), ("Cargo", 50.0, 25.0, 20.0, 0.5)],
+        f"type string, {plan.PREDICTED} double, {plan.TRUTH} double, "
+        "distance_speed_minutes double, closing_speed_kn double",
+    )
+    got = sorted(r[plan.PREDICTED] for r in TE.with_hybrid(scored, 60, 2.0).collect())
+    assert got == [20.0, 50.0]
+    # Lying still near port: the plain gate is far off, heading_in keeps the model.
+    lying = [("Cargo", 600.0, 620.0, 20.0, 0.1)] * 10
+    df = spark.createDataFrame(
+        lying,
+        f"type string, {plan.PREDICTED} double, {plan.TRUTH} double, "
+        "distance_speed_minutes double, closing_speed_kn double",
+    )
+    out = job.choose_cutoff(
+        df, ev.EvalConfig(**{**CFG.__dict__, "hybrid_cutoffs_min": (0.0, 60.0)})
+    )
+    assert {(t["gate"], t["cutoff_min"]): t["mae"] for t in out["trials"]} == {
+        ("plain", 0.0): 20.0,
+        ("plain", 60.0): 600.0,
+        ("heading_in", 60.0): 20.0,
+    }
+    assert out["cutoff_min"] == 0.0  # heading_in only ties the model alone, which is simpler
+
+
+def test_final_answer_keeps_the_model_alone_next_to_the_hybrid(spark):
+    from training import evaluate_eta as job
+
+    scored = _scored(spark, [("Cargo", 50.0, 25.0, 20.0)])
+    sel = {"hybrid": {"cutoff_min": 60.0, "min_closing_kn": None}, "fallback": {"cells": []}}
+    r = job.final_answer(scored, sel).first()
+    assert (r["model_minutes"], r[plan.PREDICTED]) == (50.0, 20.0)

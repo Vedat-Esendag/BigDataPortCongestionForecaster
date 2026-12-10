@@ -51,6 +51,16 @@ selection:
   # Hybrid (#76): distance / speed answers when its own prediction is below the cutoff, the
   # model answers the rest. Minutes; 0 means the model alone.
   hybrid_cutoffs_min: [0, 30, 60, 90, 120, 180, 240, 360, 480, 720, 1440]
+  # Gates tried with every cutoff:
+  #   plain       distance / speed below the cutoff
+  #   heading_in  the same, and closing on the port at heading_in_min_closing_kn or more (main's
+  #               near-port switch condition)
+  # heading_in was added on 11 Dec 2026, after the first validation run showed the plain gate
+  # worse than the model at every cutoff (ships lying near the port, not heading in). Only
+  # validation had been scored; the test split had not. Tie rule: the smaller cutoff, then the
+  # plain gate.
+  hybrid_gates: ["plain", "heading_in"]
+  heading_in_min_closing_kn: 2.0
   # Fallback (PR #65): distance / speed in the cells (ship group x predicted band) where its
   # median error is below margin x the model's. Cells are fitted on the first half of the
   # validation arrivals and judged on the second half, so a cell is never judged on the rows

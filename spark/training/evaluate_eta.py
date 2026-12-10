@@ -8,8 +8,11 @@ Two stages, run in this order:
 
     select  Trains on the train split and scores the validation split only. Picks the feature
             groups (destination, weather) and the tree setting (train_eta.TUNING_GRID) by the
-            tie rule: the simplest setting within 1 % of the lowest validation MAE. Writes
-            selection.json; nothing here reads the test split.
+            tie rule: the simplest setting within 1 % of the lowest validation MAE. Then, with
+            that model, the hybrid cutoff (#76: distance / speed below it, the model above) and
+            whether a fallback margin helps (cells fitted on the first half of the validation
+            arrivals, judged on the second half). Writes selection.json; nothing here reads
+            the test split.
     test    Reads selection.json, refits that setting on train + validation and scores the test
             split ONCE: it refuses to run when test.json already exists (--rerun only to
             reproduce the committed numbers). Then the rolling-origin backtest
@@ -56,6 +59,7 @@ DEFAULT_OUT = REPO / "docs" / "eta" / "results"
 TS_FMT = "yyyy-MM-dd'T'HH:mm:ss"
 # Columns of the result tables: (key, title)
 METHODS = [
+    ("hybrid", "Hybrid"),
     ("model", "Model"),
     ("distance_speed", "Distance ÷ speed"),
     ("crew_eta", "Crew ETA ≤ 72 h"),
@@ -184,11 +188,119 @@ def trial_complexity(t: dict) -> tuple:
     return (len(t["groups"]), *TE.setting_complexity(t["setting"]))
 
 
+GATES = ("plain", "heading_in")
+
+
+def gate_closing_kn(gate: str, cfg_or_kn) -> float | None:
+    """The minimum closing speed of a gate (None for the plain gate)."""
+    if gate not in GATES:
+        raise ValueError(f"unknown hybrid gate {gate!r}")
+    if gate == "plain":
+        return None
+    return float(getattr(cfg_or_kn, "heading_in_min_closing_kn", cfg_or_kn))
+
+
+def choose_cutoff(scored_val: DataFrame, cfg: ev.EvalConfig) -> dict:
+    """Validation MAE of the hybrid for every gate and cutoff (one pass); the tie rule picks.
+
+    Cutoff 0 is the model alone, the same for every gate, so it is tried once (gate "plain").
+    """
+    combos = [("plain", 0.0)] if 0 in cfg.hybrid_cutoffs_min else []
+    combos += [(g, c) for g in cfg.hybrid_gates for c in cfg.hybrid_cutoffs_min if c > 0]
+
+    def gated(g: str, c: float) -> Column:
+        return TE.hybrid_answer(c, gate_closing_kn(g, cfg))
+
+    row = scored_val.agg(
+        *[
+            F.avg(F.abs(gated(g, c) - F.col(plan.TRUTH))).alias(f"mae_{i}")
+            for i, (g, c) in enumerate(combos)
+        ],
+        *[
+            F.avg((gated(g, c) != F.col(plan.PREDICTED)).cast("double")).alias(f"share_{i}")
+            for i, (g, c) in enumerate(combos)
+        ],
+    ).first()
+    trials = [
+        {
+            "gate": g,
+            "cutoff_min": c,
+            "mae": row[f"mae_{i}"],
+            "share_distance_speed": row[f"share_{i}"] or 0.0,
+        }
+        for i, (g, c) in enumerate(combos)
+    ]
+    rank = {g: k for k, g in enumerate(GATES)}
+    chosen = ev.pick_simplest(
+        trials, lambda t: t["mae"], lambda t: (t["cutoff_min"], rank[t["gate"]]), cfg.tie_rel
+    )
+    return {
+        "rule": "distance / speed (capped) when its own prediction is below cutoff_min "
+        "(gate heading_in: and the ship closes on the port at min_closing_kn or more), "
+        "else the model",
+        "chosen_on": "validation split, mean absolute error, tie rule (smaller cutoff, then "
+        "the plain gate)",
+        "trials": trials,
+        "lowest_validation_mae": min(t["mae"] for t in trials),
+        "gate": chosen["gate"],
+        "min_closing_kn": gate_closing_kn(chosen["gate"], cfg),
+        "cutoff_min": chosen["cutoff_min"],
+        "validation_mae": chosen["mae"],
+    }
+
+
+def choose_fallback(scored_val: DataFrame, hybrid: dict, cfg: ev.EvalConfig) -> dict:
+    """Does a fallback margin help on top of the hybrid? Cells fitted on the first half of the
+    validation arrivals, judged on the second half; then refitted on all of validation."""
+    cut, kn = hybrid["cutoff_min"], hybrid["min_closing_kn"]
+    first, second, half_from = eta.time_split(scored_val, 0.5)
+    first, second = TE.with_hybrid(first, cut, kn), TE.with_hybrid(second, cut, kn)
+    trials = [{"margin": None, "cells": [], "mae_second_half": TE.mae_min(second)}]
+    for m in cfg.fallback_margins:
+        cells = TE.fit_fallbacks(first, m)
+        trials.append(
+            {
+                "margin": m,
+                "cells": cells,
+                "mae_second_half": TE.mae_min(TE.with_fallbacks(second, cells)),
+            }
+        )
+    order = sorted(cfg.fallback_margins)  # the stricter (smaller) margin takes fewer cells
+    chosen = ev.pick_simplest(
+        trials,
+        lambda t: t["mae_second_half"],
+        lambda t: (0,) if t["margin"] is None else (1 + order.index(t["margin"]),),
+        cfg.tie_rel,
+    )
+    cells = (
+        []
+        if chosen["margin"] is None
+        else TE.fit_fallbacks(TE.with_hybrid(scored_val, cut, kn), chosen["margin"])
+    )
+    return {
+        "chosen_on": "cells fitted on validation arrivals before second_half_from, judged on "
+        "the ones from it; tie rule (none, then the stricter margin)",
+        "second_half_from": str(half_from),
+        "trials": trials,
+        "lowest_mae_second_half": min(t["mae_second_half"] for t in trials),
+        "margin": chosen["margin"],
+        "cells": cells,
+    }
+
+
+def final_answer(scored: DataFrame, sel: dict) -> DataFrame:
+    """model_minutes (the model alone) and predicted_minutes (the hybrid, plus any fallback)."""
+    out = scored.withColumn("model_minutes", F.col(plan.PREDICTED))
+    out = TE.with_hybrid(out, sel["hybrid"]["cutoff_min"], sel["hybrid"]["min_closing_kn"])
+    return TE.with_fallbacks(out, sel["fallback"]["cells"])
+
+
 # --------------------------------------------------------------------------- scoring
 def answers(selection: dict) -> dict[str, Column]:
     """The prediction columns scored in the tables, from a scored frame."""
     return {
-        "model": F.col(plan.PREDICTED),
+        "hybrid": F.col(plan.PREDICTED),
+        "model": F.col("model_minutes"),
         "distance_speed": F.col("distance_speed_minutes"),
         "crew_raw": F.col("broadcast_minutes_to_arrival"),
     }
@@ -250,7 +362,10 @@ def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
             log.info("trial %s", trials[-1])
     chosen = ev.pick_simplest(trials, lambda t: t["mae"], trial_complexity, cfg.tie_rel)
     k = trials.index(chosen)
-    features = models[k][1]
+    model, features = models[k]
+    scored_val = scored_minutes(model, validation).cache()
+    hybrid = choose_cutoff(scored_val, cfg)
+    fallback = choose_fallback(scored_val, hybrid, cfg)
 
     selection = {
         "stage": "select",
@@ -273,13 +388,15 @@ def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
             "numeric": features["numeric"],
             "categorical": features["categorical"],
         },
+        "hybrid": hybrid,
+        "fallback": fallback,
     }
     return selection
 
 
 def score_fold(train: DataFrame, test: DataFrame, chosen: dict, keys: list[str], sel: dict):
     model = fit(train, chosen["setting"], chosen)
-    scored = scored_minutes(model, test)
+    scored = final_answer(scored_minutes(model, test), sel)
     return model, collect(scored, answers(sel))
 
 
@@ -334,6 +451,17 @@ def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict
         "numeric_features": chosen["numeric"],
         "categorical_features": chosen["categorical"],
         "tree_settings": chosen["setting"],
+        # the hybrid (#76): distance / speed below the cutoff, the model above; how it was chosen
+        "hybrid": {
+            "cutoff_min": sel["hybrid"]["cutoff_min"],
+            "gate": sel["hybrid"]["gate"],
+            "min_closing_kn": sel["hybrid"]["min_closing_kn"],
+            "rule": sel["hybrid"]["rule"],
+            "chosen_on": sel["hybrid"]["chosen_on"],
+            "validation_trials": sel["hybrid"]["trials"],
+        },
+        "fallbacks": sel["fallback"]["cells"],
+        "fallback_margin": sel["fallback"]["margin"],
         "input": sel["input"],
         # the frozen boundaries (config/eta_eval.yaml) and how every choice was made
         "splits": {
@@ -388,6 +516,7 @@ def selection_markdown(sel: dict) -> str:
         "|---|---|---|---|---|---|---|",
     ]
     best = sel["lowest_validation_mae"]
+    tie = sel["config"]["tie_rel"]
     for t in sel["trials"]:
         s = t["setting"]
         is_chosen = t["groups"] == sel["chosen"]["groups"] and s == sel["chosen"]["setting"]
@@ -396,6 +525,47 @@ def selection_markdown(sel: dict) -> str:
             f"{'yes' if s['weighted'] else 'no'} | {t['mae']:,.1f} | "
             f"{'yes' if t['mae'] <= best * (1 + sel['config']['tie_rel']) else 'no'} | "
             f"{'**yes**' if is_chosen else ''} |"
+        )
+    h = sel["hybrid"]
+    lines += [
+        "",
+        "## Hybrid cutoff (#76), with the chosen model",
+        "",
+        "Distance ÷ speed answers when its own prediction is below the cutoff; the model answers "
+        "the rest. Cutoff 0 is the model alone. Gate `heading_in` also needs the ship to close "
+        f"on the port at {sel['config']['heading_in_min_closing_kn']:g} kn or more; it was "
+        "added after the first validation run (config/eta_eval.yaml), before any test score.",
+        "",
+        "| Gate | Cutoff (min) | Validation rows answered by distance ÷ speed | Validation MAE "
+        "| Within tie | Chosen |",
+        "|---|---|---|---|---|---|",
+    ]
+    for t in h["trials"]:
+        is_chosen = t["cutoff_min"] == h["cutoff_min"] and t["gate"] == h["gate"]
+        lines.append(
+            f"| {t['gate'] if t['cutoff_min'] else 'none (model alone)'} | {t['cutoff_min']:g} | "
+            f"{t['share_distance_speed']:.1%} | {t['mae']:,.1f} | "
+            f"{'yes' if t['mae'] <= h['lowest_validation_mae'] * (1 + tie) else 'no'} | "
+            f"{'**yes**' if is_chosen else ''} |"
+        )
+    fb = sel["fallback"]
+    lines += [
+        "",
+        "## Fallback margin, on top of the hybrid",
+        "",
+        f"Cells fitted on the validation arrivals before {fb['second_half_from']}, "
+        "judged on the ones from then on.",
+        "",
+        "| Margin | Cells | MAE, second half of validation | Within tie | Chosen |",
+        "|---|---|---|---|---|",
+    ]
+    for t in fb["trials"]:
+        cells = ", ".join(f"{c['group']} {c['band']}" for c in t["cells"]) or "none"
+        lines.append(
+            f"| {'none' if t['margin'] is None else t['margin']} | {cells} | "
+            f"{t['mae_second_half']:,.1f} | "
+            f"{'yes' if t['mae_second_half'] <= fb['lowest_mae_second_half'] * (1 + tie) else 'no'}"
+            f" | {'**yes**' if t['margin'] == fb['margin'] else ''} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -465,6 +635,41 @@ def results_markdown(res: dict, methods: list[tuple[str, str]]) -> tuple[str, st
     return "\n".join(test), "\n".join(back)
 
 
+DOC_START = "<!-- eta-results:start (generated by evaluate_eta.py test) -->"
+DOC_END = "<!-- eta-results:end -->"
+
+
+def update_doc(path: Path, res: dict, sel: dict) -> None:
+    """Replace the generated section of docs/eta-model.md with the final test table."""
+    text = path.read_text()
+    if DOC_START not in text or DOC_END not in text:
+        raise SystemExit(f"{path}: no {DOC_START} ... {DOC_END} section")
+    t = res["test"]
+    fb = sel["fallback"]["margin"]
+    block = "\n".join(
+        [
+            DOC_START,
+            "",
+            f"Test weeks: arrivals {t['first_arrival']} to {t['last_arrival']}, "
+            f"{t['snapshots']:,} snapshots, {t['arrivals']:,} arrivals, {t['ships']:,} ships. "
+            f"Hybrid: distance ÷ speed below {sel['hybrid']['cutoff_min']:g} min "
+            f"(gate {sel['hybrid']['gate']}), the model above; "
+            f"fallback {'none' if fb is None else fb}, chosen on validation. "
+            "Minutes off, median [95 % CI] · mean [95 % CI], intervals resampling ships.",
+            "",
+            ev.markdown_table(res["all_rows"], METHODS),
+            "",
+            "Details, the like-for-like table on crew-ETA rows and the backtest: "
+            "[eta/results/test.md](eta/results/test.md), "
+            "[eta/results/backtest.md](eta/results/backtest.md).",
+            "",
+            DOC_END,
+        ]
+    )
+    head, rest = text.split(DOC_START, 1)
+    path.write_text(head + block + rest.split(DOC_END, 1)[1])
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("stage", choices=("select", "test"))
@@ -474,6 +679,11 @@ def main() -> None:
     p.add_argument("--model-root", default=None, help="test: save the final model here")
     p.add_argument(
         "--rerun", action="store_true", help="test: overwrite test.json (only to reproduce it)"
+    )
+    p.add_argument(
+        "--doc",
+        default=str(REPO / "docs" / "eta-model.md"),
+        help="test: the doc whose generated results section is replaced",
     )
     args = p.parse_args()
 
@@ -499,6 +709,7 @@ def main() -> None:
         test_md, back_md = results_markdown(res, METHODS)
         (out / "test.md").write_text(test_md)
         (out / "backtest.md").write_text(back_md)
+        update_doc(Path(args.doc), res, sel)
     spark.stop()
 
 

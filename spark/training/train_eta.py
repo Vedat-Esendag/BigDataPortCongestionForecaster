@@ -291,6 +291,31 @@ def with_fallbacks(scored: DataFrame, cells: list[dict]) -> DataFrame:
     return scored.withColumn(plan.PREDICTED, answer).withColumn(PREDICTION, F.col(plan.PREDICTED))
 
 
+def hybrid_answer(cutoff_min: float, min_closing_kn: float | None = None) -> Column:
+    """The hybrid ETA (#76): distance / speed when it says less than cutoff_min, else the model.
+
+    The switch reads distance / speed's own prediction (baseline(), capped), which the live job
+    has too; the true time to arrival is not known when predicting. With min_closing_kn the ship
+    must also be closing on the port at least that fast (a ship lying off the port is near but
+    not coming in). cutoff_min 0 is the model alone. Needs predicted_minutes (the model's answer).
+    """
+    if cutoff_min <= 0:
+        return F.col(plan.PREDICTED)
+    gate = baseline() < F.lit(float(cutoff_min))
+    if min_closing_kn is not None:
+        gate = gate & F.coalesce(F.col("closing_speed_kn") >= F.lit(min_closing_kn), F.lit(False))
+    return F.when(gate, baseline()).otherwise(F.col(plan.PREDICTED))
+
+
+def with_hybrid(
+    scored: DataFrame, cutoff_min: float, min_closing_kn: float | None = None
+) -> DataFrame:
+    """predicted_minutes and prediction become the hybrid answer (label minutes_to_arrival)."""
+    return scored.withColumn(plan.PREDICTED, hybrid_answer(cutoff_min, min_closing_kn)).withColumn(
+        PREDICTION, F.col(plan.PREDICTED)
+    )
+
+
 def heading_in_close() -> Column:
     """True for the snapshots the near-port switch answers with distance / closing speed."""
     return (F.col("closing_minutes") <= F.lit(SWITCH_MAX_MINUTES)) & (
