@@ -145,15 +145,16 @@ DOCKER_CONFIG=$(mktemp -d) docker pull --platform linux/amd64 ghcr.io/vedat-esen
 ```
 
 Then set the tags in one PR: `images:` in `infra/k8s/overlays/school/kustomization.yaml`, and
-`newTag` in `infra/k8s/spark/school/image/kustomization.yaml` for `spark-jobs`. On main on 3 Dec:
+`newTag` in `infra/k8s/spark/school/image/kustomization.yaml` for `spark-jobs`. On main on 11 Dec
+(the school column is from 3 Dec, before #68 applies the new tags):
 
 | Image | Tag on main | Running on school |
 |---|---|---|
 | `pf/api` | `87d8276` | `87d8276` |
 | `pf/dashboard` | `65a2f02` | `65a2f02` |
 | `pf/kafka-connect` | `dede587` | `dede587` |
-| `pf/ais-producer` | `issue14-fixes-8aef8a9` | `issue14-fixes-8aef8a9` |
-| `spark-jobs` | `1d621a9` | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
+| `pf/ais-producer` | `e953311` (#70) | `issue14-fixes-8aef8a9` |
+| `spark-jobs` | `e953311` (#66) | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
 
 The recorder code is the same in `e02b0e0` and `1d621a9` (`git diff e02b0e0 1d621a9` changes only
 `spark/Dockerfile` among the recorder's files), so the next apply of step 7 only restarts them.
@@ -326,11 +327,11 @@ After Kafka lost its volume, also restart Schema Registry and register the schem
 
 ## 7. Spark recorders and weather connectors
 
-`make k8s-apply-spark` does not exist on main: wiring `infra/k8s/spark/school` into `deploy.sh`
-is still open in #23. The folder holds the two Spark ConfigMaps and the four recorder StatefulSets
-with their headless Services, never the one-off Jobs (those live in `one-off/`,
-[infra/k8s/spark/README.md](../infra/k8s/spark/README.md)). It is not behind `deploy.sh`'s
-namespace guard; the kustomization sets `namespace: bd-gr-05` itself. On 29 Nov the whole folder
+`make k8s-diff-spark` and `make k8s-apply-spark` run `infra/k8s/deploy.sh diff|apply spark`:
+`infra/k8s/spark/school` behind the same `bd-gr-05` namespace guard as `make k8s-apply` (#68).
+`SELECTOR=<labels>` limits them to some objects. The folder holds the two Spark ConfigMaps and the
+four recorder StatefulSets with their headless Services, never the one-off Jobs (those live in
+`one-off/`, [infra/k8s/spark/README.md](../infra/k8s/spark/README.md)). On 29 Nov the whole folder
 was applied while the two AIS recorders ran; that was the recorder restart test, and both resumed
 with no gap ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)). Now there are four.
 Diff the whole folder, then apply one recorder at a time by its
@@ -338,9 +339,9 @@ Diff the whole folder, then apply one recorder at a time by its
 `-l app.kubernetes.io/component=spark-settings` when they change:
 
 ```bash
-kubectl diff -k infra/k8s/spark/school
-kubectl diff -k infra/k8s/spark/school -l spark-job=kafka-to-lake-ais-position
-kubectl apply -k infra/k8s/spark/school -l spark-job=kafka-to-lake-ais-position
+make k8s-diff-spark
+make k8s-diff-spark SELECTOR=spark-job=kafka-to-lake-ais-position
+make k8s-apply-spark SELECTOR=spark-job=kafka-to-lake-ais-position
 ```
 
 On 3 Dec an apply of the whole folder would move all four recorders from `e02b0e0` to `1d621a9`

@@ -68,7 +68,7 @@ infra/k8s/
   cluster/              access to the school cluster (kubeconfig, env.sh, setup guide)
   kind/                 the local kind cluster (cluster.yaml, env.sh)
   spark/                Spark jobs on the school cluster (see its README.md)
-  deploy.sh             school: diff / apply, with the namespace guard
+  deploy.sh             school: diff / apply, with the namespace guard (spark: infra/k8s/spark/school)
   local-up.sh           local: the one-command start (make local-up / local-down)
   check.sh              smoke test, school or local (PF_CLUSTER=local)
 ```

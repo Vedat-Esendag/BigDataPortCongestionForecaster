@@ -2,14 +2,15 @@
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
-# >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`.
-# The tag is the git commit it was built from (1d621a9, digest
-# sha256:b41d974852ca8872c4dc1b5e31c1b6aae2e0b024adc85a08875532817b950869). To move to a new
-# build, push it, check it with `make spark-image-check TAG=<sha>` and change newTag here; the
-# replacements copy it to the executors. Applying
-# ../ after a change restarts both recorders (they resume from their checkpoints).
+# >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`
+# (or the Push images workflow, .github/workflows/push-images.yml, which runs it on GitHub).
+# The tag is the git commit it was built from (e953311, main after #64: the first image with the
+# ETA and congestion training code). To move to a new build, push it, check it with
+# `make spark-image-check TAG=<sha>` and change newTag here; the replacements copy it to the
+# executors. Applying ../ after a change restarts all four recorders (they resume from their
+# checkpoints): make k8s-diff-spark, then make k8s-apply-spark.
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
-    newTag: 1d621a9
+    newTag: e953311
 # <<< IMAGE

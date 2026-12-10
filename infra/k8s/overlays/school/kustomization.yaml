@@ -23,7 +23,7 @@ resources:
 images:
   - name: pf/ais-producer
     newName: ghcr.io/vedat-esendag/pf/ais-producer
-    newTag: issue14-fixes-8aef8a9
+    newTag: e953311 # from main (#70); was issue14-fixes-8aef8a9, built from a branch
   - name: pf/kafka-connect
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
     newTag: dede587
