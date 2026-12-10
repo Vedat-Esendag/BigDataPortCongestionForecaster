@@ -9,8 +9,9 @@
 | `rehearsal/hdfs-replicated/` | **Local OrbStack only.** The rehearsal's HDFS with 3 datanodes and `dfs.replication` 3, for the three-copy demo in `docs/failure-tests.md` |
 
 `school/` adds only Spark objects. Kafka, Schema Registry, HDFS and the `spark` service account
-come from `overlays/school`. `school/` is not part of `deploy.sh` yet, and nothing here has been
-applied to the school cluster (S3b in `docs/spark-milestones.md`).
+come from `overlays/school`. Deploy it with `make k8s-diff-spark` and `make k8s-apply-spark`
+(`infra/k8s/deploy.sh diff|apply spark`, with the same `bd-gr-05` namespace guard as
+`make k8s-apply`; `SELECTOR=<labels>` for some objects only).
 
 The one-off Jobs are kept out of `school/` so that deploying it never runs them: `send-fixtures`
 would put test rows into the real `ais.position` and `ais.static` topics, and from there into the

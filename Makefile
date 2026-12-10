@@ -18,7 +18,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
 	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
-	k8s-diff k8s-apply k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
@@ -50,6 +50,12 @@ k8s-diff: ## Show what k8s-apply would change on the school cluster (namespace b
 
 k8s-apply: ## Deploy infra/k8s/overlays/school to the school cluster (namespace bd-gr-05 only)
 	infra/k8s/deploy.sh apply
+
+k8s-diff-spark: ## Show what k8s-apply-spark would change (SELECTOR=<labels> for some objects only)
+	infra/k8s/deploy.sh diff spark
+
+k8s-apply-spark: ## Deploy infra/k8s/spark/school: Spark settings and the 4 recorders (SELECTOR=<labels>)
+	infra/k8s/deploy.sh apply spark
 
 k8s-check: ## Smoke test: check every service on the school cluster answers (read-only)
 	infra/k8s/check.sh
