@@ -1,6 +1,6 @@
 {
   "stage": "select",
-  "created": "2026-12-10T23:13:22+00:00",
+  "created": "2026-12-10T23:31:07+00:00",
   "input": {
     "label": "history-box table /lake/curated/eta_training_history, read-only copy from school (10 Dec 2026), built by PR #65's dataset code",
     "rows_sha256": "38a453061db52e9350a402654ee9b1b2d0323e29e9100b08b43e17a214ea4485",
@@ -94,7 +94,7 @@
         "max_iter": 50,
         "weighted": false
       },
-      "mae": 371.1531837312943
+      "mae": 371.15318373129435
     },
     {
       "groups": [],
@@ -154,7 +154,7 @@
         "max_iter": 100,
         "weighted": false
       },
-      "mae": 387.40036197768467
+      "mae": 387.40036197768455
     },
     {
       "groups": [
@@ -199,7 +199,14 @@
   },
   "hybrid": {
     "rule": "distance / speed (capped) when its own prediction is below cutoff_min (gate heading_in: and the ship closes on the port at min_closing_kn or more), else the model",
-    "chosen_on": "validation split, mean absolute error, tie rule (smaller cutoff, then the plain gate)",
+    "chosen_on": "validation split, lowest mean absolute error (an exact tie: the smaller cutoff, then the plain gate); the 1 % tie rule does not apply to the cutoff",
+    "first_scoring_rule": {
+      "rule": "smallest cutoff within tie_rel of the lowest validation MAE",
+      "gate": "heading_in",
+      "min_closing_kn": 2.0,
+      "cutoff_min": 30.0,
+      "validation_mae": 356.8476256757242
+    },
     "trials": [
       {
         "gate": "plain",
@@ -216,13 +223,13 @@
       {
         "gate": "plain",
         "cutoff_min": 60.0,
-        "mae": 379.61888624429025,
+        "mae": 379.6188862442902,
         "share_distance_speed": 0.10476072402677908
       },
       {
         "gate": "plain",
         "cutoff_min": 90.0,
-        "mae": 390.37987274003905,
+        "mae": 390.3798727400391,
         "share_distance_speed": 0.15509546243491198
       },
       {
@@ -252,37 +259,37 @@
       {
         "gate": "plain",
         "cutoff_min": 480.0,
-        "mae": 450.3474629037774,
+        "mae": 450.34746290377745,
         "share_distance_speed": 0.47929580957103896
       },
       {
         "gate": "plain",
         "cutoff_min": 720.0,
-        "mae": 459.15925272830606,
+        "mae": 459.159252728306,
         "share_distance_speed": 0.5503347384081329
       },
       {
         "gate": "plain",
         "cutoff_min": 1440.0,
-        "mae": 470.256825233165,
+        "mae": 470.25682523316505,
         "share_distance_speed": 0.6016612943218448
       },
       {
         "gate": "heading_in",
         "cutoff_min": 30.0,
-        "mae": 356.84762567572426,
+        "mae": 356.8476256757242,
         "share_distance_speed": 0.04549962806843541
       },
       {
         "gate": "heading_in",
         "cutoff_min": 60.0,
-        "mae": 355.50469555792336,
+        "mae": 355.5046955579234,
         "share_distance_speed": 0.07686585668237045
       },
       {
         "gate": "heading_in",
         "cutoff_min": 90.0,
-        "mae": 354.64802516034115,
+        "mae": 354.6480251603411,
         "share_distance_speed": 0.10550458715596331
       },
       {
@@ -294,7 +301,7 @@
       {
         "gate": "heading_in",
         "cutoff_min": 180.0,
-        "mae": 353.83113480176735,
+        "mae": 353.8311348017674,
         "share_distance_speed": 0.18100669476816267
       },
       {
@@ -324,15 +331,15 @@
       {
         "gate": "heading_in",
         "cutoff_min": 1440.0,
-        "mae": 358.15863677211394,
+        "mae": 358.1586367721139,
         "share_distance_speed": 0.3967270022315894
       }
     ],
     "lowest_validation_mae": 353.41529451581476,
     "gate": "heading_in",
     "min_closing_kn": 2.0,
-    "cutoff_min": 30.0,
-    "validation_mae": 356.84762567572426
+    "cutoff_min": 240.0,
+    "validation_mae": 353.41529451581476
   },
   "fallback": {
     "chosen_on": "cells fitted on validation arrivals before second_half_from, judged on the ones from it; tie rule (none, then the stricter margin)",
@@ -341,65 +348,399 @@
       {
         "margin": null,
         "cells": [],
-        "mae_second_half": 363.1471938116381
+        "mae_second_half": 360.9966958149917
       },
       {
         "margin": 0.75,
-        "cells": [
-          {
-            "band": "1-3h",
-            "group": "service",
-            "n": 149,
-            "model_median_min": 16.901660247983727,
-            "distance_speed_median_min": 9.5905591834712
-          },
-          {
-            "band": "<1h",
-            "group": "service",
-            "n": 144,
-            "model_median_min": 5.0179706097541565,
-            "distance_speed_median_min": 3.10774914479577
-          }
-        ],
-        "mae_second_half": 376.11916951706155
+        "cells": [],
+        "mae_second_half": 360.9966958149917
       },
       {
         "margin": 0.9,
-        "cells": [
-          {
-            "band": "1-3h",
-            "group": "cargo_tanker",
-            "n": 161,
-            "model_median_min": 13.919560444827901,
-            "distance_speed_median_min": 11.01076085508096
-          },
-          {
-            "band": "3-8h",
-            "group": "cargo_tanker",
-            "n": 255,
-            "model_median_min": 62.17255883602482,
-            "distance_speed_median_min": 47.55738200592421
-          },
-          {
-            "band": "1-3h",
-            "group": "service",
-            "n": 149,
-            "model_median_min": 16.901660247983727,
-            "distance_speed_median_min": 9.5905591834712
-          },
-          {
-            "band": "<1h",
-            "group": "service",
-            "n": 144,
-            "model_median_min": 5.0179706097541565,
-            "distance_speed_median_min": 3.10774914479577
-          }
-        ],
-        "mae_second_half": 376.3613916945486
+        "cells": [],
+        "mae_second_half": 360.9966958149917
       }
     ],
-    "lowest_mae_second_half": 363.1471938116381,
+    "lowest_mae_second_half": 360.9966958149917,
     "margin": null,
     "cells": []
-  }
+  },
+  "validation_bands": [
+    {
+      "band": "0-30 min",
+      "model": {
+        "n": 254,
+        "arrivals": 254,
+        "ships": 101,
+        "median": 16.934189945257366,
+        "median_lo": 12.40238861175887,
+        "median_hi": 25.48457334286182,
+        "mean": 64.60142733181569,
+        "mean_lo": 40.51288148547153,
+        "mean_hi": 92.37599230609091
+      },
+      "hybrid_first": {
+        "n": 254,
+        "arrivals": 254,
+        "ships": 101,
+        "median": 4.99169583143026,
+        "median_lo": 4.366698306905534,
+        "median_hi": 5.751464372030716,
+        "mean": 10.894786261252042,
+        "mean_lo": 4.863222599566884,
+        "mean_hi": 24.651559592339126
+      },
+      "hybrid": {
+        "n": 254,
+        "arrivals": 254,
+        "ships": 101,
+        "median": 4.99169583143026,
+        "median_lo": 4.366698306905534,
+        "median_hi": 5.751464372030716,
+        "mean": 10.894786261252042,
+        "mean_lo": 4.863222599566884,
+        "mean_hi": 24.651559592339126
+      },
+      "distance_speed": {
+        "n": 254,
+        "arrivals": 254,
+        "ships": 101,
+        "median": 4.99169583143026,
+        "median_lo": 4.366698306905534,
+        "median_hi": 5.751464372030716,
+        "mean": 11.823927399684592,
+        "mean_lo": 4.863222599566884,
+        "mean_hi": 27.941729361879784
+      }
+    },
+    {
+      "band": "30 min-1 h",
+      "model": {
+        "n": 252,
+        "arrivals": 252,
+        "ships": 100,
+        "median": 18.32303789440835,
+        "median_lo": 11.361501270135436,
+        "median_hi": 36.910993788088255,
+        "mean": 86.2359107559084,
+        "mean_lo": 46.797784732138346,
+        "mean_hi": 144.90643222078435
+      },
+      "hybrid_first": {
+        "n": 252,
+        "arrivals": 252,
+        "ships": 100,
+        "median": 4.563285035090173,
+        "median_lo": 3.4464480297333466,
+        "median_hi": 9.74423793088237,
+        "mean": 64.58389934869062,
+        "mean_lo": 28.80996026260996,
+        "mean_hi": 125.48572361913031
+      },
+      "hybrid": {
+        "n": 252,
+        "arrivals": 252,
+        "ships": 100,
+        "median": 2.12207291600774,
+        "median_lo": 1.7372320889766057,
+        "median_hi": 2.6070053720956468,
+        "mean": 44.04209998264569,
+        "mean_lo": 8.54501685024827,
+        "mean_hi": 108.39335257692751
+      },
+      "distance_speed": {
+        "n": 252,
+        "arrivals": 252,
+        "ships": 100,
+        "median": 2.12207291600774,
+        "median_lo": 1.7372320889766057,
+        "median_hi": 2.6070053720956468,
+        "mean": 13.768130116692053,
+        "mean_lo": 3.373937045517779,
+        "mean_hi": 28.92062525927137
+      }
+    },
+    {
+      "band": "1-3 h",
+      "model": {
+        "n": 886,
+        "arrivals": 236,
+        "ships": 99,
+        "median": 25.830101561319417,
+        "median_lo": 17.027027828868725,
+        "median_hi": 40.57242433409546,
+        "mean": 87.76586867156908,
+        "mean_lo": 63.10730310580142,
+        "mean_hi": 111.03766693470584
+      },
+      "hybrid_first": {
+        "n": 886,
+        "arrivals": 236,
+        "ships": 99,
+        "median": 25.830101561319417,
+        "median_lo": 17.027027828868725,
+        "median_hi": 40.57242433409546,
+        "mean": 87.76586867156908,
+        "mean_lo": 63.10730310580142,
+        "mean_hi": 111.03766693470584
+      },
+      "hybrid": {
+        "n": 886,
+        "arrivals": 236,
+        "ships": 99,
+        "median": 11.626055708844142,
+        "median_lo": 9.617484560269803,
+        "median_hi": 13.911882140366018,
+        "mean": 56.86729149534795,
+        "mean_lo": 39.44320053361198,
+        "mean_hi": 74.30380368513642
+      },
+      "distance_speed": {
+        "n": 886,
+        "arrivals": 236,
+        "ships": 99,
+        "median": 11.626055708844142,
+        "median_lo": 9.5905591834712,
+        "median_hi": 13.578335608013804,
+        "mean": 259.0759649346095,
+        "mean_lo": 59.18122649642606,
+        "mean_hi": 442.67270070696327
+      }
+    },
+    {
+      "band": "3-6 h",
+      "model": {
+        "n": 1048,
+        "arrivals": 209,
+        "ships": 96,
+        "median": 67.67757200930306,
+        "median_lo": 55.68583918309821,
+        "median_hi": 81.85852899350975,
+        "mean": 134.677813956265,
+        "mean_lo": 108.82850096947993,
+        "mean_hi": 168.70121367149486
+      },
+      "hybrid_first": {
+        "n": 1048,
+        "arrivals": 209,
+        "ships": 96,
+        "median": 67.67757200930306,
+        "median_lo": 55.68583918309821,
+        "median_hi": 81.85852899350975,
+        "mean": 134.677813956265,
+        "mean_lo": 108.82850096947993,
+        "mean_hi": 168.70121367149486
+      },
+      "hybrid": {
+        "n": 1048,
+        "arrivals": 209,
+        "ships": 96,
+        "median": 59.43839758966368,
+        "median_lo": 50.30903122245287,
+        "median_hi": 73.33197198297057,
+        "mean": 122.91258677389942,
+        "mean_lo": 100.18601871874895,
+        "mean_hi": 151.07443464273567
+      },
+      "distance_speed": {
+        "n": 1048,
+        "arrivals": 209,
+        "ships": 96,
+        "median": 67.33257858665866,
+        "median_lo": 35.30738228122095,
+        "median_hi": 132.0055528980762,
+        "mean": 682.2430322613851,
+        "mean_lo": 192.41169761872152,
+        "mean_hi": 1080.1115795431303
+      }
+    },
+    {
+      "band": "6-12 h",
+      "model": {
+        "n": 1544,
+        "arrivals": 178,
+        "ships": 80,
+        "median": 116.59224982823173,
+        "median_lo": 93.47132266692358,
+        "median_hi": 166.622658640664,
+        "mean": 214.72639370711983,
+        "mean_lo": 172.41278337327168,
+        "mean_hi": 267.9014164630905
+      },
+      "hybrid_first": {
+        "n": 1544,
+        "arrivals": 178,
+        "ships": 80,
+        "median": 116.59224982823173,
+        "median_lo": 93.47132266692358,
+        "median_hi": 166.622658640664,
+        "mean": 214.72639370711983,
+        "mean_lo": 172.41278337327168,
+        "mean_hi": 267.9014164630905
+      },
+      "hybrid": {
+        "n": 1544,
+        "arrivals": 178,
+        "ships": 80,
+        "median": 122.79807426943611,
+        "median_lo": 95.94544860164308,
+        "median_hi": 178.34853747327335,
+        "mean": 220.01996268363416,
+        "mean_lo": 177.93616264118884,
+        "mean_hi": 273.6462551743466
+      },
+      "distance_speed": {
+        "n": 1544,
+        "arrivals": 178,
+        "ships": 80,
+        "median": 249.43637775741794,
+        "median_lo": 129.19051002834775,
+        "median_hi": 424.6077089466238,
+        "mean": 1187.5118609679146,
+        "mean_lo": 734.3341649778422,
+        "mean_hi": 1592.2910530970603
+      }
+    },
+    {
+      "band": "12-24 h",
+      "model": {
+        "n": 1648,
+        "arrivals": 99,
+        "ships": 51,
+        "median": 360.6024681888812,
+        "median_lo": 278.3953819134049,
+        "median_hi": 453.05823257393877,
+        "mean": 437.92159001704374,
+        "mean_lo": 376.83432002425866,
+        "mean_hi": 501.4420898764158
+      },
+      "hybrid_first": {
+        "n": 1648,
+        "arrivals": 99,
+        "ships": 51,
+        "median": 360.6024681888812,
+        "median_lo": 278.3953819134049,
+        "median_hi": 453.05823257393877,
+        "mean": 437.92159001704374,
+        "mean_lo": 376.83432002425866,
+        "mean_hi": 501.4420898764158
+      },
+      "hybrid": {
+        "n": 1648,
+        "arrivals": 99,
+        "ships": 51,
+        "median": 360.73726359758575,
+        "median_lo": 278.3953819134049,
+        "median_hi": 456.76992854670493,
+        "mean": 438.47705012010897,
+        "mean_lo": 377.2853110566583,
+        "mean_hi": 502.15588211901826
+      },
+      "distance_speed": {
+        "n": 1648,
+        "arrivals": 99,
+        "ships": 51,
+        "median": 1804.250816857277,
+        "median_lo": 895.877052054874,
+        "median_hi": 5292.156025189702,
+        "mean": 4995.829161446373,
+        "mean_lo": 3525.589326798035,
+        "mean_hi": 6392.505086637012
+      }
+    },
+    {
+      "band": "24 h+",
+      "model": {
+        "n": 2434,
+        "arrivals": 85,
+        "ships": 37,
+        "median": 522.3093505474855,
+        "median_lo": 388.9448576058851,
+        "median_hi": 751.9384120790432,
+        "mean": 652.0769471869783,
+        "mean_lo": 522.2708984503915,
+        "mean_hi": 808.6914164711133
+      },
+      "hybrid_first": {
+        "n": 2434,
+        "arrivals": 85,
+        "ships": 37,
+        "median": 522.3093505474855,
+        "median_lo": 388.9448576058851,
+        "median_hi": 751.9384120790432,
+        "mean": 652.0769471869783,
+        "mean_lo": 522.2708984503915,
+        "mean_hi": 808.6914164711133
+      },
+      "hybrid": {
+        "n": 2434,
+        "arrivals": 85,
+        "ships": 37,
+        "median": 522.3093505474855,
+        "median_lo": 388.9448576058851,
+        "median_hi": 751.9384120790432,
+        "mean": 655.4084093973624,
+        "mean_lo": 524.4948441211918,
+        "mean_hi": 813.6268588824631
+      },
+      "distance_speed": {
+        "n": 2434,
+        "arrivals": 85,
+        "ships": 37,
+        "median": 2505.4557587246413,
+        "median_lo": 2121.9174009471235,
+        "median_hi": 4525.11720964589,
+        "mean": 5191.472481785551,
+        "mean_lo": 3788.218769790129,
+        "mean_hi": 6352.828376629289
+      }
+    },
+    {
+      "band": "all",
+      "model": {
+        "n": 8066,
+        "arrivals": 255,
+        "ships": 102,
+        "median": 180.29986618828457,
+        "median_lo": 132.1744933439101,
+        "median_hi": 239.38419419771026,
+        "mean": 359.21531644023463,
+        "mean_lo": 298.8574250436013,
+        "mean_hi": 426.2908785940596
+      },
+      "hybrid_first": {
+        "n": 8066,
+        "arrivals": 255,
+        "ships": 102,
+        "median": 176.69954677744335,
+        "median_lo": 129.38421179819977,
+        "median_hi": 235.12009521866554,
+        "mean": 356.8476256757241,
+        "mean_lo": 295.72198707017844,
+        "mean_hi": 425.08408889398856
+      },
+      "hybrid": {
+        "n": 8066,
+        "arrivals": 255,
+        "ships": 102,
+        "median": 168.16787120186072,
+        "median_lo": 122.33130061864219,
+        "median_hi": 229.52658645009996,
+        "mean": 353.4152945158146,
+        "mean_lo": 291.8996345064013,
+        "mean_hi": 420.84423263135665
+      },
+      "distance_speed": {
+        "n": 8066,
+        "arrivals": 255,
+        "ships": 102,
+        "median": 671.601988307337,
+        "median_lo": 419.11144526233187,
+        "median_hi": 1211.0256635345868,
+        "mean": 2932.5184281124516,
+        "mean_lo": 1897.661058867269,
+        "mean_hi": 3806.112348794256
+      }
+    }
+  ]
 }

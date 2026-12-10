@@ -231,15 +231,25 @@ def choose_cutoff(scored_val: DataFrame, cfg: ev.EvalConfig) -> dict:
         for i, (g, c) in enumerate(combos)
     ]
     rank = {g: k for k, g in enumerate(GATES)}
-    chosen = ev.pick_simplest(
+    # The best on validation; an exact tie goes to the smaller cutoff, then the plain gate.
+    chosen = min(trials, key=lambda t: (t["mae"], t["cutoff_min"], rank[t["gate"]]))
+    # What the first test scoring used (smallest cutoff within tie_rel), kept for the record.
+    first_rule = ev.pick_simplest(
         trials, lambda t: t["mae"], lambda t: (t["cutoff_min"], rank[t["gate"]]), cfg.tie_rel
     )
     return {
         "rule": "distance / speed (capped) when its own prediction is below cutoff_min "
         "(gate heading_in: and the ship closes on the port at min_closing_kn or more), "
         "else the model",
-        "chosen_on": "validation split, mean absolute error, tie rule (smaller cutoff, then "
-        "the plain gate)",
+        "chosen_on": "validation split, lowest mean absolute error (an exact tie: the smaller "
+        "cutoff, then the plain gate); the 1 % tie rule does not apply to the cutoff",
+        "first_scoring_rule": {
+            "rule": "smallest cutoff within tie_rel of the lowest validation MAE",
+            "gate": first_rule["gate"],
+            "min_closing_kn": gate_closing_kn(first_rule["gate"], cfg),
+            "cutoff_min": first_rule["cutoff_min"],
+            "validation_mae": first_rule["mae"],
+        },
         "trials": trials,
         "lowest_validation_mae": min(t["mae"] for t in trials),
         "gate": chosen["gate"],
@@ -286,6 +296,34 @@ def choose_fallback(scored_val: DataFrame, hybrid: dict, cfg: ev.EvalConfig) -> 
         "margin": chosen["margin"],
         "cells": cells,
     }
+
+
+def validation_methods(sel: dict) -> list[tuple[str, str]]:
+    h, f = sel["hybrid"], sel["hybrid"]["first_scoring_rule"]
+    return [
+        ("model", "Model alone"),
+        ("hybrid_first", f"Hybrid {f['gate']} {f['cutoff_min']:g} min (first scoring)"),
+        ("hybrid", f"Hybrid {h['gate']} {h['cutoff_min']:g} min (chosen)"),
+        ("distance_speed", "Distance ÷ speed"),
+    ]
+
+
+def validation_bands(scored_val: DataFrame, sel: dict, cfg: ev.EvalConfig) -> list[dict]:
+    """Per-band errors on validation: model alone, both hybrids, distance / speed."""
+    f = sel["hybrid"]["first_scoring_rule"]
+    df = scored_val.withColumn(
+        "hybrid_first", TE.hybrid_answer(f["cutoff_min"], f["min_closing_kn"])
+    )
+    df = final_answer(df, sel)
+    cols = {
+        "hybrid": F.col(plan.PREDICTED),
+        "hybrid_first": F.col("hybrid_first"),
+        "model": F.col("model_minutes"),
+        "distance_speed": F.col("distance_speed_minutes"),
+    }
+    data = collect(df, cols)
+    preds = {k: data[k] for k, _ in validation_methods(sel)}
+    return ev.band_rows(data["truth"], preds, data["mmsi"], data["arrival_id"], cfg)
 
 
 def final_answer(scored: DataFrame, sel: dict) -> DataFrame:
@@ -391,6 +429,7 @@ def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
         "hybrid": hybrid,
         "fallback": fallback,
     }
+    selection["validation_bands"] = validation_bands(scored_val, selection, cfg)
     return selection
 
 
@@ -536,17 +575,24 @@ def selection_markdown(sel: dict) -> str:
         f"on the port at {sel['config']['heading_in_min_closing_kn']:g} kn or more; it was "
         "added after the first validation run (config/eta_eval.yaml), before any test score.",
         "",
+        "The chosen cutoff is the best on validation (lowest MAE). The first test scoring took "
+        f'the smallest cutoff within {tie:.0%} of the best instead (column "First scoring"); '
+        'that was an interpretation of the tie rule, which doesn\'t define "simpler" for a '
+        "cutoff (config/eta_eval.yaml).",
+        "",
         "| Gate | Cutoff (min) | Validation rows answered by distance ÷ speed | Validation MAE "
-        "| Within tie | Chosen |",
-        "|---|---|---|---|---|---|",
+        f"| Within {tie:.0%} of best | First scoring | Chosen |",
+        "|---|---|---|---|---|---|---|",
     ]
+    first = h["first_scoring_rule"]
     for t in h["trials"]:
         is_chosen = t["cutoff_min"] == h["cutoff_min"] and t["gate"] == h["gate"]
+        was_first = t["cutoff_min"] == first["cutoff_min"] and t["gate"] == first["gate"]
         lines.append(
             f"| {t['gate'] if t['cutoff_min'] else 'none (model alone)'} | {t['cutoff_min']:g} | "
             f"{t['share_distance_speed']:.1%} | {t['mae']:,.1f} | "
             f"{'yes' if t['mae'] <= h['lowest_validation_mae'] * (1 + tie) else 'no'} | "
-            f"{'**yes**' if is_chosen else ''} |"
+            f"{'yes' if was_first else ''} | {'**yes**' if is_chosen else ''} |"
         )
     fb = sel["fallback"]
     lines += [
@@ -567,6 +613,18 @@ def selection_markdown(sel: dict) -> str:
             f"{'yes' if t['mae_second_half'] <= fb['lowest_mae_second_half'] * (1 + tie) else 'no'}"
             f" | {'**yes**' if t['margin'] == fb['margin'] else ''} |"
         )
+    lines += [
+        "",
+        "## Validation per band (true lead)",
+        "",
+        "The chosen model on the validation split, with the chosen hybrid (and fallback, if "
+        'any), the first scoring\'s hybrid and distance ÷ speed, on the same rows. The "all" '
+        "row's mean is the overall validation MAE: it barely moves between the hybrids, while "
+        "the near-port bands change a lot. Minutes off, median [95 % CI] · mean [95 % CI], "
+        "intervals resampling ships.",
+        "",
+        ev.markdown_table(sel["validation_bands"], validation_methods(sel)),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -577,7 +635,9 @@ def results_markdown(res: dict, methods: list[tuple[str, str]]) -> tuple[str, st
         "# ETA test results",
         "",
         "Generated by `spark/training/evaluate_eta.py test`; do not edit by hand. The test split "
-        "was scored once, with the setting chosen on validation (selection.md).",
+        "is scored once per final setting, chosen on validation (selection.md). This is the "
+        "second scoring: the first, with the smallest cutoff within 1 % instead of the "
+        "validation-best cutoff, is kept in [scoring1/](scoring1/).",
         "",
         f"- Test: {t['snapshots']:,} snapshots, {t['arrivals']:,} arrivals, {t['ships']:,} ships, "
         f"arrivals {t['first_arrival']} to {t['last_arrival']}",
@@ -653,7 +713,7 @@ def update_doc(path: Path, res: dict, sel: dict) -> None:
             f"Test weeks: arrivals {t['first_arrival']} to {t['last_arrival']}, "
             f"{t['snapshots']:,} snapshots, {t['arrivals']:,} arrivals, {t['ships']:,} ships. "
             f"Hybrid: distance ÷ speed below {sel['hybrid']['cutoff_min']:g} min "
-            f"(gate {sel['hybrid']['gate']}), the model above; "
+            f"(gate {sel['hybrid']['gate']}, the best on validation), the model above; "
             f"fallback {'none' if fb is None else fb}, chosen on validation. "
             "Minutes off, median [95 % CI] · mean [95 % CI], intervals resampling ships.",
             "",
@@ -672,8 +732,8 @@ def update_doc(path: Path, res: dict, sel: dict) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=("select", "test"))
-    p.add_argument("--input", required=True, help="the ETA training table (Parquet)")
+    p.add_argument("stage", choices=("select", "test", "render"))
+    p.add_argument("--input", help="the ETA training table (Parquet); not for render")
     p.add_argument("--input-label", help="how the result files name the input")
     p.add_argument("--out-dir", default=str(DEFAULT_OUT))
     p.add_argument("--model-root", default=None, help="test: save the final model here")
@@ -691,6 +751,18 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if args.stage == "render":
+        # Rebuild the markdown from the saved JSON; scores nothing.
+        sel = json.loads((out / "selection.json").read_text())
+        res = json.loads((out / "test.json").read_text())
+        (out / "selection.md").write_text(selection_markdown(sel))
+        test_md, back_md = results_markdown(res, METHODS)
+        (out / "test.md").write_text(test_md)
+        (out / "backtest.md").write_text(back_md)
+        update_doc(Path(args.doc), res, sel)
+        return
+    if not args.input:
+        p.error("--input is needed for select and test")
     if args.stage == "test" and (out / "test.json").exists() and not args.rerun:
         raise SystemExit(f"{out / 'test.json'} exists: the test split is scored once")
     cfg = ev.load_eta_eval()

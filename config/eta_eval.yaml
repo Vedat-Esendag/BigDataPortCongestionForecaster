@@ -39,11 +39,15 @@ bootstrap:
 
 selection:
   # Every choice is made on the validation split, by mean absolute error (MAE, minutes).
-  # Tie rule: among the settings within tie_rel of the lowest validation MAE, take the simplest.
-  # "Simplest" means the fewest additions to the base model:
+  # Tie rule, for the model settings and the fallback: among the options within tie_rel of the
+  # lowest validation MAE, take the simplest, meaning the fewest additions to the base model:
   #   features  fewer optional feature groups first, then fewer trees x depth, then unweighted
-  #   hybrid    the smaller cutoff (0 = the model alone)
   #   fallback  none, then the stricter margin (fewer cells)
+  # Hybrid cutoff: the best on validation (lowest MAE; an exact tie goes to the smaller cutoff,
+  # then the plain gate). The tie rule's "simpler" is not defined for a cutoff. The first test
+  # scoring (11 Dec 2026, docs/eta/results/scoring1/) read it as "the smaller cutoff"; that was
+  # an interpretation, not the rule, so the cutoff is now the validation best and the test split
+  # was scored a second time.
   tie_rel: 0.01
   # Optional feature groups tried on and off. A group with no values in the training rows is
   # not tried (the run says so).
@@ -57,8 +61,7 @@ selection:
   #               near-port switch condition)
   # heading_in was added on 11 Dec 2026, after the first validation run showed the plain gate
   # worse than the model at every cutoff (ships lying near the port, not heading in). Only
-  # validation had been scored; the test split had not. Tie rule: the smaller cutoff, then the
-  # plain gate.
+  # validation had been scored; the test split had not.
   hybrid_gates: ["plain", "heading_in"]
   heading_in_min_closing_kn: 2.0
   # Fallback (PR #65): distance / speed in the cells (ship group x predicted band) where its

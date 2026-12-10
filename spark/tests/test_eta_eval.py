@@ -244,7 +244,7 @@ def test_hybrid_uses_distance_speed_below_the_cutoff_only(spark):
     assert [r[plan.PREDICTED] for r in TE.with_hybrid(scored, 0).collect()] == [50.0, 300.0, 70.0]
 
 
-def test_cutoff_choice_prefers_the_smaller_cutoff_on_a_tie(spark):
+def test_cutoff_is_the_validation_best_and_an_exact_tie_takes_the_smaller(spark):
     from training import evaluate_eta as job
 
     # Close in, distance / speed is exact and the model 30 min off; far out, both are 10 min off.
@@ -256,7 +256,7 @@ def test_cutoff_choice_prefers_the_smaller_cutoff_on_a_tie(spark):
     out = job.choose_cutoff(scored, cfg)
     maes = {t["cutoff_min"]: t["mae"] for t in out["trials"]}
     assert maes == {0.0: 20.0, 60.0: 5.0, 1440.0: 5.0}
-    assert out["cutoff_min"] == 60.0  # 1440 is as good: the smaller cutoff wins
+    assert out["cutoff_min"] == 60.0  # 1440 is exactly as good: the smaller cutoff wins
     assert (out["gate"], out["min_closing_kn"]) == ("plain", None)
 
 
@@ -287,7 +287,24 @@ def test_heading_in_gate_leaves_ships_not_closing_to_the_model(spark):
         ("plain", 60.0): 600.0,
         ("heading_in", 60.0): 20.0,
     }
-    assert out["cutoff_min"] == 0.0  # heading_in only ties the model alone, which is simpler
+    assert out["cutoff_min"] == 0.0  # heading_in only ties the model alone exactly
+
+
+def test_cutoff_takes_the_best_even_when_a_smaller_one_is_within_one_percent(spark):
+    from training import evaluate_eta as job
+
+    # MAE 100.5 at cutoff 60 is within 1 % of 100 at 1440, but 1440 is the best: it is chosen.
+    rows = [("Cargo", 200.0 + 100.5, 200.0, 200.0 + 100.5)] * 2 + [
+        ("Cargo", 300.0 + 100.5, 300.0, 300.0 + 99.5)
+    ] * 2
+    cfg = ev.EvalConfig(
+        **{**CFG.__dict__, "hybrid_cutoffs_min": (0.0, 250.0, 1440.0), "hybrid_gates": ("plain",)}
+    )
+    out = job.choose_cutoff(_scored(spark, rows).withColumn("closing_speed_kn", F.lit(9.0)), cfg)
+    maes = {t["cutoff_min"]: t["mae"] for t in out["trials"]}
+    assert maes == {0.0: 100.5, 250.0: 100.5, 1440.0: 100.0}
+    assert out["cutoff_min"] == 1440.0
+    assert out["first_scoring_rule"]["cutoff_min"] == 0.0  # the old reading: within 1 %
 
 
 def test_final_answer_keeps_the_model_alone_next_to_the_hybrid(spark):

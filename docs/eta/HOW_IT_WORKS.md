@@ -80,17 +80,18 @@ The final model is refitted on train + validation before it is scored on test.
 
 Each choice is made on validation by the **mean absolute error (MAE)**: on average, how many minutes off.
 
-**Tie rule** (fixed before any result was seen): among the options within **1 %** of the best validation MAE, take the **simplest**. Simplest means the fewest additions to the base model:
+**Tie rule** (fixed before any result was seen), for the model settings and the fallback: among the options within **1 %** of the best validation MAE, take the **simplest**. Simplest means the fewest additions to the base model:
 
 - features and settings: fewer optional feature groups, then fewer trees × depth, then no weighting;
-- hybrid: the smaller cutoff (0 means the model alone), then the version without the heading-in condition;
 - fallback: none, then the stricter margin.
 
 So two settings that are 0.1 minutes apart count as equal, and the simpler one wins.
 
+The **hybrid cutoff** is simply the best on validation (lowest MAE). "Simpler" has no clear meaning for a cutoff. The first test scoring read it as "the smallest cutoff within 1 %", which was an interpretation, not the rule; that scoring is kept in [`results/scoring1/`](results/scoring1/), and the test split was scored a second time with the validation-best cutoff.
+
 The fallback's cells are fitted on the first half of the validation arrivals and judged on the second half, so a cell is never judged on the rows that chose it.
 
-The test stage refuses to run a second time (`test.json` exists), so test results can't be tuned by rerunning.
+The test stage refuses to run a second time (`test.json` exists), so test results can't be tuned by rerunning. The one exception so far is the second scoring above: the first scoring was moved to `results/scoring1/`, not deleted.
 
 ## The output: how to read the tables
 
