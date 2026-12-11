@@ -4,8 +4,17 @@ Input:  /lake/curated/eta_training (common.eta_dataset.OUTPUT_COLUMNS), arrivals
 Label:  minutes_to_arrival (default; known for every snapshot) or delay_minutes (only snapshots
         with a broadcast ETA; the live job would add it to the crew's ETA)
 Split:  by arrival time (eta_dataset.time_split): the last 20% of arrivals validate
-Model:  StringIndexer for the text features, Imputer (median) for the numbers, VectorAssembler,
-        GBTRegressor. A FIRST VERSION to have the whole path working: tune it (TODO(F7)).
+Model:  an MLlib Pipeline: StringIndexer for the text features, Imputer (median) for the
+        numbers, VectorAssembler, GBTRegressor.
+Tuning: --tune fits every TUNING_GRID setting (tree depth and count, with or without weighting
+        snapshots by how far out the ship is) and keeps, by the tie rule of
+        config/eta_eval.yaml, the simplest one within 1 % of the lowest validation error. A loop
+        of our own rather than CrossValidator or TrainValidationSplit: those split rows at
+        random, so snapshots of one voyage would land on both sides; this validates on the
+        latest arrivals.
+Fallback: --fallback --fallback-margin M answers with distance / speed in the cells (ship group x
+        predicted band) where its median error was below M x the model's on validation. Choose
+        M on validation only (training/evaluate_eta.py does), never on the test weeks.
 Weather: --weather off (default) leaves the weather columns out; on adds them as features;
         compare keeps only snapshots that have weather and fits two models on exactly the same
         train and validation rows, one without and one with weather, so the difference in their
@@ -40,6 +49,7 @@ from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from common import eta_dataset as eta
+from common import eta_eval as ev
 from common import eta_planning as plan
 from common import weather as wx
 from common.config import lake_path, load_thresholds, model_root
@@ -90,6 +100,7 @@ LOSSES = ("squared", "absolute")
 # distance / speed of a ship that lies still is huge (distance / 0.5 kn); cap it at the longest lead
 BASELINE_CAP_MIN = float(eta.DEFAULT_MAX_LEAD_HOURS * 60)
 _TARGET_COL = "_target"
+_WEIGHT_COL = "_weight"
 # Near-port switch: for a ship that is heading in (closing at SWITCH_MIN_CLOSING_KN or more) and
 # at most SWITCH_MAX_MINUTES out by distance / closing speed, use that instead of the model. Close
 # to port the plain physics beats the trees; heading keeps ships that just left out of it.
@@ -115,24 +126,28 @@ def fit_model(
     label: str,
     numeric: list[str] | None = None,
     *,
+    categorical: list[str] | None = None,
     max_depth: int = 5,
     max_iter: int = 50,
     target: str = "time",
     loss: str = "squared",
+    weighted: bool = False,
 ) -> PipelineModel:
     """Index the text features, impute the numbers, assemble, and fit a GBTRegressor.
 
     With target "residual" the trees learn label - baseline(); predict() adds it back, so callers
-    always get minutes. TODO(F7): try weighting by lead time.
+    always get minutes. With `weighted`, a snapshot weighs lead_weight(): the many far-out
+    snapshots of a long approach count less, so the trees spend more of their splits close in.
     """
     _check_target(target, label)
     if loss not in LOSSES:
         raise ValueError(f"loss must be one of {LOSSES}")
     numeric = numeric if numeric is not None else usable_numeric_features(train)
-    indexed = [f"{c}_idx" for c in eta.CATEGORICAL_FEATURES]
+    categorical = categorical if categorical is not None else eta.CATEGORICAL_FEATURES
+    indexed = [f"{c}_idx" for c in categorical]
     imputed = [f"{c}_imp" for c in numeric]
     stages = [
-        StringIndexer(inputCols=eta.CATEGORICAL_FEATURES, outputCols=indexed, handleInvalid="keep"),
+        StringIndexer(inputCols=categorical, outputCols=indexed, handleInvalid="keep"),
         Imputer(inputCols=numeric, outputCols=imputed, strategy="median"),
         VectorAssembler(inputCols=imputed + indexed, outputCol="features"),
         GBTRegressor(
@@ -144,15 +159,161 @@ def fit_model(
             maxBins=64,
             lossType=loss,
             seed=42,
+            **({"weightCol": _WEIGHT_COL} if weighted else {}),
         ),
     ]
     # Imputer needs double columns; the categorical ones may be null and become "unknown"
-    prepared = train.fillna("unknown", subset=eta.CATEGORICAL_FEATURES)
+    prepared = train.fillna("unknown", subset=categorical)
     for c in numeric:
         prepared = prepared.withColumn(c, F.col(c).cast("double"))
     goal = F.col(label) - baseline() if target == "residual" else F.col(label)
     prepared = prepared.withColumn(_TARGET_COL, goal.cast("double"))
+    if weighted:
+        prepared = prepared.withColumn(_WEIGHT_COL, lead_weight())
     return Pipeline(stages=stages).fit(prepared)
+
+
+def lead_weight() -> Column:
+    """1 within 2 h of arrival, falling as 1 / sqrt(hours / 2) beyond (0.29 at 24 h)."""
+    hours = F.greatest(F.col("minutes_to_arrival") / F.lit(60.0), F.lit(2.0))
+    return F.lit(1.0) / F.sqrt(hours / F.lit(2.0))
+
+
+# Settings tried by --tune, picked on the validation arrivals (mean absolute error in minutes),
+# simplest first: fewer trees x depth, then unweighted (setting_complexity).
+TUNING_GRID: list[dict] = [
+    {"max_depth": 5, "max_iter": 50, "weighted": False},
+    {"max_depth": 5, "max_iter": 50, "weighted": True},
+    {"max_depth": 7, "max_iter": 100, "weighted": False},
+    {"max_depth": 7, "max_iter": 100, "weighted": True},
+]
+
+
+def setting_complexity(setting: dict) -> tuple:
+    """Order for the tie rule: fewer trees x depth first, then unweighted before weighted."""
+    return (setting["max_depth"] * setting["max_iter"], bool(setting["weighted"]))
+
+
+def mae_min(scored: DataFrame) -> float:
+    """Mean absolute error of predicted_minutes against the truth, in minutes."""
+    return scored.agg(F.avg(F.abs(F.col(plan.PREDICTED) - F.col(plan.TRUTH)))).first()[0]
+
+
+def tune(
+    train: DataFrame,
+    validation: DataFrame,
+    label: str,
+    numeric: list[str],
+    target: str,
+    switch: bool,
+    tie_rel: float | None = None,
+    categorical: list[str] | None = None,
+) -> tuple[PipelineModel, dict, list[dict]]:
+    """Fit every TUNING_GRID setting on train and score it on validation only.
+
+    Keeps the simplest setting (setting_complexity) whose validation MAE is within tie_rel of
+    the lowest: two settings 0.12 min apart are a tie, not a win (PR #65 review). tie_rel
+    defaults to config/eta_eval.yaml's.
+    """
+    if tie_rel is None:
+        tie_rel = ev.load_eta_eval().tie_rel
+    models, trials = [], []
+    for setting in TUNING_GRID:
+        model = fit_model(train, label, numeric, categorical=categorical, target=target, **setting)
+        mae = mae_min(in_minutes(predict(model, validation, target, switch), label))
+        trials.append({**setting, "validation_mae_min": mae})
+        models.append(model)
+        log.info("tuning %s", trials[-1])
+    chosen = ev.pick_simplest(
+        trials, lambda t: t["validation_mae_min"], setting_complexity, tie_rel
+    )
+    k = trials.index(chosen)
+    return models[k], {key: chosen[key] for key in TUNING_GRID[0]}, trials
+
+
+# Fallback: in a cell (ship group x predicted band, eta_planning) where distance / speed had a
+# clearly lower median error than the model on the validation arrivals, answer with it instead.
+# The margin is not fixed here: PR #65 picked 25 % after looking at the test weeks. It is chosen
+# on validation (training/evaluate_eta.py, config/eta_eval.yaml fallback_margins).
+FALLBACK_MIN_ROWS = 30
+
+
+def fit_fallbacks(scored: DataFrame, margin: float) -> list[dict]:
+    """The cells where distance / speed's median error is below margin x the model's.
+
+    `scored` must be validation rows (never test). Cells with fewer than FALLBACK_MIN_ROWS rows
+    are never taken.
+    """
+    if not 0 < margin <= 1:
+        raise ValueError("margin must be in (0, 1]")
+    df = scored.where(F.col(plan.PREDICTED).isNotNull()).select(
+        plan.predicted_band(F.col(plan.PREDICTED)).alias("band"),
+        plan.ship_group(F.col("type")).alias("group"),
+        F.abs(F.col(plan.PREDICTED) - F.col(plan.TRUTH)).alias("model"),
+        F.abs(baseline() - F.col(plan.TRUTH)).alias("distance_speed"),
+    )
+    rows = (
+        df.groupBy("band", "group")
+        .agg(
+            F.count("*").alias("n"),
+            F.percentile("model", F.lit(0.5)).alias("model"),
+            F.percentile("distance_speed", F.lit(0.5)).alias("distance_speed"),
+        )
+        .collect()
+    )
+    return [
+        {
+            "band": r.band,
+            "group": r.group,
+            "n": r.n,
+            "model_median_min": r.model,
+            "distance_speed_median_min": r.distance_speed,
+        }
+        for r in sorted(rows, key=lambda r: (r.group, r.band))
+        if r.n >= FALLBACK_MIN_ROWS and r.distance_speed < margin * r.model
+    ]
+
+
+def with_fallbacks(scored: DataFrame, cells: list[dict]) -> DataFrame:
+    """prediction and predicted_minutes become distance / speed (capped) in the fallback cells.
+
+    The cell is chosen by the model's own prediction, which the live job has too. Only for the
+    label minutes_to_arrival (both columns are then minutes to arrival).
+    """
+    if not cells:
+        return scored
+    band = plan.predicted_band(F.col(plan.PREDICTED))
+    group = plan.ship_group(F.col("type"))
+    hit = F.lit(False)
+    for c in cells:
+        hit = hit | ((band == c["band"]) & (group == c["group"]))
+    answer = F.when(F.coalesce(hit, F.lit(False)), baseline()).otherwise(F.col(plan.PREDICTED))
+    return scored.withColumn(plan.PREDICTED, answer).withColumn(PREDICTION, F.col(plan.PREDICTED))
+
+
+def hybrid_answer(cutoff_min: float, min_closing_kn: float | None = None) -> Column:
+    """The hybrid ETA (#76): distance / speed when it says less than cutoff_min, else the model.
+
+    The switch reads distance / speed's own prediction (baseline(), capped), which the live job
+    has too; the true time to arrival is not known when predicting. With min_closing_kn the ship
+    must also be closing on the port at least that fast (a ship lying off the port is near but
+    not coming in). cutoff_min 0 is the model alone. Needs predicted_minutes (the model's answer).
+    """
+    if cutoff_min <= 0:
+        return F.col(plan.PREDICTED)
+    gate = baseline() < F.lit(float(cutoff_min))
+    if min_closing_kn is not None:
+        gate = gate & F.coalesce(F.col("closing_speed_kn") >= F.lit(min_closing_kn), F.lit(False))
+    return F.when(gate, baseline()).otherwise(F.col(plan.PREDICTED))
+
+
+def with_hybrid(
+    scored: DataFrame, cutoff_min: float, min_closing_kn: float | None = None
+) -> DataFrame:
+    """predicted_minutes and prediction become the hybrid answer (label minutes_to_arrival)."""
+    return scored.withColumn(plan.PREDICTED, hybrid_answer(cutoff_min, min_closing_kn)).withColumn(
+        PREDICTION, F.col(plan.PREDICTED)
+    )
 
 
 def heading_in_close() -> Column:
@@ -316,7 +477,25 @@ def main() -> None:
         default=0.0,
         help="hold out the latest arrivals as a test period nothing is tuned on (0 = none)",
     )
+    parser.add_argument(
+        "--tune", action="store_true", help="pick the tree settings from TUNING_GRID on validation"
+    )
+    parser.add_argument(
+        "--fallback",
+        action="store_true",
+        help="answer with distance / speed in the cells where it beat the model on validation",
+    )
+    parser.add_argument(
+        "--fallback-margin",
+        type=float,
+        help="with --fallback: distance / speed must have a median error below this x the "
+        "model's; choose it on validation (training/evaluate_eta.py)",
+    )
     args = parser.parse_args()
+    if args.fallback and args.label != "minutes_to_arrival":
+        parser.error("--fallback needs --label minutes_to_arrival")
+    if args.fallback and args.fallback_margin is None:
+        parser.error("--fallback needs --fallback-margin (chosen on validation)")
 
     logging.basicConfig(level=logging.INFO)
     spark = SparkSession.builder.appName("train-eta").getOrCreate()
@@ -336,6 +515,7 @@ def main() -> None:
     )
 
     extra: dict[str, PipelineModel] = {}
+    setting, trials = None, None
     if args.weather == "compare":
         model_base, model, errors, numeric = compare_weather(
             train, validation, args.label, args.target, args.near_port_switch
@@ -345,13 +525,22 @@ def main() -> None:
     else:
         candidates = eta.NUMERIC_FEATURES + (wx.WEATHER_FEATURES if args.weather == "on" else [])
         numeric = usable_numeric_features(train, candidates)
-        model = fit_model(train, args.label, numeric, target=args.target)
+        if args.tune:
+            model, setting, trials = tune(
+                train, validation, args.label, numeric, args.target, args.near_port_switch
+            )
+        else:
+            model = fit_model(train, args.label, numeric, target=args.target)
         errors = validation_errors(
             predict(model, validation, args.target, args.near_port_switch), args.label
         )
     scored_val = in_minutes(
         predict(model, validation, args.target, args.near_port_switch), args.label
     ).cache()
+    fallbacks = fit_fallbacks(scored_val, args.fallback_margin) if args.fallback else []
+    for cell in fallbacks:
+        log.info("fallback to distance / speed %s", cell)
+    scored_val = with_fallbacks(scored_val, fallbacks).cache()
     window = residual_window(scored_val, args.label, coverage)
     # Ranges per prediction band and ship group, fitted on validation (eta_planning).
     ranges = plan.fit_ranges(scored_val, coverage)
@@ -360,13 +549,16 @@ def main() -> None:
         log.info("validation %s", row)
     for row in planner:
         log.info("validation planner %s", row)
-    test_errors = test_planner = test_coverage = None
+    test_errors = test_planner = test_coverage = test_planner_without_fallback = None
     if test is not None:
         if args.weather == "compare":
             test = with_weather_only(test)
         scored_test = in_minutes(
             predict(model, test, args.target, args.near_port_switch), args.label
         ).cache()
+        if fallbacks:
+            test_planner_without_fallback = plan.planner_errors(scored_test)
+            scored_test = with_fallbacks(scored_test, fallbacks).cache()
         test_errors = validation_errors(scored_test, args.label)
         test_planner = plan.planner_errors(scored_test)
         test_coverage = plan.range_coverage(scored_test, ranges)
@@ -391,6 +583,12 @@ def main() -> None:
         else None,
         "numeric_features": numeric,
         "categorical_features": eta.CATEGORICAL_FEATURES,
+        # the tree settings (picked by --tune from tuning_trials, else the defaults)
+        "tree_settings": setting,
+        "tuning_trials": trials,
+        # cells (ship group x predicted band) answered with distance / speed (with_fallbacks)
+        "fallbacks": fallbacks,
+        "fallback_margin": args.fallback_margin if args.fallback else None,
         "coverage": coverage,
         "residual_window_min": window,
         # per prediction band and ship group; eta_planning.with_range applies them
@@ -402,6 +600,7 @@ def main() -> None:
         "test_from": test_from,
         "test_errors": test_errors,
         "test_planner_errors": test_planner,
+        "test_planner_errors_without_fallback": test_planner_without_fallback,
         # share of test arrivals inside the ranges fitted on validation: should be ~coverage
         "test_range_coverage": test_coverage,
     }

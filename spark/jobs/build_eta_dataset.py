@@ -8,7 +8,8 @@ comes back counts again; eta_dataset.arrivals_from_visits says which visits are 
 visits read only the days given, so a ship already inside on the first day is left out, and a
 stay is not joined across a gap in the days. The days come either from the
 October day list (--days-file, source portarea) or from a range (--from/--to, source dma, or
-dma_history for the wider history box).
+dma_history for the wider history box). --visits-source dma takes the visits from the port box
+while the positions come from the history box: the same arrivals as the dashboard, seen earlier.
 Positions, visits and ETAs are also read from the days just before (days_with_margin), so an
 arrival early on the first day still gets its snapshots up to --max-lead-hours out and the ETAs
 sent before them; only arrivals on the given days go into the table.
@@ -26,7 +27,7 @@ import math
 from datetime import date, timedelta
 
 from pyspark import StorageLevel
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from common import esbjerg_r1 as r1
@@ -55,6 +56,12 @@ def days_with_margin(days: list[str], max_lead_hours: int) -> list[str]:
     return sorted(out)
 
 
+def only_ships(rows: DataFrame, arrivals: DataFrame) -> DataFrame:
+    """The rows of the ships that have an arrival (a semi join on mmsi, which is a string)."""
+    ships = arrivals.select(F.col("mmsi").cast("string").alias("mmsi")).distinct()
+    return rows.join(F.broadcast(ships), "mmsi", "left_semi")
+
+
 def format_error_row(row) -> str:
     """One baseline_errors row; a prediction with no rows (no ETA sent at all) says so."""
     bucket = "all" if row["lead_bucket"] is None else row["lead_bucket"]
@@ -67,6 +74,12 @@ def format_error_row(row) -> str:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--source", choices=("portarea", "dma", "dma_history"), default="portarea")
+    p.add_argument(
+        "--visits-source",
+        choices=("portarea", "dma", "dma_history"),
+        help="source of the visits (the arrivals); default --source. With --source dma_history, "
+        "dma gives the arrivals the dashboard shows and the port-box table was built on",
+    )
     p.add_argument("--days-file", help="year_comparison.json (source portarea)")
     p.add_argument("--blocks", type=int, nargs="*", help="only these blocks of the day list")
     p.add_argument("--from", dest="start", help="first day, yyyy-MM-dd (instead of --days-file)")
@@ -95,17 +108,27 @@ def main() -> None:
     print(f"[eta] source {args.source}, {len(days)} days {days[0]}..{days[-1]}, port {port.id}")
 
     read_days = days_with_margin(days, args.max_lead_hours)
-    std = r1.read_lake(spark, r1.standardized_path(args.source)).where(F.col("day").isin(read_days))
+    visits_source = args.visits_source or args.source
+    on_read_days = F.col("day").isin(read_days)
+    std = r1.read_lake(spark, r1.standardized_path(args.source)).where(on_read_days)
     quar = r1.read_lake(spark, r1.quarantine_path(args.source), r1.QUARANTINE_SCHEMA).where(
-        F.col("day").isin(read_days)
+        on_read_days
     )
-    positions = r1.class_a_thinned(std, read_days).persist(StorageLevel.MEMORY_AND_DISK)
-    visits = V.find_visits(std, read_days).persist(StorageLevel.MEMORY_AND_DISK)
+    if visits_source == args.source:
+        visit_rows = std
+    else:
+        visit_rows = r1.read_lake(spark, r1.standardized_path(visits_source)).where(on_read_days)
+        print(f"[eta] visits from source {visits_source}")
+    visits = V.find_visits(visit_rows, read_days).persist(StorageLevel.MEMORY_AND_DISK)
     # All arrivals go into build, so each knows the previous one; the table keeps only `days`.
     arrivals = eta.arrivals_from_visits(visits).persist()
     on_days = F.to_date("arrival").isin(days)
     n_arrivals = arrivals.where(on_days).count()
     print(f"[eta] read {len(read_days)} days; visits {visits.count():,}, arrivals {n_arrivals:,}")
+    # Snapshots, types and ETAs are all per ship, so only the ships that arrive are needed. In
+    # the history box that leaves out the through traffic, most of the rows.
+    std, quar = only_ships(std, arrivals), only_ships(quar, arrivals)
+    positions = r1.class_a_thinned(std, read_days).persist(StorageLevel.MEMORY_AND_DISK)
     etas = r1.eta_messages(std.unionByName(quar.drop("reject_reason")), read_days)
     weather = None
     if args.weather_dir:
