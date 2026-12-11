@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Deploy our stack to the course cluster, and nothing else.
-#   infra/k8s/deploy.sh diff     show what would change
-#   infra/k8s/deploy.sh apply    apply it
+#   infra/k8s/deploy.sh diff [school|spark]     show what would change
+#   infra/k8s/deploy.sh apply [school|spark]    apply it
+# school (the default) is infra/k8s/overlays/school; spark is infra/k8s/spark/school, the Spark
+# settings and the four recorders (never the one-off Jobs). SELECTOR=<label selector> limits the
+# diff or apply to the objects with those labels, for example one recorder:
+#   SELECTOR=spark-job=kafka-to-lake-ais-position infra/k8s/deploy.sh apply spark
 #
 # The team token can also change other groups' namespaces and cluster-wide objects, so before
 # anything reaches the cluster this checks that every object is namespaced and in bd-gr-05.
@@ -10,10 +14,22 @@ cd "$(dirname "$0")/../.."
 
 NAMESPACE=bd-gr-05
 action="${1:-diff}"
+target="${2:-school}"
+selector=()
+[[ -n "${SELECTOR:-}" ]] && selector=(-l "$SELECTOR")
+
+case "$target" in
+  school) folder=infra/k8s/overlays/school ;;
+  spark) folder=infra/k8s/spark/school ;;
+  *)
+    echo "usage: $0 diff|apply [school|spark]" >&2
+    exit 2
+    ;;
+esac
 
 source infra/k8s/cluster/env.sh >/dev/null
 
-rendered="$(kubectl kustomize infra/k8s/overlays/school)"
+rendered="$(kubectl kustomize "$folder")"
 
 # kind and namespace of every object, one per line
 objects="$(kubectl create --dry-run=client -o jsonpath='{.kind}{"\t"}{.metadata.namespace}{"\n"}' -f - <<<"$rendered")"
@@ -32,13 +48,13 @@ case "$action" in
       echo "(spark RoleBinding left out of the diff: it is created right after its Role on apply)" >&2
       rendered="$(awk 'BEGIN { RS = "\n---\n"; ORS = "\n---\n" } !/(^|\n)kind: RoleBinding\n/' <<<"$rendered")"
     fi
-    kubectl diff -n "$NAMESPACE" -f - <<<"$rendered" || [[ $? -eq 1 ]] # 1 means "there are differences"
+    kubectl diff -n "$NAMESPACE" ${selector[@]+"${selector[@]}"} -f - <<<"$rendered" || [[ $? -eq 1 ]] # 1 means "there are differences"
     ;;
   apply)
-    kubectl apply -n "$NAMESPACE" -f - <<<"$rendered"
+    kubectl apply -n "$NAMESPACE" ${selector[@]+"${selector[@]}"} -f - <<<"$rendered"
     ;;
   *)
-    echo "usage: $0 diff|apply" >&2
+    echo "usage: $0 diff|apply [school|spark]" >&2
     exit 2
     ;;
 esac

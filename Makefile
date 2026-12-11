@@ -17,8 +17,8 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
-	k8s-diff k8s-apply k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
@@ -50,6 +50,12 @@ k8s-diff: ## Show what k8s-apply would change on the school cluster (namespace b
 
 k8s-apply: ## Deploy infra/k8s/overlays/school to the school cluster (namespace bd-gr-05 only)
 	infra/k8s/deploy.sh apply
+
+k8s-diff-spark: ## Show what k8s-apply-spark would change (SELECTOR=<labels> for some objects only)
+	infra/k8s/deploy.sh diff spark
+
+k8s-apply-spark: ## Deploy infra/k8s/spark/school: Spark settings and the 4 recorders (SELECTOR=<labels>)
+	infra/k8s/deploy.sh apply spark
 
 k8s-check: ## Smoke test: check every service on the school cluster answers (read-only)
 	infra/k8s/check.sh
@@ -144,6 +150,23 @@ fmt: ## Auto-fix lint problems and format the code
 	uvx ruff@$(RUFF_VERSION) format .
 
 # --- Running pieces ------------------------------------------------------------------------
+
+# ETA evaluation (#75, #76): config/eta_eval.yaml, results in docs/eta/results/. ETA_INPUT is an ETA
+# training table (jobs/build_eta_dataset.py), for example a local copy of the history-box table.
+ETA_INPUT ?=
+ETA_INPUT_LABEL ?=
+ETA_MODEL_ROOT ?=
+ETA_SPARK := PYSPARK_SUBMIT_ARGS="--driver-memory 6g --conf spark.ui.enabled=false --conf spark.sql.shuffle.partitions=16 pyspark-shell"
+
+eta-check-frozen: ## Check the ETA harness on the PR #65 review's frozen snapshots: make eta-check-frozen FROZEN_CSV=shared_snapshots.csv
+	cd spark && uv run python -m training.check_frozen_snapshots $(FROZEN_CSV) --out ../docs/eta/results/frozen_check.md
+
+eta-select: ## Choose the ETA settings on the validation split only: make eta-select ETA_INPUT=<table>
+	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.evaluate_eta select --input "$(ETA_INPUT)" $(if $(ETA_INPUT_LABEL),--input-label "$(ETA_INPUT_LABEL)")
+
+eta-test: ## Score the chosen ETA setting on the test split (once) and run the backtest: make eta-test ETA_INPUT=<table>
+	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.evaluate_eta test --input "$(ETA_INPUT)" $(if $(ETA_MODEL_ROOT),--model-root "$(ETA_MODEL_ROOT)")
+
 
 run-producer: ## Run the AIS producer on the host (needs AISSTREAM_API_KEY in .env)
 	cd services/ais-producer && uv run --env-file ../../.env python -m ais_producer

@@ -81,9 +81,12 @@ spec:
                   eta-data)
                     submit jobs/build_eta_dataset.py --source "$source" --visits-source dma \
                       --from "$FROM" --to "$TO" --output "$curated/eta_training$sfx" ;;
-                  eta-train)
+                  eta-train) # fallback margin 0.75: the setting of the saved models and
+                    # docs/eta-model.md. It was picked after seeing the test weeks; the
+                    # validation-only choice is training/evaluate_eta.py's (docs/eta/)
                     submit training/train_eta.py --start "$FROM" --end "$TO" \
-                      --target residual --near-port-switch --test-fraction 0.15 --tune --fallback \
+                      --target residual --near-port-switch --test-fraction 0.15 --tune \
+                      --fallback --fallback-margin 0.75 \
                       --input "$curated/eta_training$sfx" --model-root "$models/eta" ;;
                   eta-data-wx) # the ETA table with Open-Meteo history from /data/weather/dkebj
                     submit jobs/build_eta_dataset.py --source "$source" --visits-source dma \
@@ -93,8 +96,8 @@ spec:
                     # model folder so the live job keeps loading the eta models
                     wx=${step#eta-train-wx:}
                     submit training/train_eta.py --start "$FROM" --end "$TO" \
-                      --target residual --near-port-switch --test-fraction 0.15 --tune --fallback \
-                      --weather "$wx" --input "$curated/eta_training${sfx}_wx" \
+                      --target residual --near-port-switch --test-fraction 0.15 --tune \
+                      --fallback --fallback-margin 0.75 --weather "$wx" --input "$curated/eta_training${sfx}_wx" \
                       --model-root "$models/eta_wx_$wx" ;;
                   congestion-data)
                     submit jobs/build_congestion_dataset.py --source "$source" \
@@ -131,7 +134,7 @@ spec:
               value: >-
                 tests/test_eta_dataset.py tests/test_congestion.py tests/test_eta_planning.py
                 tests/test_destination.py tests/test_occupancy.py tests/test_live_scoring.py
-                tests/test_weather.py tests/test_config.py
+                tests/test_weather.py tests/test_config.py tests/test_eta_eval.py
             - name: SPARK_CONF_DIR
               value: /spark-local/no-conf
             - name: SPARK_LOCAL_DIRS
