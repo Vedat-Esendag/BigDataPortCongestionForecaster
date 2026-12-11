@@ -120,3 +120,12 @@ make eta-test ETA_INPUT=<ETA table> ETA_MODEL_ROOT=<where to save the model>
 ```
 
 `eta-test` checks that the table is the one `eta-select` used (a fingerprint of its rows), and stops if the test was already scored.
+
+On the school cluster (#77), `make k8s-eta-train` runs the test stage from the image on a table
+rebuilt there from main's code, with `--other-input`:
+- it applies the committed `selection.json` as it is;
+- it records whether the table's fingerprint matches;
+- it saves the model with its commit, image and data range to `/models/eta-vedat`.
+
+That run is a check against `docs/eta/results/test.md`, not a new scoring: nothing in
+`docs/eta/results` changes. Details: `infra/k8s/spark/README.md`, "The ETA model".

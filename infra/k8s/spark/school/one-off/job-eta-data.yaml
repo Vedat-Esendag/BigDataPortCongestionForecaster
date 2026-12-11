@@ -1,0 +1,114 @@
+# spark/jobs/build_eta_dataset.py in cluster mode (#77): the ETA snapshot table from the history
+# box rebuilt by clean-dma-history (source=dma_history_main) with the visits of the port box
+# (source=dma), the way the table of the committed ETA results was built (PR #65's forecast
+# Job: --source dma_history --visits-source dma), into a NEW folder,
+# /lake/curated/eta_training_history_main. The existing eta_training* tables are never touched.
+# Don't apply this file directly and don't edit the days in it: run
+#   make k8s-eta-data FROM=2026-08-01 TO=2026-11-27
+# (the arrival days of config/eta_eval.yaml; run-dma.sh sets DMA_FROM / DMA_TO), then
+#   make k8s-dma-cleanup
+#
+# Sizes: the job reads every history-box row of the days and the 3 days before them (6.4 GB of
+# Parquet for the 119 days), keeps the rows of the ships that arrive and thins them to one per
+# ship and minute; PR #65's Job ran it in local mode with a 12g driver. Here 2 executors with a 2g
+# heap each and the shuffle on /spark-local; the table itself is small (6 MB).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eta-data
+  labels:
+    one-off: eta-data
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        spark-job: eta-data
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - eta-data
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.driver.memory=2g
+            - --conf
+            - spark.executor.memory=2g
+            - --conf
+            - spark.executor.memoryOverhead=1g # as clean-dma (#32)
+            - --conf
+            - spark.executor.instances=2
+            - --conf
+            - spark.executor.cores=2
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.kubernetes.executor.limit.cores=2
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=eta-data
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=eta-data
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip
+            - local:///opt/app/spark/jobs/build_eta_dataset.py
+            - --source
+            - dma_history_main
+            - --visits-source
+            - dma
+            - --from
+            - $(DMA_FROM)
+            - --to
+            - $(DMA_TO)
+            - --output
+            - $(HDFS_URI)/lake/curated/eta_training_history_main
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf

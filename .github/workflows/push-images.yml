@@ -98,8 +98,14 @@ jobs:
             set -e
             python3 -c "import numpy, cassandra; print(\"numpy\", numpy.__version__, \"cassandra-driver\", cassandra.__version__)"
             ls -l /opt/app/spark/training/train_eta.py /opt/app/spark/training/train_congestion.py \
-              /opt/app/spark/jobs/build_eta_dataset.py /opt/app/spark/jobs/build_congestion_dataset.py
+              /opt/app/spark/jobs/build_eta_dataset.py /opt/app/spark/jobs/build_congestion_dataset.py \
+              /opt/app/spark/training/evaluate_eta.py /opt/app/spark/dist/training.zip \
+              /opt/app/docs/eta/results/selection.json
           '
+          # A model saved by a job in this image records GIT_SHA (#77): it must be this commit.
+          inside="$(docker run --rm --platform linux/amd64 --entrypoint printenv "$REGISTRY/spark-jobs:$TAG" GIT_SHA)"
+          echo "GIT_SHA in the image: $inside"
+          [ "$inside" = "$(git rev-parse HEAD)" ] || { echo "::error::GIT_SHA is $inside, not $(git rev-parse HEAD)"; exit 1; }
 
       - name: Anonymous pull of pf/ais-producer
         if: contains(inputs.images, 'pf/ais-producer')

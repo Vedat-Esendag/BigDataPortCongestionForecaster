@@ -7,7 +7,9 @@
 
 --box port (default) keeps the rows in the port's bbox and writes source=dma. --box history
 keeps the rows in its wider history_bbox (config/ports.yaml) and writes source=dma_history, for
-the ETA model's longer lead times; the arrivals analysis keeps reading source=dma.
+the ETA model's longer lead times; the arrivals analysis keeps reading source=dma. --source
+writes to another folder name instead (all three folders above), for a rebuild next to the
+existing data that leaves it untouched, e.g. --box history --source dma_history_main (#77).
 
 The schema is exactly the one of the October files (common/esbjerg_r1.py), so the arrivals
 analysis reads these days unchanged. The rules are in common/dma.py: the port's rows are picked
@@ -37,7 +39,7 @@ from common import dma
 from common import esbjerg_r1 as r1
 from common.config import get_port, lake_path, load_ports
 
-# --box -> the source folder it writes
+# --box -> the source folder it writes, unless --source names another
 SOURCES = {"port": "dma", "history": "dma_history"}
 EXIT_MISSING = 3
 
@@ -194,6 +196,11 @@ def main() -> None:
     p.add_argument("--landing", default=lake_path("landing", "dma"))
     p.add_argument("--port", default="dkebj", help="port id in config/ports.yaml")
     p.add_argument("--box", choices=tuple(SOURCES), default="port", help="bbox or history_bbox")
+    p.add_argument(
+        "--source",
+        type=r1.source_name,
+        help="folder name to write (source=<name>); default dma, or dma_history with --box history",
+    )
     p.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     args = p.parse_args()
     end = args.end or args.start
@@ -204,7 +211,7 @@ def main() -> None:
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     port = get_port(load_ports(), args.port)
     box = port.bbox if args.box == "port" else port.history_bbox
-    source = SOURCES[args.box]
+    source = args.source or SOURCES[args.box]
     print(f"[clean-dma] port {args.port} box {args.box} {box} -> source={source}", flush=True)
 
     missing, failed = [], []

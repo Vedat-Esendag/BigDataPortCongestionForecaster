@@ -14,4 +14,6 @@ data
 .env.*
 !.env.example
 docs
+# ...except the ETA choices the training Job applies (spark/Dockerfile, #77)
+!docs/eta/results/selection.json
 notebooks

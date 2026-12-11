@@ -65,6 +65,10 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-visits.yaml",
         "job-load-cassandra.yaml",
         "job-dma-history.yaml",
+        "job-clean-dma-history.yaml",
+        "job-eta-data.yaml",
+        "job-train-eta.yaml",
+        "job-eta-check.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 
@@ -169,6 +173,8 @@ DAY_JOBS = {
     "job-clean-dma.yaml": "submit",
     "job-week-count.yaml": "count",
     "job-dma-history.yaml": "history",
+    "job-clean-dma-history.yaml": "submit",
+    "job-eta-data.yaml": "submit",
 }
 
 
@@ -255,3 +261,72 @@ def test_the_history_download_runs_both_scripts_from_a_configmap_with_spark_in_l
     assert spec["automountServiceAccountToken"] is False
     limits = container["resources"]["limits"]
     assert container["resources"]["requests"]["memory"] == limits["memory"]  # no OOM surprise
+
+
+def _args_and_confs(name: str) -> tuple[list[str], dict[str, str]]:
+    (spec,) = _pod_specs(SCHOOL / "one-off" / name)
+    args = spec["containers"][0]["args"]
+    confs = dict(args[i + 1].split("=", 1) for i, a in enumerate(args[:-1]) if a == "--conf")
+    return args, confs
+
+
+def _after(args: list[str], flag: str) -> str:
+    return args[args.index(flag) + 1]
+
+
+def test_the_eta_chain_writes_only_new_folders():
+    """#77: the history box, the ETA table and the model go to folders nothing else uses, so the
+    existing source=dma_history, eta_training* tables and /models/eta, /models/history stay."""
+    clean, _ = _args_and_confs("job-clean-dma-history.yaml")
+    data, _ = _args_and_confs("job-eta-data.yaml")
+    train, _ = _args_and_confs("job-train-eta.yaml")
+
+    assert (_after(clean, "--box"), _after(clean, "--source")) == ("history", "dma_history_main")
+    assert (_after(data, "--source"), _after(data, "--visits-source")) == (
+        "dma_history_main",
+        "dma",  # the port box's visits, as the table of the committed results
+    )
+    table = "$(HDFS_URI)/lake/curated/eta_training_history_main"
+    assert _after(data, "--output") == table
+    assert _after(train, "--input") == table
+    assert _after(train, "--model-root") == "$(HDFS_URI)/models/eta-vedat"
+    # the check on the original table only reads it, and saves its model apart
+    check, _ = _args_and_confs("job-eta-check.yaml")
+    assert _after(check, "--input") == "$(HDFS_URI)/lake/curated/eta_training_history"
+    assert _after(check, "--model-root") == "$(HDFS_URI)/models/eta-vedat-check"
+    assert [a for a in check if a not in train] == [
+        "eta-check",
+        "spark.kubernetes.driver.label.spark-job=eta-check",
+        "spark.kubernetes.executor.label.spark-job=eta-check",
+        "$(HDFS_URI)/lake/curated/eta_training_history",
+        _after(check, "--input-label"),
+        "$(HDFS_URI)/models/eta-vedat-check",
+    ]
+
+
+def test_the_eta_training_applies_the_committed_choices_and_never_the_committed_files():
+    args, confs = _args_and_confs("job-train-eta.yaml")
+
+    assert "local:///opt/app/spark/training/evaluate_eta.py" in args
+    assert _after(args, "local:///opt/app/spark/training/evaluate_eta.py") == "test"
+    assert _after(args, "--py-files") == (
+        "local:///opt/app/spark/dist/common.zip,local:///opt/app/spark/dist/training.zip"
+    )
+    assert _after(args, "--selection") == "/opt/app/docs/eta/results/selection.json"
+    assert "--other-input" in args  # a rebuilt table: the check, not the committed scoring
+    assert _after(args, "--out-dir").startswith("/spark-local/")
+    assert "--rerun" not in args
+    assert confs["spark.kubernetes.driverEnv.SPARK_IMAGE"] == "$(SPARK_IMAGE)"  # in the metadata
+
+
+def test_the_image_carries_the_selection_the_training_code_and_its_commit():
+    dockerfile = (K8S.parents[1] / "spark" / "Dockerfile").read_text()
+    dockerignore = (K8S.parents[1] / ".dockerignore").read_text().splitlines()
+
+    assert "COPY docs/eta/results/selection.json /opt/app/docs/eta/results/selection.json" in (
+        dockerfile
+    )
+    assert "dist/training.zip training" in dockerfile
+    assert "GIT_SHA=${GIT_SHA}" in dockerfile
+    # docs/ stays out of the build context, except that one file
+    assert dockerignore.index("!docs/eta/results/selection.json") > dockerignore.index("docs")

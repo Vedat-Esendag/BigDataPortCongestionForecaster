@@ -13,7 +13,9 @@ docs/spark-milestones.md.
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
 from collections.abc import Iterable, Sequence
 from datetime import date
 
@@ -135,6 +137,16 @@ STANDARDIZED_SCHEMA = T.StructType(
 
 
 # ---------------------------------------------------------------- lake paths and day lists
+SOURCE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def source_name(value: str) -> str:
+    """A source=<name> folder name from the command line: one path segment, nothing else."""
+    if not SOURCE_NAME.match(value):
+        raise argparse.ArgumentTypeError(f"not a folder name like dma_history_main: {value!r}")
+    return value
+
+
 def standardized_path(source: str = "portarea") -> str:
     return lake_path("standardized", f"ais_positions/source={source}")
 

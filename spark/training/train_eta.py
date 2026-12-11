@@ -434,11 +434,13 @@ def save_model(
     root: str,
     moment: datetime,
     extra_models: dict[str, PipelineModel] | None = None,
+    texts: dict[str, str] | None = None,
 ) -> str:
     """Write model and metadata under a temporary name, then rename to <root>/v=<timestamp>.
 
     `extra_models` are saved next to `model` under their own names (for comparisons). With
     model None only the extra models are saved (the congestion forecast has one per horizon).
+    `texts` are saved like the metadata, one text folder each (the evaluation of the model).
     """
     final = f"{root.rstrip('/')}/{version_dir_name(moment)}"
     tmp = f"{root.rstrip('/')}/_tmp-{version_dir_name(moment)}"
@@ -446,9 +448,10 @@ def save_model(
         model.write().overwrite().save(f"{tmp}/model")
     for name, extra in (extra_models or {}).items():
         extra.write().overwrite().save(f"{tmp}/{name}")
-    spark.createDataFrame([(json.dumps(metadata, default=str),)], "value string").coalesce(
-        1
-    ).write.mode("overwrite").text(f"{tmp}/metadata")
+    for name, text in {"metadata": json.dumps(metadata, default=str), **(texts or {})}.items():
+        spark.createDataFrame([(text,)], "value string").coalesce(1).write.mode("overwrite").text(
+            f"{tmp}/{name}"
+        )
     fs, src = _hadoop_fs(spark, tmp)
     _, dst = _hadoop_fs(spark, final)
     if not fs.rename(src, dst):

@@ -20,6 +20,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
+	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -82,7 +83,7 @@ k8s-dma-load: ## Load DMA days into the school lake: make k8s-dma-load FROM=2026
 k8s-dma-clean: ## Clean loaded DMA days to Esbjerg rows, wait, fail unless the driver exits 0: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh clean-dma "$(FROM)" "$(TO)"
 
-k8s-dma-cleanup: ## After clean-dma, visits or load-cassandra: save driver logs, delete drivers, executors, claims
+k8s-dma-cleanup: ## After a one-off Spark job (clean-dma, visits, the ETA chain...): save driver logs, delete drivers, executors, claims
 	infra/k8s/spark/school/run-dma.sh cleanup
 
 k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FROM=... TO=...
@@ -96,6 +97,20 @@ k8s-dma-history: ## DMA days to the history box, raw deleted per day, done days 
 
 k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits, wait, check the driver
 	infra/k8s/spark/school/run-dma.sh load-cassandra
+
+# The ETA chain on school (#77), in this order; each waits and fails unless its driver exits 0.
+# New folders only: source=dma_history_main, /lake/curated/eta_training_history_main, /models/eta-vedat.
+k8s-dma-clean-history: ## History box from the landing CSVs into source=dma_history_main, wait: FROM=2026-08-01 TO=2026-11-27
+	infra/k8s/spark/school/run-dma.sh clean-dma-history "$(FROM)" "$(TO)"
+
+k8s-eta-data: ## ETA table from source=dma_history_main into eta_training_history_main, wait: FROM=2026-08-01 TO=2026-11-27
+	infra/k8s/spark/school/run-dma.sh eta-data "$(FROM)" "$(TO)"
+
+k8s-eta-train: ## Train the ETA model with docs/eta/results/selection.json into /models/eta-vedat, test check, wait
+	infra/k8s/spark/school/run-dma.sh train-eta
+
+k8s-eta-check: ## The same test check on the original eta_training_history (read-only), model to /models/eta-vedat-check
+	infra/k8s/spark/school/run-dma.sh eta-check
 
 k8s-spark-result: ## Fail unless a one-off Spark job's newest driver exited 0: make k8s-spark-result JOB=visits
 	infra/k8s/spark/school/run-dma.sh result "$(JOB)"
@@ -239,6 +254,7 @@ SPARK_PLATFORMS ?= linux/amd64,linux/arm64
 REGISTRY ?= ghcr.io/vedat-esendag
 SPARK_REGISTRY ?= $(REGISTRY)
 SPARK_BUILD_ARGS = \
+		--build-arg GIT_SHA=$(shell git rev-parse HEAD)$(shell [ -n "$$(git status --porcelain)" ] && echo -dirty) \
 		--build-arg SPARK_IMAGE_TAG=$(SPARK_IMAGE_TAG) \
 		--build-arg SPARK_KAFKA_PACKAGE=$(SPARK_KAFKA_PACKAGE) \
 		--build-arg SPARK_AVRO_PACKAGE=$(SPARK_AVRO_PACKAGE)
