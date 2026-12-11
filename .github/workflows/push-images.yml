@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Commit on main to build (full or short SHA)
+        description: Commit on main to build (full or short SHA, at least 7 characters)
         required: true
         type: string
       images:
@@ -53,15 +53,21 @@ jobs:
             esac
           done
 
+      # Check out main's whole history, then the commit itself: actions/checkout takes a short
+      # SHA for a branch or tag name and fails ("A branch or tag with the name ... could not be
+      # found"), so git resolves the SHA here instead.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0 # the whole history, to check the commit is on main
+          ref: main
+          fetch-depth: 0 # the whole history, to find the commit and check it is on main
 
-      - name: Refuse a commit that is not on main
+      - name: Check out the commit, refuse one that is not on main
         run: |
-          git merge-base --is-ancestor HEAD origin/main ||
+          commit="$(git rev-parse --verify --quiet "$SHA^{commit}")" ||
+            { echo "::error::$SHA is not a commit in this repository"; exit 1; }
+          git merge-base --is-ancestor "$commit" origin/main ||
             { echo "::error::$SHA is not on main"; exit 1; }
+          git checkout --quiet --detach "$commit"
           echo "TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           git log -1 --format='Building %H (%s)'
 
