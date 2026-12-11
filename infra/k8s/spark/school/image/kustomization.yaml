@@ -4,14 +4,16 @@ kind: Component
 
 # >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`
 # (or the Push images workflow, .github/workflows/push-images.yml, which runs it on GitHub).
-# The tag is the git commit it was built from (e953311, main after #64: the first image with the
-# ETA and congestion training code; digest
-# sha256:e06108d4f90eabf3e4399bf2ac67aee98b18127819812a0db8af753e6c129b33). To move to a new build, push it, check it with
+# The tag is the git commit it was built from (abef6b0, main after #94: the first image with the
+# school ETA Jobs' code, training.zip, docs/eta/results/selection.json and GIT_SHA; pushed by the
+# Push images workflow, digest
+# sha256:836144d9244958967fa9c24090be111ccfa18191182e6920c846ffd67a5a851f). Before it: e953311.
+# To move to a new build, push it, check it with
 # `make spark-image-check TAG=<sha>` and change newTag here; the replacements copy it to the
 # executors. Applying ../ after a change restarts all four recorders (they resume from their
 # checkpoints): make k8s-diff-spark, then make k8s-apply-spark.
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
-    newTag: e953311
+    newTag: abef6b0
 # <<< IMAGE

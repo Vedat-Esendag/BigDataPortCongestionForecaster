@@ -154,7 +154,7 @@ Then set the tags in one PR: `images:` in `infra/k8s/overlays/school/kustomizati
 | `pf/dashboard` | `65a2f02` | `65a2f02` |
 | `pf/kafka-connect` | `dede587` | `dede587` |
 | `pf/ais-producer` | `e953311` (#70) | `issue14-fixes-8aef8a9` |
-| `spark-jobs` | `e953311` (#66) | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
+| `spark-jobs` | `abef6b0` (#94, 12 Dec; before it `e953311`, #66) | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
 
 The recorder code is the same in `e02b0e0` and `1d621a9` (`git diff e02b0e0 1d621a9` changes only
 `spark/Dockerfile` among the recorder's files), so the next apply of step 7 only restarts them.
