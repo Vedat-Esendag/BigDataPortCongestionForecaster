@@ -31,10 +31,14 @@ status="$(curl -sS -o /dev/null -w '%{http_code}' \
 echo "anonymous manifest fetch: HTTP ${status}"
 [ "$status" = 200 ] || failed=1
 
-# 2. Pull with an empty Docker config, so no stored login can help.
+# 2. Pull with an empty Docker config, so no stored login can help. The config folder also holds
+# the current Docker context, so keep talking to the same daemon: without DOCKER_HOST, an empty
+# config falls back to /var/run/docker.sock, which OrbStack and Docker Desktop contexts don't use.
+docker_host="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
 empty_config="$(mktemp -d)"
 trap 'rm -rf "$empty_config"' EXIT
-DOCKER_CONFIG="$empty_config" docker pull -q --platform linux/amd64 "$image" >/dev/null
+DOCKER_CONFIG="$empty_config" DOCKER_HOST="$docker_host" \
+  docker pull -q --platform linux/amd64 "$image" >/dev/null
 echo "anonymous pull: ok, digest $(docker image inspect --format '{{index .RepoDigests 0}}' "$image" | sed 's/.*@//')"
 
 # 3. Inside the image.
