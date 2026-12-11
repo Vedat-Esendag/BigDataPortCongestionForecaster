@@ -64,6 +64,7 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-week-count.yaml",
         "job-visits.yaml",
         "job-load-cassandra.yaml",
+        "job-dma-history.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 
@@ -119,6 +120,7 @@ def test_spark_drivers_in_their_own_pod_mount_scratch_on_the_data_disk():
         SCHOOL / "recorder-ais-static.yaml",
         SCHOOL / "one-off" / "job-lake-check.yaml",
         SCHOOL / "one-off" / "job-week-count.yaml",
+        SCHOOL / "one-off" / "job-dma-history.yaml",
     ]
     for path in paths:
         (spec,) = _pod_specs(path)
@@ -166,6 +168,7 @@ DAY_JOBS = {
     "job-load-dma.yaml": "load",
     "job-clean-dma.yaml": "submit",
     "job-week-count.yaml": "count",
+    "job-dma-history.yaml": "history",
 }
 
 
@@ -235,3 +238,20 @@ def test_the_cassandra_load_driver_gets_no_service_variables():
     template = yaml.safe_load((one_off / name).read_text())
     assert template["kind"] == "Pod"
     assert template["spec"] == {"enableServiceLinks": False}
+
+
+def test_the_history_download_runs_both_scripts_from_a_configmap_with_spark_in_local_mode():
+    """#84: load, clean and delete per day in one pod; no executor pods, no emptyDir (#22)."""
+    (spec,) = _pod_specs(SCHOOL / "one-off" / "job-dma-history.yaml")
+    (container,) = spec["containers"]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    (mount,) = [m for m in container["volumeMounts"] if m["mountPath"] == "/opt/dma-history"]
+
+    assert container["command"][-1] == "/opt/dma-history/dma_history.py"
+    assert volumes[mount["name"]]["configMap"]["name"] == "dma-history-script"
+    assert env["SPARK_MASTER"].startswith("local[")
+    assert not [v for v in spec["volumes"] if "emptyDir" in v]
+    assert spec["automountServiceAccountToken"] is False
+    limits = container["resources"]["limits"]
+    assert container["resources"]["requests"]["memory"] == limits["memory"]  # no OOM surprise

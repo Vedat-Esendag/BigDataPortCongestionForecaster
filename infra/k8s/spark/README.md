@@ -32,6 +32,7 @@ lake. On the school cluster, run one with
 | `load-dma` | Job, in `one-off/` | DMA zips to `/lake/landing/dma`, script from the `load-dma-script` ConfigMap |
 | `clean-dma` | Job, in `one-off/` | landing CSVs to the Esbjerg rows in `/lake/standardized/ais_positions/source=dma` |
 | `week-count` | Job, in `one-off/` | independent count of cleaned days, script from the `week-count-script` ConfigMap |
+| `dma-history` | Job, in `one-off/` | DMA days to the history box (`source=dma_history`), one day at a time, raw landing file deleted after each day; scripts from the `dma-history-script` ConfigMap (#84) |
 | `visits` | Job, in `one-off/` | standardized rows to one row per visit in `/lake/curated/visits/month=YYYY-MM` (#20), whole months: `make k8s-visits FROM=... TO=...` |
 | `load-cassandra` | Job + `spark-pod-templates` ConfigMap, in `one-off/` | `/lake/curated/visits` to the Cassandra visits tables (#21), full reload: `make k8s-load-cassandra` |
 
@@ -142,6 +143,28 @@ To see the Job a target would apply, without a cluster:
 ```bash
 infra/k8s/spark/school/run-dma.sh render clean-dma 2026-10-01 2026-10-07
 ```
+
+#### History-box days without keeping the raw files (#84)
+
+`scripts/dma_history.py` loads, cleans and deletes one day at a time, so a day's ~3 GB of raw
+CSV is gone before the next day starts. Per day: `load_dma.py` streams the zip to
+`/lake/landing/dma/day=<day>`, `clean_dma.py --box history` (Spark local mode in the Job's pod,
+scratch on its `spark-local` claim on the /data disk) writes `source=dma_history` in the
+standardized and quarantine zones and the day's load log last, and once the load log is there and
+balanced, the landing folder is deleted. A day with a load log is skipped, so a rerun resumes and
+the days already there (1 Aug to 27 Nov 2026) are never written again or their landing touched. A
+failed day keeps its landing file for the next run; three failed days in a row stop the run.
+
+```bash
+make k8s-dma-history FROM=2025-12-01 TO=2025-12-01
+```
+
+```bash
+kubectl -n bd-gr-05 logs -f job/dma-history | grep -F '[dma-history]'
+```
+
+Each day logs `raw_bytes`, `filtered_bytes`, rows and seconds; the last line is a JSON summary.
+No Spark driver or executor pods are created, so there is nothing to clean up afterwards.
 
 #### Check the cleaned days independently
 
