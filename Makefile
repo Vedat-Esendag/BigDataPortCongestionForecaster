@@ -19,7 +19,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
 	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
-	k8s-dma-load k8s-dma-clean k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
+	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -90,6 +90,9 @@ k8s-week-count: ## Independent count of cleaned DMA days: make k8s-week-count FR
 
 k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits, wait, check the driver: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh visits "$(FROM)" "$(TO)"
+
+k8s-dma-history: ## DMA days to the history box, raw deleted per day, done days skipped: FROM=... TO=...
+	infra/k8s/spark/school/run-dma.sh dma-history "$(FROM)" "$(TO)"
 
 k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits, wait, check the driver
 	infra/k8s/spark/school/run-dma.sh load-cassandra

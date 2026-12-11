@@ -5,6 +5,7 @@
 #   run-dma.sh week-count FROM TO   independent count of the cleaned days (week-count-script)
 #   run-dma.sh visits     FROM TO   standardized rows -> /lake/curated/visits, whole months (waits)
 #   run-dma.sh load-cassandra       /lake/curated/visits -> the Cassandra visits tables (waits)
+#   run-dma.sh dma-history FROM TO  DMA zips -> source=dma_history, raw deleted per day (#84)
 #   run-dma.sh result JOB           exit 1 unless JOB's newest Spark driver pod exited 0
 #   run-dma.sh cleanup              save the finished drivers' logs, delete them and their claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
@@ -21,7 +22,7 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,12p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,13p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
@@ -31,6 +32,7 @@ container_of() {
     load-dma) echo load ;;
     clean-dma | visits) echo submit ;;
     week-count) echo count ;;
+    dma-history) echo history ;;
     *) usage ;;
   esac
 }
@@ -38,6 +40,7 @@ script_of() {
   case "$1" in
     load-dma) echo "load-dma-script load_dma.py" ;;
     week-count) echo "week-count-script week_count.py" ;;
+    dma-history) echo "dma-history-script dma_history.py load_dma.py" ;;
   esac
 }
 
@@ -106,9 +109,13 @@ run() {
   replace_finished "$job"
   cm="$(script_of "$job")"
   if [[ -n "$cm" ]]; then
-    read -r name file <<<"$cm"
-    kubectl -n "$NAMESPACE" create configmap "$name" --from-file="$file=scripts/$file" \
-      --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
+    read -r name files <<<"$cm"
+    from_files=()
+    for file in $files; do from_files+=("--from-file=$file=scripts/$file"); done
+    kubectl -n "$NAMESPACE" create configmap "$name" "${from_files[@]}" \
+      --dry-run=client -o yaml |
+      kubectl label --local -f - -o yaml "one-off=$job" app.kubernetes.io/part-of=port-forecaster |
+      kubectl -n "$NAMESPACE" apply -f -
   fi
   kubectl -n "$NAMESPACE" apply -f - <<<"$rendered"
   echo "Started $job for $from to $to."
@@ -230,7 +237,7 @@ cleanup() {
 }
 
 case "${1:-}" in
-  load-dma | clean-dma | week-count | visits)
+  load-dma | clean-dma | week-count | visits | dma-history)
     [[ $# -eq 3 ]] || usage
     run "$@"
     ;;

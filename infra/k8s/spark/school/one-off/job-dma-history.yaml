@@ -1,0 +1,101 @@
+# scripts/dma_history.py: DMA days -> the history box, one day at a time, raw deleted (#84).
+# Per day: load_dma.py streams the zip to /lake/landing/dma/day=<day>; clean_dma.py --box history
+# (Spark local mode, in this pod) writes source=dma_history in the standardized and quarantine
+# zones and the day's load log; then the landing folder is deleted. A day that already has a load
+# log is skipped (1 Aug to 27 Nov 2026 all have one), so a rerun resumes and never rewrites a day.
+#
+# Both scripts come from the dma-history-script ConfigMap and clean_dma.py from the image, so
+# nothing new is pulled. Spark's scratch goes to the spark-local claim on the /data disk (#22),
+# never to the node's root disk; the pod writes nothing else locally.
+#
+# Don't apply this file directly and don't edit the days in it: run
+#   make k8s-dma-history FROM=2025-12-01 TO=2026-07-31
+# which refreshes the ConfigMap from scripts/ and sets DMA_FROM / DMA_TO
+# (infra/k8s/spark/school/run-dma.sh). Follow it with
+#   kubectl -n bd-gr-05 logs -f job/dma-history | grep -F '[dma-history]'
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dma-history
+  labels:
+    one-off: dma-history
+spec:
+  backoffLimit: 1 # a retry resumes: done days are skipped, a failed day is redone
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 172800 # 2 days: ~240 days at 3 to 6 minutes each
+  template:
+    metadata:
+      labels:
+        one-off: dma-history
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: history
+          image: spark-jobs
+          command: [python3, -B, /opt/dma-history/dma_history.py]
+          args: [--from, $(DMA_FROM), --to, $(DMA_TO)]
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: WEBHDFS_URL
+              value: http://hdfs-namenode:9870
+            - name: HDFS_USER
+              value: spark # owns /lake
+            - name: SPARK_MASTER # Spark in this pod, no executor pods (and none left behind)
+              value: local[4]
+            - name: SPARK_DRIVER_MEMORY # the heap; the limit below leaves room for off-heap
+              value: 6g
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: SPARK_LOCAL_DIRS # Spark's temp and shuffle files go to the scratch volume
+              value: /spark-local
+            - name: TMPDIR
+              value: /spark-local
+            - name: JAVA_TOOL_OPTIONS
+              value: -Djava.io.tmpdir=/spark-local -Duser.timezone=UTC
+          envFrom:
+            - configMapRef:
+                name: spark-school-env # HDFS_URI
+          volumeMounts:
+            - name: script
+              mountPath: /opt/dma-history
+              readOnly: true
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+            - name: spark-local
+              mountPath: /spark-local
+          resources:
+            requests:
+              cpu: "2"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: script
+          configMap:
+            name: dma-history-script # dma_history.py and load_dma.py, from run-dma.sh
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
+        - name: spark-local # scratch on the /data disk (#22), removed with the pod
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: hostpath-custom
+                resources:
+                  requests:
+                    storage: 20Gi
