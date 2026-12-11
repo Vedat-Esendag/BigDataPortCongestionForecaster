@@ -268,3 +268,16 @@ def test_line_no_counts_over_the_whole_day_across_splits(spark, monkeypatch):
         ), (day, line)
         assert r["reject_reason"] == reason, (day, line)
         assert r["chunk"] == line // 7, (day, line)
+
+
+def test_a_source_name_is_one_folder_segment():
+    """--source (clean_dma, build_eta_dataset) names a new source=<name> folder, nothing else."""
+    import argparse
+
+    assert r1.source_name("dma_history_main") == "dma_history_main"
+    assert r1.standardized_path("dma_history_main").endswith(
+        "/standardized/ais_positions/source=dma_history_main"
+    )
+    for bad in ("", "../dma", "dma/history", "DMA", "dma history", "1dma"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            r1.source_name(bad)

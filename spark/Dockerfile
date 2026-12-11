@@ -48,10 +48,19 @@ COPY config /opt/app/config
 COPY schemas/avro /opt/app/schemas/avro
 # The test sender; it finds the fixtures and schemas above relative to /opt/app.
 COPY scripts/send_ais_fixtures.py /opt/app/scripts/send_ais_fixtures.py
+# The ETA choices made on validation (#76), which the school training Job applies unchanged
+# (#77, training/evaluate_eta.py test --selection). The only file of docs/ in the image.
+COPY docs/eta/results/selection.json /opt/app/docs/eta/results/selection.json
+# training.zip: training/evaluate_eta.py imports training.train_eta.
 RUN mkdir -p spark/dist && cd spark && python3 -m zipfile -c dist/common.zip common \
     && python3 -m zipfile -c dist/streaming.zip streaming \
+    && python3 -m zipfile -c dist/training.zip training \
     && chown -R spark:spark /opt/app
 
 USER spark
+# The commit the image was built from (make passes the full SHA), so a model saved by a job in
+# this image records its code (#77). Last, so a new commit rebuilds no earlier layer.
+ARG GIT_SHA=unknown
 ENV CONFIG_DIR=/opt/app/config \
-    AVRO_SCHEMA_DIR=/opt/app/schemas/avro
+    AVRO_SCHEMA_DIR=/opt/app/schemas/avro \
+    GIT_SHA=${GIT_SHA}

@@ -8,8 +8,9 @@ comes back counts again; eta_dataset.arrivals_from_visits says which visits are 
 visits read only the days given, so a ship already inside on the first day is left out, and a
 stay is not joined across a gap in the days. The days come either from the
 October day list (--days-file, source portarea) or from a range (--from/--to, source dma, or
-dma_history for the wider history box). --visits-source dma takes the visits from the port box
-while the positions come from the history box: the same arrivals as the dashboard, seen earlier.
+dma_history for the wider history box, or the name of a rebuilt copy of either, #77).
+--visits-source dma takes the visits from the port box while the positions come from the
+history box: the same arrivals as the dashboard, seen earlier.
 Positions, visits and ETAs are also read from the days just before (days_with_margin), so an
 arrival early on the first day still gets its snapshots up to --max-lead-hours out and the ETAs
 sent before them; only arrivals on the given days go into the table.
@@ -73,10 +74,15 @@ def format_error_row(row) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--source", choices=("portarea", "dma", "dma_history"), default="portarea")
+    p.add_argument(
+        "--source",
+        type=r1.source_name,
+        default="portarea",
+        help="portarea, dma, dma_history, or another source=<name> folder (a rebuild, #77)",
+    )
     p.add_argument(
         "--visits-source",
-        choices=("portarea", "dma", "dma_history"),
+        type=r1.source_name,
         help="source of the visits (the arrivals); default --source. With --source dma_history, "
         "dma gives the arrivals the dashboard shows and the port-box table was built on",
     )

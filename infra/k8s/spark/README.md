@@ -35,6 +35,10 @@ lake. On the school cluster, run one with
 | `dma-history` | Job, in `one-off/` | DMA days to the history box (`source=dma_history`), one day at a time, raw landing file deleted after each day; scripts from the `dma-history-script` ConfigMap (#84) |
 | `visits` | Job, in `one-off/` | standardized rows to one row per visit in `/lake/curated/visits/month=YYYY-MM` (#20), whole months: `make k8s-visits FROM=... TO=...` |
 | `load-cassandra` | Job + `spark-pod-templates` ConfigMap, in `one-off/` | `/lake/curated/visits` to the Cassandra visits tables (#21), full reload: `make k8s-load-cassandra` |
+| `clean-dma-history` | Job, in `one-off/` | landing CSVs to the wider history box in `source=dma_history_main` (#77): `make k8s-dma-clean-history FROM=... TO=...` |
+| `eta-data` | Job, in `one-off/` | that history box to the ETA table `/lake/curated/eta_training_history_main` (#77): `make k8s-eta-data FROM=... TO=...` |
+| `train-eta` | Job, in `one-off/` | the ETA model with the committed choices to `/models/eta-vedat` (#77), with a test check: `make k8s-eta-train` |
+| `eta-check` | Job, in `one-off/` | the same check on the original `/lake/curated/eta_training_history`, read-only, model to `/models/eta-vedat-check`: `make k8s-eta-check` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -192,6 +196,58 @@ Each day's load log (rows in, kept, quarantined by reason, MMSI, seconds, shuffl
 line in `/lake/standardized/_loads/source=dma/day=<day>/`. Numbers for 2026-10-01 are in
 `docs/spark-milestones.md` (D1), and for August to November 2026 on school in `docs/dma-october.md` and
 `docs/dma-august-to-november.md`.
+
+### The ETA model (#77)
+
+Three Jobs, in this order, each from the image (no ConfigMap code, no pip at runtime). They
+write only new folders; the history box, ETA tables and models made on 7-9 Dec by PR #65's Jobs
+(`source=dma_history`, `eta_training*`, `/models/eta`, `/models/history`) stay as they are.
+
+```bash
+make k8s-dma-clean-history FROM=2026-08-01 TO=2026-11-27
+```
+
+```bash
+make k8s-eta-data FROM=2026-08-01 TO=2026-11-27
+```
+
+```bash
+make k8s-eta-train
+```
+
+Run `make k8s-dma-cleanup` after each (it covers these drivers too).
+
+- `clean-dma-history`: `spark/jobs/clean_dma.py --box history --source dma_history_main`, the
+  landing CSVs cut to the history box of `config/ports.yaml`, into
+  `/lake/standardized/ais_positions/source=dma_history_main` (and its quarantine and load logs).
+  Not to be confused with `dma-history` (#84), which downloads new days into
+  `source=dma_history` and deletes their landing files. It skips 1 Aug to 27 Nov, which already
+  have a load log, so their landing CSVs, which this Job reads, stay.
+- `eta-data`: `spark/jobs/build_eta_dataset.py --source dma_history_main --visits-source dma`,
+  the way the table of the committed ETA results was built, into
+  `/lake/curated/eta_training_history_main`. The days are the arrival days of
+  `config/eta_eval.yaml`.
+- `train-eta`: `spark/training/evaluate_eta.py test --other-input`. It applies
+  `docs/eta/results/selection.json` (copied into the image) unchanged: no tuning. It trains on
+  every arrival before the test split, as the harness does, and saves to
+  `/models/eta-vedat/v=<UTC time>/`:
+  - `model/`: the Spark pipeline.
+  - `metadata/`: the commit (`build.git_sha`, the image's `GIT_SHA`), the image, the table and
+    its date range (`input`, `trained_on`), the splits, the chosen setting, and the hybrid gate
+    and cutoff.
+  - `evaluation/`: the test stage run on this table, to compare with the committed
+    `docs/eta/results/test.md`.
+
+  The driver log's `[train-eta]` lines show the same test table. It never writes to
+  `docs/eta/results`.
+
+`make k8s-eta-check` runs the same check on the original table (read-only, model to
+`/models/eta-vedat-check`). It exists because the GBT fit depends on the order its rows arrive
+in, and that order follows the file listing, which differs between a Mac folder, a Linux folder
+and HDFS. On the identical table (same fingerprint), the image's run changed many numbers of
+`test.json`, while the Mac reran them exactly (the PR for #77 has the comparison). So:
+- `eta-check` vs `docs/eta/results/test.md` is the effect of the file order alone;
+- `train-eta` vs `eta-check` is the effect of the rebuilt data.
 
 ### Why the recorders are StatefulSets
 

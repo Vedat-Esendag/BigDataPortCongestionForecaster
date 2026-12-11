@@ -5,7 +5,8 @@
 #   2. docker pull works with no credentials at all
 #   3. inside the image: the Python version, cassandra-driver imports, and every job in
 #      spark/jobs answers --help through spark-submit with common.zip, so its imports resolve on
-#      the image's Python (3.10), not only on the newer Python the tests run on
+#      the image's Python (3.10), not only on the newer Python the tests run on; the same for
+#      spark/training with training.zip; selection.json is there; GIT_SHA names a clean commit
 #
 # Usage:  scripts/check_spark_image.sh ghcr.io/vedat-esendag/spark-jobs:<tag>
 #         (or: make spark-image-check TAG=<tag>)
@@ -67,6 +68,23 @@ docker run --rm --platform linux/amd64 --entrypoint bash "$image" -c '
       failed=1
     fi
   done
+  # The training scripts (#77) run with training.zip next to common.zip, as the school Job does.
+  for job in training/*.py; do
+    [ "$job" = training/__init__.py ] && continue
+    if out="$(/opt/spark/bin/spark-submit --py-files dist/common.zip,dist/training.zip "$job" --help 2>&1)"; then
+      echo "ok    $job --help (with training.zip)"
+    else
+      echo "FAIL  $job --help"; echo "$out" | grep -v WARN | tail -5 | sed "s/^/      /"
+      failed=1
+    fi
+  done
+  if [ -s /opt/app/docs/eta/results/selection.json ]; then
+    echo "selection.json: ok"
+  else
+    echo "selection.json: FAIL missing"; failed=1
+  fi
+  echo "GIT_SHA: ${GIT_SHA:-unset}"
+  case "${GIT_SHA:-unknown}" in unknown | *-dirty) echo "GIT_SHA: FAIL not a clean commit"; failed=1 ;; esac
   exit $failed
 ' || failed=1
 

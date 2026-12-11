@@ -6,6 +6,10 @@
 #   run-dma.sh visits     FROM TO   standardized rows -> /lake/curated/visits, whole months (waits)
 #   run-dma.sh load-cassandra       /lake/curated/visits -> the Cassandra visits tables (waits)
 #   run-dma.sh dma-history FROM TO  DMA zips -> source=dma_history, raw deleted per day (#84)
+#   run-dma.sh clean-dma-history FROM TO  landing CSVs -> history box, source=dma_history_main (waits)
+#   run-dma.sh eta-data   FROM TO   that history box -> /lake/curated/eta_training_history_main (waits)
+#   run-dma.sh train-eta            that table -> /models/eta-vedat, with the test check (waits)
+#   run-dma.sh eta-check            the same check on the original table (read-only) (waits)
 #   run-dma.sh result JOB           exit 1 unless JOB's newest Spark driver pod exited 0
 #   run-dma.sh cleanup              save the finished drivers' logs, delete them and their claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
@@ -13,7 +17,7 @@
 #   make k8s-dma-load FROM=2026-10-01 TO=2026-10-07
 # The Jobs live in one-off/ with DMA_FROM / DMA_TO set to a placeholder; this script renders
 # the one Job, sets both, and applies it. A finished Job of the same name is replaced; a running
-# one is never touched. The Spark jobs (clean-dma, visits, load-cassandra) wait for the driver and
+# one is never touched. The cluster-mode Spark jobs (SPARK_JOBS below) wait for the driver and
 # fail unless it exited 0: their Job says Complete even when the driver failed.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
@@ -22,15 +26,32 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,13p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,17p' "$0" | sed 's/^# *//' >&2
   exit 2
+}
+
+# The cluster-mode Spark jobs, which this script waits for and checks by their driver.
+SPARK_JOBS=(clean-dma visits load-cassandra clean-dma-history eta-data train-eta eta-check)
+
+is_spark() {
+  [[ " ${SPARK_JOBS[*]} " == *" $1 "* ]]
+}
+
+# The tag a job's own log lines start with: [<tag>].
+log_tag() {
+  case "$1" in
+    clean-dma-history) echo clean-dma ;;
+    eta-data) echo eta ;;
+    eta-check) echo train-eta ;;
+    *) echo "$1" ;;
+  esac
 }
 
 # The container that reads DMA_FROM / DMA_TO, and the script ConfigMap each Job mounts.
 container_of() {
   case "$1" in
     load-dma) echo load ;;
-    clean-dma | visits) echo submit ;;
+    clean-dma | visits | clean-dma-history | eta-data) echo submit ;;
     week-count) echo count ;;
     dma-history) echo history ;;
     *) usage ;;
@@ -103,7 +124,7 @@ run() {
   local job="$1" from="$2" to="$3" rendered cm
   rendered="$(render "$job" "$from" "$to")"
   connect
-  if [[ "$job" == clean-dma || "$job" == visits ]]; then
+  if is_spark "$job"; then
     no_driver_left "$job"
   fi
   replace_finished "$job"
@@ -119,22 +140,23 @@ run() {
   fi
   kubectl -n "$NAMESPACE" apply -f - <<<"$rendered"
   echo "Started $job for $from to $to."
-  if [[ "$job" == clean-dma || "$job" == visits ]]; then
+  if is_spark "$job"; then
     wait_driver "$job"
   else
     echo "Follow it with: kubectl -n $NAMESPACE logs -f job/$job"
   fi
 }
 
-# load-cassandra takes no days, but its pod template ConfigMap goes with it, so both are applied
-# from the kustomization by their label.
-load_cassandra() {
+# load-cassandra, train-eta and eta-check take no days. load-cassandra's pod template ConfigMap
+# goes with it, so each is applied from the kustomization by its label.
+run_whole() {
+  local job="$1"
   connect
-  no_driver_left load-cassandra
-  replace_finished load-cassandra
-  kubectl -n "$NAMESPACE" apply -k "$ONE_OFF" -l one-off=load-cassandra
-  echo "Started load-cassandra."
-  wait_driver load-cassandra
+  no_driver_left "$job"
+  replace_finished "$job"
+  kubectl -n "$NAMESPACE" apply -k "$ONE_OFF" -l "one-off=$job"
+  echo "Started $job."
+  wait_driver "$job"
 }
 
 no_driver_left() {
@@ -152,7 +174,7 @@ DRIVER_CONTAINER=spark-kubernetes-driver
 wait_driver() {
   local job="$1" state
   echo "Waiting for $job (Ctrl-C stops the waiting, not the job; then: make k8s-spark-result JOB=$job)."
-  echo "Its log: kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=$job | grep -F '[$job]'"
+  echo "Its log: kubectl -n $NAMESPACE logs -f -l spark-role=driver,spark-job=$job | grep -F '[$(log_tag "$job")]'"
   while :; do
     state="$(kubectl -n "$NAMESPACE" get job "$job" \
       -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' || true)"
@@ -180,7 +202,7 @@ result() {
     echo "${pod#pod/} has not finished yet ($phase)." >&2
     exit 1
   fi
-  kubectl -n "$NAMESPACE" logs "$pod" | grep -F "[$job]" || true
+  kubectl -n "$NAMESPACE" logs "$pod" | grep -F "[$(log_tag "$job")]" || true
   if [[ "$code" != 0 ]]; then
     kubectl -n "$NAMESPACE" logs "$pod" | tail -n 15 >&2
     fail "$job FAILED: driver ${pod#pod/} exited $code (whatever the Job says)." \
@@ -208,7 +230,10 @@ fail() {
 LOG_DIR=data/logs/dma
 
 cleanup() {
-  local drivers='spark-role=driver,spark-job in (clean-dma,visits,load-cassandra)'
+  local drivers="spark-role=driver,spark-job in ($(
+    IFS=,
+    echo "${SPARK_JOBS[*]}"
+  ))"
   local finished=(-l "$drivers"
     --field-selector=status.phase!=Running,status.phase!=Pending) pod log code app
   local failed=()
@@ -229,7 +254,7 @@ cleanup() {
     fi
   done
   if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "$drivers" -o name)" ]]; then
-    echo "A clean-dma, visits or load-cassandra driver is still running; it was left alone." >&2
+    echo "A driver of ${SPARK_JOBS[*]} is still running; it was left alone." >&2
   fi
   if ((${#failed[@]})); then
     fail "Cleaned up, but these drivers had FAILED:" "${failed[@]}"
@@ -237,13 +262,13 @@ cleanup() {
 }
 
 case "${1:-}" in
-  load-dma | clean-dma | week-count | visits | dma-history)
+  load-dma | clean-dma | week-count | visits | dma-history | clean-dma-history | eta-data)
     [[ $# -eq 3 ]] || usage
     run "$@"
     ;;
-  load-cassandra)
+  load-cassandra | train-eta | eta-check)
     [[ $# -eq 1 ]] || usage
-    load_cassandra
+    run_whole "$1"
     ;;
   result)
     [[ $# -eq 2 ]] || usage

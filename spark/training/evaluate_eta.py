@@ -19,6 +19,13 @@ Two stages, run in this order:
             (config backtest.origins, expanding window, the same setting) and the final model,
             saved with the splits and the choices in its metadata.
 
+            With --other-input the test stage also runs on a table that is not the one
+            selection.json was made on (the same days rebuilt elsewhere, #77: the school Job
+            job-train-eta.yaml). It applies the committed choices unchanged, records both
+            fingerprints, writes its files to an --out-dir other than docs/eta/results and saves
+            them next to the model (<model>/evaluation), so a check never touches the
+            committed results.
+
 Fixed, not tuned: the label (minutes_to_arrival), the target ("residual": the trees learn the
 correction to distance / speed, as in the #64 and PR #65 models) and the loss (squared).
 
@@ -37,6 +44,7 @@ import itertools
 import json
 import logging
 import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,6 +118,24 @@ def describe(df: DataFrame) -> dict:
         F.date_format(F.max("arrival"), TS_FMT).alias("last_arrival"),
     ).first()
     return r.asDict()
+
+
+def _git(*args: str) -> str:
+    cmd = ["git", "-C", str(REPO), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+
+
+def build_info() -> dict:
+    """The code and image a model was made with: GIT_SHA and SPARK_IMAGE in the image and the
+    school Job, else the checkout's commit ("-dirty" with uncommitted changes)."""
+    sha = os.environ.get("GIT_SHA")
+    if not sha:
+        try:
+            sha = _git("rev-parse", "HEAD").strip()
+            sha += "-dirty" if _git("status", "--porcelain").strip() else ""
+        except (OSError, subprocess.CalledProcessError):
+            sha = None
+    return {"git_sha": sha, "image": os.environ.get("SPARK_IMAGE")}
 
 
 def keys_sha256(df: DataFrame) -> str:
@@ -441,8 +467,17 @@ def score_fold(train: DataFrame, test: DataFrame, chosen: dict, keys: list[str],
 
 def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict:
     data = load_table(spark, args.input, cfg)
-    if keys_sha256(data) != sel["input"]["rows_sha256"]:
+    rows_sha256 = keys_sha256(data)
+    same_input = rows_sha256 == sel["input"]["rows_sha256"]
+    if not same_input and not args.other_input:
         raise SystemExit("the input is not the table selection.json was made on")
+    the_input = {
+        "path": args.input,
+        "label": args.input_label or args.input,
+        "rows_sha256": rows_sha256,
+        "same_as_selection_input": same_input,
+        **describe(data),
+    }
     chosen = sel["chosen"]
     keys = [k for k, _ in METHODS]
     _, _, test = frozen_splits(data, cfg)
@@ -451,6 +486,9 @@ def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict
     result = {
         "stage": "test",
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": the_input,
+        "selection_input": sel["input"],
+        "build": build_info(),
         "trained_on": describe(train_val),
         "test": describe(test),
         **tables(test_rows, cfg, keys),
@@ -501,7 +539,12 @@ def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict
         },
         "fallbacks": sel["fallback"]["cells"],
         "fallback_margin": sel["fallback"]["margin"],
-        "input": sel["input"],
+        # the code and image (#77), the table it was trained from and the one the choices were
+        # made on (the same table, unless --other-input), and its own data range
+        "build": result["build"],
+        "input": the_input,
+        "selection_input": sel["input"],
+        "trained_on": result["trained_on"],
         # the frozen boundaries (config/eta_eval.yaml) and how every choice was made
         "splits": {
             "validation_from": cfg.validation_from.isoformat(),
@@ -513,7 +556,15 @@ def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict
         "evaluation_config": cfg.as_dict(),
     }
     if args.model_root:
-        path = TE.save_model(spark, model, metadata, args.model_root, datetime.now(timezone.utc))
+        evaluation = json.dumps({**result, "model_metadata": metadata}, default=str)
+        path = TE.save_model(
+            spark,
+            model,
+            metadata,
+            args.model_root,
+            datetime.now(timezone.utc),
+            texts={"evaluation": evaluation},
+        )
         result["model_path"] = path
         log.info("saved the final model to %s", path)
     result["model_metadata"] = metadata
@@ -730,6 +781,26 @@ def update_doc(path: Path, res: dict, sel: dict) -> None:
     path.write_text(head + block + rest.split(DOC_END, 1)[1])
 
 
+def print_check(res: dict, test_md: str) -> None:
+    """The check's result in the driver log, each line marked [train-eta] (run-dma.sh greps it)."""
+    tag = "[train-eta]"
+    inp = res["input"]
+    print(
+        f"{tag} input {inp['path']}: {inp['snapshots']} snapshots, {inp['arrivals']} arrivals,"
+        f" {inp['first_arrival']} to {inp['last_arrival']}",
+        flush=True,
+    )
+    print(
+        f"{tag} rows_sha256 {inp['rows_sha256']}, same as the selection's: "
+        f"{inp['same_as_selection_input']}",
+        flush=True,
+    )
+    print(f"{tag} build {res['build']}", flush=True)
+    print(f"{tag} model {res.get('model_path', 'not saved (no --model-root)')}", flush=True)
+    for line in test_md.splitlines():
+        print(f"{tag} {line}", flush=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("stage", choices=("select", "test", "render"))
@@ -738,7 +809,15 @@ def main() -> None:
     p.add_argument("--out-dir", default=str(DEFAULT_OUT))
     p.add_argument("--model-root", default=None, help="test: save the final model here")
     p.add_argument(
+        "--selection", help="test: the selection.json to apply (default <out-dir>/selection.json)"
+    )
+    p.add_argument(
         "--rerun", action="store_true", help="test: overwrite test.json (only to reproduce it)"
+    )
+    p.add_argument(
+        "--other-input",
+        action="store_true",
+        help="test: allow a table other than the selection's (a check); not into docs/eta/results",
     )
     p.add_argument(
         "--doc",
@@ -763,6 +842,8 @@ def main() -> None:
         return
     if not args.input:
         p.error("--input is needed for select and test")
+    if args.other_input and (args.stage != "test" or out.resolve() == DEFAULT_OUT.resolve()):
+        p.error("--other-input is for the test stage, with an --out-dir outside docs/eta/results")
     if args.stage == "test" and (out / "test.json").exists() and not args.rerun:
         raise SystemExit(f"{out / 'test.json'} exists: the test split is scored once")
     cfg = ev.load_eta_eval()
@@ -775,13 +856,16 @@ def main() -> None:
         _json(sel, out / "selection.json")
         (out / "selection.md").write_text(selection_markdown(sel))
     else:
-        sel = json.loads((out / "selection.json").read_text())
+        sel = json.loads(Path(args.selection or out / "selection.json").read_text())
         res = stage_test(spark, args, cfg, sel)
         _json(res, out / "test.json")
         test_md, back_md = results_markdown(res, METHODS)
         (out / "test.md").write_text(test_md)
         (out / "backtest.md").write_text(back_md)
-        update_doc(Path(args.doc), res, sel)
+        if args.other_input:  # a check: the log keeps the result, the committed doc stays
+            print_check(res, test_md)
+        else:
+            update_doc(Path(args.doc), res, sel)
     spark.stop()
 
 

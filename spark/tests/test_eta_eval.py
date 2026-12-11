@@ -4,6 +4,7 @@ and fallback code adapted from PR #65 (training.train_eta)."""
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from datetime import datetime, timedelta
 
@@ -209,6 +210,53 @@ def test_the_test_stage_refuses_a_second_run(tmp_path, monkeypatch):
     monkeypatch.setattr(job.SparkSession, "builder", None)  # never reached
     with pytest.raises(SystemExit, match="scored once"):
         job.main()
+
+
+def test_a_check_on_another_table_never_writes_into_the_committed_results(monkeypatch):
+    from training import evaluate_eta as job
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["evaluate_eta", "test", "--input", "x", "--other-input"],  # out-dir: the committed one
+    )
+    monkeypatch.setattr(job.SparkSession, "builder", None)  # never reached
+    with pytest.raises(SystemExit):
+        job.main()
+
+
+def test_build_info_takes_the_image_commit_and_name(monkeypatch):
+    from training import evaluate_eta as job
+
+    monkeypatch.setenv("GIT_SHA", "a" * 40)
+    monkeypatch.setenv("SPARK_IMAGE", "ghcr.io/vedat-esendag/spark-jobs:aaaaaaa")
+    assert job.build_info() == {
+        "git_sha": "a" * 40,
+        "image": "ghcr.io/vedat-esendag/spark-jobs:aaaaaaa",
+    }
+    monkeypatch.delenv("GIT_SHA")
+    monkeypatch.delenv("SPARK_IMAGE")
+    local = job.build_info()  # a checkout: its own commit, marked when files are changed
+    assert local["image"] is None
+    assert local["git_sha"] is None or len(local["git_sha"].removesuffix("-dirty")) == 40
+
+
+def test_save_model_writes_texts_next_to_the_metadata(spark, tmp_path):
+    from training import train_eta as TE
+
+    root = tmp_path / "models"
+    saved = TE.save_model(
+        spark,
+        None,
+        {"label": "minutes_to_arrival"},
+        f"file://{root}",
+        datetime(2026, 12, 12, 9),
+        texts={"evaluation": json.dumps({"stage": "test"})},
+    )
+    version = root / "v=20261212T090000Z"
+    assert saved.endswith(version.name)
+    want = {"metadata": {"label": "minutes_to_arrival"}, "evaluation": {"stage": "test"}}
+    for name in want:
+        assert json.loads(next((version / name).glob("part-*")).read_text()) == want[name]
 
 
 def test_arrival_ids_are_per_ship_and_time(spark):

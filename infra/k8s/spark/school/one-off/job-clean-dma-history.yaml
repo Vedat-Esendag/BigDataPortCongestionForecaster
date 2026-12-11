@@ -1,0 +1,113 @@
+# spark/jobs/clean_dma.py --box history in cluster mode (#77): the same DMA landing CSVs as
+# clean-dma, cut to the wider history box (config/ports.yaml history_bbox), written to a NEW
+# folder, source=dma_history_main, under /lake/standardized/ais_positions, /lake/quarantine and
+# /lake/standardized/_loads. The existing source=dma_history (built on 7-8 Dec by a Job whose code
+# came from the history-box-code ConfigMap, not from an image) is never touched. Don't apply this
+# file directly and don't edit the days in it: run
+#   make k8s-dma-clean-history FROM=2026-08-01 TO=2026-11-27
+# (infra/k8s/spark/school/run-dma.sh sets DMA_FROM / DMA_TO), then, once it has finished,
+#   make k8s-dma-cleanup
+# which saves the driver log and deletes the driver pod, and with it the executors and claims.
+#
+# Sizes: clean-dma's, with a 2g heap. The history box keeps about 6 times the port box's rows
+# (median per day on school: 2.28 million candidate rows against 373 thousand), and the port box
+# already shuffled up to 200 MB in a day. The ConfigMap run took a median of 152 s per day in local
+# mode, 4.6 hours for the 119 days; the deadline leaves room for twice that.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clean-dma-history
+  labels:
+    one-off: clean-dma-history
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 36000 # 10 hours, see the top of this file
+  template:
+    metadata:
+      labels:
+        spark-job: clean-dma-history
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - clean-dma-history
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.driver.memory=1g
+            - --conf
+            - spark.executor.memory=2g # see the top of this file
+            - --conf
+            - spark.executor.memoryOverhead=1g # as clean-dma (#32)
+            - --conf
+            - spark.executor.instances=2
+            - --conf
+            - spark.executor.cores=2
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.kubernetes.executor.limit.cores=2
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=clean-dma-history
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=clean-dma-history
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip
+            - local:///opt/app/spark/jobs/clean_dma.py
+            - --from
+            - $(DMA_FROM)
+            - --to
+            - $(DMA_TO)
+            - --box
+            - history
+            - --source
+            - dma_history_main # a new folder; source=dma_history stays as it is
+          env:
+            - name: DMA_FROM # first and last day, inclusive; set by run-dma.sh
+              value: set-by-run-dma
+            - name: DMA_TO
+              value: set-by-run-dma
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
