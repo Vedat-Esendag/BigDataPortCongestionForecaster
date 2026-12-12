@@ -280,8 +280,8 @@ make k8s-dma-cleanup
 ships near port at the moment it starts. It writes the ships to `eta_ships_by_run`, then one row
 to `eta_runs_by_port` with the counts, the model folder, the commit the model was trained with
 and the image that scored. The driver's `[score-eta]` lines list every ship with its status
-(`heading_in`, `waiting_off_port`, `leaving`), and the ETA and range of the ships heading in. It
-writes nothing to HDFS. How the ships, status and range are chosen:
+(`heading_in`, `waiting_off_port`, `leaving`), and the ETA and typical error of the ships heading in.
+It writes nothing to HDFS. How the ships, status and typical error are chosen:
 `docs/eta/HOW_IT_WORKS.md`, "Live scoring".
 
 ### Why the recorders are StatefulSets

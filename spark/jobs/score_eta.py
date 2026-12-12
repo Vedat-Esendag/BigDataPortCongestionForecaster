@@ -3,15 +3,15 @@
     in   /lake/raw/ais_position, ais_static   the live feed (kafka_to_lake.py), --lookback-days
          --model (a v=... folder)             training/evaluate_eta.py test: the model and its
                                               metadata, with the committed hybrid and selection
-    out  eta_ships_by_run   one row per ship near port at --at: status, ETA and range
+    out  eta_ships_by_run   one row per ship near port at --at: status, ETA and typical error
          eta_runs_by_port   one row per run: when, how many ships, which model and code
          (cassandra/schema.cql; the API's /forecast reads the newest run, #79)
 
 Each ship near port (common.eta_live.ships_near_port: a position in the last 30 minutes, outside
 the harbour) gets the features the model was trained on, computed by the training table's code
 on the live rows put in the DMA layout (common.live, adapted from PR #65). Ships heading in get
-the hybrid ETA (distance / speed under the cutoff, else the model) and a range; the others get
-the status waiting_off_port or leaving and no ETA.
+the hybrid ETA (distance / speed under the cutoff, else the model) and its typical error; the
+others get the status waiting_off_port or leaving and no ETA.
 
 The ship rows go in first and the run row last, so a reader that starts from the newest run
 always finds its ships.
@@ -142,11 +142,11 @@ def ship_rows(rows: list, meta: dict) -> list[dict]:
     out = []
     for r in rows:
         state = L.status(r["closing_speed_kn"], kn)
-        eta = lower = upper = minutes = how = None
+        eta = error = minutes = how = None
         if state == L.HEADING_IN and r[plan.PREDICTED] is not None:
             minutes = float(r[plan.PREDICTED])
             error = L.typical_error(minutes, edges, errors)
-            eta, lower, upper = L.eta_range(r["snapshot_ts"], minutes, error)
+            eta = r["snapshot_ts"] + timedelta(minutes=minutes)
             how = r["method"]
         out.append(
             {
@@ -164,8 +164,7 @@ def ship_rows(rows: list, meta: dict) -> list[dict]:
                 "closing_speed_kn": r["closing_speed_kn"],
                 "status": state,
                 "eta": eta,
-                "eta_lower": lower,
-                "eta_upper": upper,
+                "typical_error_min": error,
                 "minutes_to_arrival": minutes,
                 "method": how,
                 "crew_eta": r["eta_broadcast"],
@@ -257,8 +256,8 @@ def print_ships(ships: list[dict]) -> None:
             f"{s['status']:<16}"
         )
         if s["eta"]:
-            window = f"{_hm(s['eta_lower'])} - {_hm(s['eta_upper'])}"
-            line += f" eta {_hm(s['eta'])} ({window}) by {s['method']}"
+            error = f"typical error {s['typical_error_min']:.0f} min"
+            line += f" eta {_hm(s['eta'])} ({error}) by {s['method']}"
         print(line, flush=True)
 
 
@@ -323,7 +322,7 @@ def main() -> int:
 
     out = ship_rows(rows, meta)
     for s in out:
-        for c in ("position_ts", "eta", "eta_lower", "eta_upper", "crew_eta"):
+        for c in ("position_ts", "eta", "crew_eta"):
             s[c] = utc_naive(s[c])
     run = run_row(port.id, t, utc_naive(data_until), out, folder, meta)
     print(

@@ -146,10 +146,11 @@ feed, and writes the answer to Cassandra for the API (`/forecast`, #79).
   `waiting_off_port`: it is near, but not coming in now, so no ETA is given.
 - **ETA.** The committed hybrid, read from the model's metadata: distance ÷ speed under the chosen
   cutoff for a ship heading in, else the model. `method` says which answered.
-- **Range.** The ETA minus and plus the hybrid's median error on the validation split for the
-  same band of minutes (`selection.json`, `validation_bands`). Half of the validation snapshots
-  in a band were off by less than that, so it is a typical error, not a 95 % interval. The band
-  is picked by the predicted minutes, because the true ones are unknown.
+- **Typical error.** The hybrid's median error on the validation split for the same band of
+  minutes (`selection.json`, `validation_bands`), stored as `typical_error_min` next to the ETA.
+  Half of the validation snapshots in a band were off by less than that. It is a typical error,
+  never a confidence interval. The band is picked by the predicted minutes, because the true
+  ones are unknown.
 
 The live feed sees ships only close to the coast (PR #65 measured how far, with
 `live_reach.py`), much closer than the history box the model learned from. So live, a ship gets
