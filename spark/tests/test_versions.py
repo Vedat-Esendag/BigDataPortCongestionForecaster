@@ -76,3 +76,15 @@ def test_image_numpy_matches_the_spark_lock():
     lock = (root / "spark" / "uv.lock").read_text()
     locked = lock.split('name = "numpy"\nversion = "', 1)[1].split('"', 1)[0]
     assert pinned == locked
+
+
+def test_cassandra_driver_is_the_same_in_the_image_the_spark_project_and_the_api():
+    """Jobs write to Cassandra with the client the image installs; a laptop run uses the same."""
+    root = VERSIONS_FILE.parent
+    dockerfile = (root / "spark" / "Dockerfile").read_text()
+    image = dockerfile.split("cassandra-driver==", 1)[1].split()[0]
+    project = (root / "spark" / "pyproject.toml").read_text()
+    spark = project.split('"cassandra-driver==', 1)[1].split('"', 1)[0]
+    lock = (root / "services" / "api" / "uv.lock").read_text()
+    api = lock.split('name = "cassandra-driver"\nversion = "', 1)[1].split('"', 1)[0]
+    assert image == spark == api

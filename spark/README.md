@@ -76,3 +76,30 @@ All commands from the repo root, local docker-compose stack only.
 To start over, stop the jobs and delete both the output and its checkpoint (`hdfs dfs -rm -r
 /lake/raw/ais_position /checkpoints/kafka_to_lake/ais.position`). Deleting only one of them
 makes the job skip or rewrite data.
+
+## Score the live ETA on a laptop (score_eta, #78)
+
+`jobs/score_eta.py` can run on a laptop against the compose Cassandra, to check the forecast
+tables and the API's `/forecast` on real rows. It needs Java 21 and a copy of the live feed and
+the model in one folder, laid out as on HDFS: `<root>/lake/raw/ais_position/day=...`,
+`<root>/lake/raw/ais_static/day=...` and `<root>/models/eta-vedat/v=...`.
+
+1. Start Cassandra and create the tables from `cassandra/schema.cql`:
+
+   ```bash
+   docker compose -f infra/docker-compose.yml --profile storage up -d --wait cassandra
+   ```
+
+   ```bash
+   docker compose -f infra/docker-compose.yml --profile storage run --rm cassandra-init
+   ```
+
+2. Score as of a moment inside the copied days (`--dry-run` prints the ships and writes
+   nothing):
+
+   ```bash
+   cd spark && TZ=UTC PYTHONPATH=. HDFS_URI=file://<root> uv run python jobs/score_eta.py --at 2026-12-11T17:00 --model file://<root>/models/eta-vedat/v=<time> --cassandra 127.0.0.1
+   ```
+
+The driver writes with `cassandra-driver`, pinned in `pyproject.toml` to the version the image
+installs (`tests/test_versions.py` checks they agree).
