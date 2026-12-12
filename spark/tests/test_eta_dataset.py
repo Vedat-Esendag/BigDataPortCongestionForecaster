@@ -586,3 +586,66 @@ def test_job_keeps_only_the_rows_of_ships_that_arrive(spark):
     kept = job.only_ships(rows, arrivals)
     assert sorted(r["n"] for r in kept.collect()) == [1, 2]
     assert kept.columns == ["mmsi", "n"]
+
+
+def _order_test_table(spark: SparkSession, rows: int = 20_000):
+    """`rows` snapshots of 500 ships with continuous features. Above 10,000 rows GBT samples the
+    rows it takes its split candidates from (maxBins^2 or 10,000 rows, whichever is larger), so
+    which rows each partition holds, and in what order, reaches the model (#95)."""
+
+    def noise(salt: int, scale: float):
+        return (F.abs(F.xxhash64("id", F.lit(salt))) % 100_000) / 100_000.0 * scale
+
+    ship = F.col("id") % 500
+    arrival = F.timestamp_seconds(F.lit(1_790_000_000) + ship * 7 * 3600)
+    lead_min = (F.floor(F.col("id") / 500) * 10 + 5).cast("double")
+    sog = noise(2, 12.0) + 3.0
+    return (
+        spark.range(rows)
+        .withColumn("mmsi", (ship + 219_000_000).cast("string"))
+        .withColumn("arrival", arrival)
+        .withColumn("snapshot_ts", arrival - F.make_interval(mins=lead_min.cast("int")))
+        .withColumn("distance_to_port_nm", noise(1, 40.0) + lead_min / 60.0)
+        .withColumn("sog", sog)
+        .withColumn("length", noise(3, 250.0) + 50.0)
+        .withColumn("type", F.when(ship % 3 == 0, "Tanker").otherwise("Cargo"))
+        .withColumn(
+            "minutes_to_arrival",
+            F.col("distance_to_port_nm") / F.col("sog") * 60.0 + lead_min + noise(4, 30.0),
+        )
+    )
+
+
+def test_fit_gives_the_same_model_whatever_the_input_row_order(spark):
+    """#95: the same rows, read in two different file and partition orders (as on a Mac, in the
+    image and on HDFS), give the same trees and the same predictions."""
+    from training import train_eta
+
+    table = _order_test_table(spark)
+    as_written = table.repartition(4).drop("id")
+    shuffled = table.orderBy(F.xxhash64("id", F.lit(7))).repartition(3).drop("id")
+    assert as_written.rdd.getNumPartitions() != shuffled.rdd.getNumPartitions()
+    first_rows = [
+        df.select("mmsi", "snapshot_ts").limit(20).collect() for df in (as_written, shuffled)
+    ]
+    assert first_rows[0] != first_rows[1]  # the two inputs really arrive in different orders
+
+    numeric = ["distance_to_port_nm", "sog", "length"]
+    models = [
+        train_eta.fit_model(
+            df, "minutes_to_arrival", numeric, categorical=["type"], max_depth=4, max_iter=5
+        )
+        for df in (as_written, shuffled)
+    ]
+
+    trees = [m.stages[-1].toDebugString.split("\n", 1)[1] for m in models]  # without the uid
+    assert trees[0] == trees[1]
+    probe = _order_test_table(spark, rows=2_000).drop("id")
+    predictions = [
+        {(r.mmsi, r.snapshot_ts): r.prediction for r in m.transform(probe).collect()}
+        for m in models
+    ]
+    assert len(predictions[0]) == 2_000
+    # Equal trees; the predictions agree to the last bit or two only: summing the trees' answers
+    # can round differently from one transform to the next, even for one and the same model.
+    assert predictions[1] == {k: pytest.approx(v, rel=1e-12) for k, v in predictions[0].items()}
