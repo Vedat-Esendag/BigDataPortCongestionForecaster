@@ -1,7 +1,7 @@
 # The web API (F10): read-only endpoints for the port visits analysis (/visits, /movements,
-# /vessels/{mmsi}/stays) and /ports, served from Cassandra. It keeps no state, so it runs as two
-# replicas behind the `api` Service and either can be replaced at any time. Image built from
-# services/api/Dockerfile, with config/ports.yaml baked in.
+# /vessels/{mmsi}/stays), the live ETA (/forecast, #79) and /ports, served from Cassandra. It
+# keeps no state, so it runs as two replicas behind the `api` Service and either can be replaced
+# at any time. Image built from services/api/Dockerfile, with config/ports.yaml baked in.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

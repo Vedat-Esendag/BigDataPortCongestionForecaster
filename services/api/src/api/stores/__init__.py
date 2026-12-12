@@ -1,8 +1,10 @@
-"""Where the visits come from. VISITS_SOURCE picks one of two stores with the same interface:
+"""Where the visits and the live forecast come from. VISITS_SOURCE picks one of two stores with
+the same interface:
 
-    fixture    the sample file in api/fixtures/, shipped in the image. For development, tests and
+    fixture    the sample files in api/fixtures/, shipped in the image. For development, tests and
                the dashboard before Cassandra is loaded.
-    cassandra  the visits tables, loaded from /lake/curated by the Spark job of #21.
+    cassandra  the visits tables, loaded from /lake/curated by the Spark job of #21, and the
+               forecast tables, written by spark/jobs/score_eta.py (#78).
 
 A time range is [start, end) on the arrival time. None on either side means "no limit".
 """
@@ -10,10 +12,14 @@ A time range is [start, end) on the arrival time. None on either side means "no 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
-from api.models import Visit
+from api.errors import parse_documents
+from api.models import FORECAST_STATUSES, ShipForecast, Visit
 from api.settings import Settings
+
+# The run's columns that each ship of /forecast carries (eta_runs_by_port).
+RUN_FIELDS = ("scored_at", "data_until", "model_version", "model_git_sha")
 
 
 class VisitStore(Protocol):
@@ -36,12 +42,16 @@ class VisitStore(Protocol):
         """One vessel's visits, any port, with an arrival in the range, newest first."""
         ...
 
+    async def forecast(self, port: str) -> list[ShipForecast]:
+        """The ships of `port`'s newest scoring run (#78), coming in first. Empty if none yet."""
+        ...
+
 
 def create_store(settings: Settings) -> VisitStore:
     if settings.visits_source == "fixture":
         from api.stores.fixture import FixtureStore
 
-        return FixtureStore(settings.visits_fixture)
+        return FixtureStore(settings.visits_fixture, settings.forecast_fixture)
     from api.stores.cassandra import CassandraStore
 
     return CassandraStore(settings)
@@ -49,3 +59,13 @@ def create_store(settings: Settings) -> VisitStore:
 
 def in_range(moment: datetime, start: datetime | None, end: datetime | None) -> bool:
     return (start is None or moment >= start) and (end is None or moment < end)
+
+
+def ship_forecasts(
+    run: dict[str, Any], ships: list[dict[str, Any]], store: str
+) -> list[ShipForecast]:
+    """The ships of one run, each with the run's time and model: heading in first, then waiting
+    off port, then leaving, nearest first within each."""
+    rows = [{**ship, **{field: run.get(field) for field in RUN_FIELDS}} for ship in ships]
+    parsed = parse_documents(ShipForecast, rows, store=store)
+    return sorted(parsed, key=lambda s: (FORECAST_STATUSES.index(s.status), s.distance_nm))
