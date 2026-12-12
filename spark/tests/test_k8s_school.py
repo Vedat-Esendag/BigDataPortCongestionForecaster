@@ -69,6 +69,7 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-eta-data.yaml",
         "job-train-eta.yaml",
         "job-eta-check.yaml",
+        "job-score-eta.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 
@@ -330,3 +331,51 @@ def test_the_image_carries_the_selection_the_training_code_and_its_commit():
     assert "GIT_SHA=${GIT_SHA}" in dockerfile
     # docs/ stays out of the build context, except that one file
     assert dockerignore.index("!docs/eta/results/selection.json") > dockerignore.index("docs")
+
+
+def test_the_scorer_loads_the_named_model_and_writes_only_to_cassandra():
+    """#78: #77's model by its folder, the training code in training.zip, and Cassandra reached
+    the way load-cassandra reaches it (no service variables, the port set explicitly)."""
+    args, confs = _args_and_confs("job-score-eta.yaml")
+    (spec,) = _pod_specs(SCHOOL / "one-off" / "job-score-eta.yaml")
+
+    assert _after(args, "--py-files") == (
+        "local:///opt/app/spark/dist/common.zip,local:///opt/app/spark/dist/training.zip"
+    )
+    assert _after(args, "local:///opt/app/spark/jobs/score_eta.py") == "--model"
+    assert _after(args, "--model") == "$(HDFS_URI)/models/eta-vedat/v=20261212T045908Z"
+    assert "--dry-run" not in args
+    assert spec["enableServiceLinks"] is False
+    assert confs["spark.kubernetes.driverEnv.CASSANDRA_PORT"] == "9042"
+    assert confs["spark.kubernetes.driverEnv.SPARK_IMAGE"] == "$(SPARK_IMAGE)"  # in the run row
+    assert not [a for a in args if "/lake/" in a or "--output" in a]
+
+
+def test_the_eta_tables_come_from_a_schema_job_and_configmap_of_their_own():
+    """#78: the same cassandra/schema.cql as cassandra-init, under new names, by one label."""
+    folder = SCHOOL / "one-off" / "eta-schema"
+    kustomization = yaml.safe_load((folder / "kustomization.yaml").read_text())
+    job = yaml.safe_load((folder / "job.yaml").read_text())
+    one_off = yaml.safe_load((SCHOOL / "one-off" / "kustomization.yaml").read_text())
+
+    assert "eta-schema" in one_off["resources"]
+    assert kustomization["namePrefix"] == "eta-"  # never cassandra-init or cassandra-schema
+    assert kustomization["labels"] == [{"pairs": {"one-off": "eta-schema"}}]
+    cassandra = (folder / kustomization["resources"][0]).resolve()
+    assert cassandra == K8S.parents[1] / "cassandra"
+    generator = yaml.safe_load((cassandra / "kustomization.yaml").read_text())["configMapGenerator"]
+    assert generator == [{"name": "cassandra-schema", "files": ["schema.cql"]}]
+    spec = job["spec"]["template"]["spec"]
+    assert {v["name"]: v["configMap"]["name"] for v in spec["volumes"]} == {
+        "schema": "cassandra-schema"  # renamed with the prefix, to the generated ConfigMap
+    }
+    (container,) = spec["containers"]
+    assert "cqlsh cassandra 9042 -f /cql/schema.cql" in container["command"][-1]
+
+
+def test_the_scorer_and_the_schema_job_are_run_by_run_dma():
+    script = (SCHOOL / "run-dma.sh").read_text()
+
+    assert "train-eta eta-check score-eta)" in script  # SPARK_JOBS: waited for, cleaned up
+    assert "load-cassandra | train-eta | eta-check | score-eta)" in script
+    assert "  eta-schema)\n    [[ $# -eq 1 ]] || usage\n    run_schema" in script

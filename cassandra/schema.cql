@@ -62,3 +62,53 @@ DROP TABLE IF EXISTS ship_prediction_by_port_day;
 DROP TABLE IF EXISTS port_outlook_by_port_day;
 DROP TABLE IF EXISTS weather_delay_by_port;
 DROP TABLE IF EXISTS eval_metrics_by_port_day;
+
+-- The live ETA (#78): spark/jobs/score_eta.py scores the ships near the port from the live feed
+-- and writes one run at a time, the ships first and the run row last; the API's /forecast (#79)
+-- reads the newest run of a port, then that run's ships. Times are UTC.
+
+-- One row per run, newest first: when it scored, how fresh the live data was, how many ships it
+-- found per status, and which model (v=... folder and the commit it was built from) and which
+-- scorer image and commit made it.
+CREATE TABLE IF NOT EXISTS eta_runs_by_port (
+  port             text,
+  scored_at        timestamp, -- the moment scored (--at, default the start of the run)
+  data_until       timestamp, -- the newest live position read
+  ships            int,
+  heading_in       int,
+  waiting_off_port int,
+  leaving          int,
+  model_version    text,      -- the model folder, v=<UTC time>
+  model_git_sha    text,      -- the commit the model was trained with
+  scorer_git_sha   text,      -- the commit of the image that scored
+  scorer_image     text,
+  hybrid           text,      -- JSON: gate, cutoff_min, min_closing_kn
+  PRIMARY KEY ((port), scored_at)
+) WITH CLUSTERING ORDER BY (scored_at DESC);
+
+-- The ships of one run: a ship near port is heading_in (with an ETA and a range), waiting_off_port
+-- or leaving (common/eta_live.py). One partition per run, so a run is read whole.
+CREATE TABLE IF NOT EXISTS eta_ships_by_run (
+  port               text,
+  scored_at          timestamp,
+  mmsi               bigint,
+  name               text,
+  ship_type          text,
+  large              boolean,
+  destination        text,      -- esbjerg, offshore, elsewhere or none (common/destination.py)
+  position_ts        timestamp, -- the ship's last position, which was scored
+  lat                double,
+  lon                double,
+  sog                double,
+  cog                double,
+  distance_nm        double,
+  closing_speed_kn   double,
+  status             text,      -- heading_in, waiting_off_port or leaving
+  eta                timestamp, -- heading_in only: position_ts + minutes_to_arrival
+  eta_lower          timestamp, -- eta -/+ the hybrid's median validation error for that lead
+  eta_upper          timestamp,
+  minutes_to_arrival double,
+  method             text,      -- distance_speed or model: which part of the hybrid answered
+  crew_eta           timestamp, -- the last ETA the crew sent, at most 3 days old
+  PRIMARY KEY ((port, scored_at), mmsi)
+);

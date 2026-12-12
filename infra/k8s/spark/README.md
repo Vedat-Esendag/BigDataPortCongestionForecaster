@@ -39,6 +39,8 @@ lake. On the school cluster, run one with
 | `eta-data` | Job, in `one-off/` | that history box to the ETA table `/lake/curated/eta_training_history_main` (#77): `make k8s-eta-data FROM=... TO=...` |
 | `train-eta` | Job, in `one-off/` | the ETA model with the committed choices to `/models/eta-vedat` (#77), with a test check: `make k8s-eta-train` |
 | `eta-check` | Job, in `one-off/` | the same check on the original `/lake/curated/eta_training_history`, read-only, model to `/models/eta-vedat-check`: `make k8s-eta-check` |
+| `eta-schema` | Job + `eta-cassandra-schema` ConfigMap, in `one-off/eta-schema/` | the ETA tables in Cassandra from `cassandra/schema.cql` (#78): `make k8s-eta-schema` |
+| `score-eta` | Job, in `one-off/` | the ships near port from the live feed, scored with #77's model, to the ETA tables (#78): `make k8s-score-eta` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -248,6 +250,39 @@ and HDFS. On the identical table (same fingerprint), the image's run changed man
 `test.json`, while the Mac reran them exactly (the PR for #77 has the comparison). So:
 - `eta-check` vs `docs/eta/results/test.md` is the effect of the file order alone;
 - `train-eta` vs `eta-check` is the effect of the rebuilt data.
+
+### The live ETA (#78)
+
+Two Jobs, from the image. First the tables, once:
+
+```bash
+make k8s-eta-schema
+```
+
+It applies `cassandra/schema.cql` with cqlsh, like cassandra-init, but as a Job and ConfigMap of
+its own (`eta-schema`, `eta-cassandra-schema-<hash>`), so the cassandra-init resources stay as
+they are. Every statement is `IF NOT EXISTS` (or `DROP TABLE IF EXISTS` for tables that are long
+gone), so the run adds `eta_runs_by_port` and `eta_ships_by_run` and changes nothing else. Its log
+lists the tables.
+
+Then a scoring run:
+
+```bash
+make k8s-score-eta
+```
+
+```bash
+make k8s-dma-cleanup
+```
+
+`spark/jobs/score_eta.py` reads the last 8 days of the live feed (`/lake/raw/ais_position`,
+`ais_static`), loads `/models/eta-vedat/v=20261212T045908Z` (named in the Job), and scores the
+ships near port at the moment it starts. It writes the ships to `eta_ships_by_run`, then one row
+to `eta_runs_by_port` with the counts, the model folder, the commit the model was trained with
+and the image that scored. The driver's `[score-eta]` lines list every ship with its status
+(`heading_in`, `waiting_off_port`, `leaving`), and the ETA and range of the ships heading in. It
+writes nothing to HDFS. How the ships, status and range are chosen:
+`docs/eta/HOW_IT_WORKS.md`, "Live scoring".
 
 ### Why the recorders are StatefulSets
 

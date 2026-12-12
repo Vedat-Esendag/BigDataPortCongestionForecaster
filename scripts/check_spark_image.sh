@@ -61,6 +61,10 @@ docker run --rm --platform linux/amd64 --entrypoint bash "$image" -c '
     if grep -qE "^(from|import) jobs[. ]" "$job"; then
       py_files=dist/common.zip,/tmp/jobs.zip note=" (with jobs.zip, as make r1-order)"
     fi
+    # A job that runs training code (score_eta.py, #78) gets training.zip, as its school Job does.
+    if grep -qE "^(from|import) training[. ]" "$job"; then
+      py_files=dist/common.zip,dist/training.zip note=" (with training.zip)"
+    fi
     if out="$(/opt/spark/bin/spark-submit --py-files "$py_files" "$job" --help 2>&1)"; then
       echo "ok    $job --help$note"
     else

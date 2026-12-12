@@ -1,0 +1,110 @@
+# spark/jobs/score_eta.py in cluster mode (#78): scores the ships near Esbjerg from the live feed
+# (/lake/raw/ais_position and ais_static, the last 8 days) with #77's model, and writes one run to
+# the Cassandra tables eta_runs_by_port and eta_ships_by_run (cassandra/schema.cql; create them
+# first with make k8s-eta-schema). The model folder is named explicitly, so a newer model under
+# /models/eta-vedat changes nothing until this file does. It writes nothing to HDFS.
+# Run it with
+#   make k8s-score-eta
+# which waits and prints the driver's [score-eta] lines (one per ship), then
+#   make k8s-dma-cleanup
+#
+# Service links are off and CASSANDRA_PORT is set explicitly, as in load-cassandra: otherwise the
+# `cassandra` Service gives the driver CASSANDRA_PORT=tcp://<ip>:9042. An explicit variable wins
+# over a service one, so no pod template is needed here.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: score-eta
+  labels:
+    one-off: score-eta
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        spark-job: score-eta
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - score-eta
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.kubernetes.driverEnv.SPARK_IMAGE=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_CONTACT_POINTS=cassandra
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_PORT=9042
+            - --conf
+            - spark.kubernetes.driverEnv.CASSANDRA_KEYSPACE=portcongestion
+            - --conf
+            - spark.driver.memory=1g
+            - --conf
+            - spark.executor.memory=1g
+            - --conf
+            - spark.executor.memoryOverhead=1g # as clean-dma (#32)
+            - --conf
+            - spark.executor.instances=2
+            - --conf
+            - spark.executor.cores=2
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.kubernetes.executor.limit.cores=2
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=score-eta
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=score-eta
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip,local:///opt/app/spark/dist/training.zip
+            - local:///opt/app/spark/jobs/score_eta.py
+            - --model
+            - $(HDFS_URI)/models/eta-vedat/v=20261212T045908Z
+          env:
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
