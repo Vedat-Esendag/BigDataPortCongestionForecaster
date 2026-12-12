@@ -1,0 +1,18 @@
+# The ETA tables (#78) on school, without touching what cassandra-init owns: a Job of its own
+# (eta-schema) applies the same cassandra/schema.cql, mounted from a ConfigMap of its own
+# (eta-cassandra-schema-<hash>), both new and labelled one-off=eta-schema. Every statement in the
+# file is IF NOT EXISTS / IF EXISTS, so it creates the two new tables and changes nothing else.
+# Applied with the other one-off Jobs' settings from ../kustomization.yaml, by
+#   make k8s-eta-schema
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namePrefix: eta-
+
+labels:
+  - pairs:
+      one-off: eta-schema
+
+resources:
+  - ../../../../../../cassandra # the schema ConfigMap, built from cassandra/schema.cql
+  - job.yaml

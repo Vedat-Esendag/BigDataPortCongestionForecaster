@@ -20,7 +20,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
-	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check \
+	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-schema k8s-score-eta \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -111,6 +111,13 @@ k8s-eta-train: ## Train the ETA model with docs/eta/results/selection.json into 
 
 k8s-eta-check: ## The same test check on the original eta_training_history (read-only), model to /models/eta-vedat-check
 	infra/k8s/spark/school/run-dma.sh eta-check
+
+# The live ETA on school (#78): the two tables first, once, then one scoring run with #77's model.
+k8s-eta-schema: ## Create the ETA tables in Cassandra (eta_runs_by_port, eta_ships_by_run) from cassandra/schema.cql, wait
+	infra/k8s/spark/school/run-dma.sh eta-schema
+
+k8s-score-eta: ## Score the ships near port from the live feed into the ETA tables, wait, check the driver
+	infra/k8s/spark/school/run-dma.sh score-eta
 
 k8s-spark-result: ## Fail unless a one-off Spark job's newest driver exited 0: make k8s-spark-result JOB=visits
 	infra/k8s/spark/school/run-dma.sh result "$(JOB)"

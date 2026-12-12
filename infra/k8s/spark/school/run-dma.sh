@@ -10,6 +10,8 @@
 #   run-dma.sh eta-data   FROM TO   that history box -> /lake/curated/eta_training_history_main (waits)
 #   run-dma.sh train-eta            that table -> /models/eta-vedat, with the test check (waits)
 #   run-dma.sh eta-check            the same check on the original table (read-only) (waits)
+#   run-dma.sh eta-schema           the ETA tables in Cassandra, from cassandra/schema.cql (waits)
+#   run-dma.sh score-eta            score the ships near port from the live feed -> Cassandra (waits)
 #   run-dma.sh result JOB           exit 1 unless JOB's newest Spark driver pod exited 0
 #   run-dma.sh cleanup              save the finished drivers' logs, delete them and their claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
@@ -26,12 +28,12 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,17p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,19p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
 # The cluster-mode Spark jobs, which this script waits for and checks by their driver.
-SPARK_JOBS=(clean-dma visits load-cassandra clean-dma-history eta-data train-eta eta-check)
+SPARK_JOBS=(clean-dma visits load-cassandra clean-dma-history eta-data train-eta eta-check score-eta)
 
 is_spark() {
   [[ " ${SPARK_JOBS[*]} " == *" $1 "* ]]
@@ -147,8 +149,8 @@ run() {
   fi
 }
 
-# load-cassandra, train-eta and eta-check take no days. load-cassandra's pod template ConfigMap
-# goes with it, so each is applied from the kustomization by its label.
+# load-cassandra, train-eta, eta-check and score-eta take no days. load-cassandra's pod template
+# ConfigMap goes with it, so each is applied from the kustomization by its label.
 run_whole() {
   local job="$1"
   connect
@@ -157,6 +159,22 @@ run_whole() {
   kubectl -n "$NAMESPACE" apply -k "$ONE_OFF" -l "one-off=$job"
   echo "Started $job."
   wait_driver "$job"
+}
+
+# The ETA tables (#78): a cqlsh Job and its own schema ConfigMap, applied by their label. Not a
+# Spark job: it is done when the Job is, and its log lists the tables.
+run_schema() {
+  local job=eta-schema
+  connect
+  replace_finished "$job"
+  kubectl -n "$NAMESPACE" apply -k "$ONE_OFF" -l "one-off=$job"
+  echo "Started $job; waiting for it to finish."
+  if ! kubectl -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=900s; then
+    kubectl -n "$NAMESPACE" logs "job/$job" | tail -n 20 >&2 || true
+    fail "$job did not complete."
+  fi
+  kubectl -n "$NAMESPACE" logs "job/$job"
+  echo "OK: $job complete."
 }
 
 no_driver_left() {
@@ -266,9 +284,13 @@ case "${1:-}" in
     [[ $# -eq 3 ]] || usage
     run "$@"
     ;;
-  load-cassandra | train-eta | eta-check)
+  load-cassandra | train-eta | eta-check | score-eta)
     [[ $# -eq 1 ]] || usage
     run_whole "$1"
+    ;;
+  eta-schema)
+    [[ $# -eq 1 ]] || usage
+    run_schema
     ;;
   result)
     [[ $# -eq 2 ]] || usage

@@ -100,6 +100,7 @@ jobs:
             ls -l /opt/app/spark/training/train_eta.py /opt/app/spark/training/train_congestion.py \
               /opt/app/spark/jobs/build_eta_dataset.py /opt/app/spark/jobs/build_congestion_dataset.py \
               /opt/app/spark/training/evaluate_eta.py /opt/app/spark/dist/training.zip \
+              /opt/app/spark/jobs/score_eta.py /opt/app/spark/common/eta_live.py /opt/app/spark/common/live.py \
               /opt/app/docs/eta/results/selection.json
           '
           # A model saved by a job in this image records GIT_SHA (#77): it must be this commit.

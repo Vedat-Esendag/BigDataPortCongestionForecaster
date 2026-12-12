@@ -1,0 +1,60 @@
+# cqlsh runs cassandra/schema.cql once, as cassandra-init does (infra/k8s/base/cassandra/
+# schema-job.yaml), then lists the tables. The name gets the prefix eta- (kustomization.yaml).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: schema
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cassandra-init # not the `cassandra` Service's pods
+        app.kubernetes.io/component: schema
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # `cassandra` in the image
+        runAsGroup: 999
+      containers:
+        - name: cqlsh
+          image: cassandra:5.0.9 # the same image as the database, only for its cqlsh client
+          command:
+            - bash
+            - -c
+            - |
+              set -euo pipefail
+              until cqlsh cassandra 9042 -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1; do
+                echo "Waiting for Cassandra at cassandra:9042..."
+                sleep 5
+              done
+              cqlsh cassandra 9042 -f /cql/schema.cql
+              echo "Done. The keyspace now contains:"
+              cqlsh cassandra 9042 -e 'DESCRIBE KEYSPACE portcongestion' | grep -E '^CREATE (KEYSPACE|TABLE)'
+          env:
+            - name: HOME # cqlsh writes a history file to ~/.cassandra
+              value: /tmp
+          volumeMounts:
+            - name: schema
+              mountPath: /cql
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: schema
+          configMap:
+            name: cassandra-schema # becomes eta-cassandra-schema-<hash>

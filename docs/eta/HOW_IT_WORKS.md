@@ -129,3 +129,30 @@ rebuilt there from main's code, with `--other-input`:
 
 That run is a check against `docs/eta/results/test.md`, not a new scoring: nothing in
 `docs/eta/results` changes. Details: `infra/k8s/spark/README.md`, "The ETA model".
+
+## Live scoring (#78)
+
+`spark/jobs/score_eta.py` asks the trained model about the ships near Esbjerg now, from the live
+feed, and writes the answer to Cassandra for the API (`/forecast`, #79).
+
+- **Which ships.** Each ship whose last position is from the last 30 minutes and outside the
+  harbour zone. A ship whose last position is inside has arrived (or is in port). Harbour craft
+  are left out, as in training.
+- **The same features.** The live rows are put in the layout of the cleaned DMA rows
+  (`common/live.py`, adapted from PR #65), and the features come from the functions that built
+  the training table (`common/eta_dataset.py`): the snapshot is the ship's last position.
+- **Status.** A ship closing on the port at 2 kn or more (the hybrid's own "heading in" test) is
+  `heading_in` and gets an ETA. One moving away at 2 kn or more is `leaving`. Anything else is
+  `waiting_off_port`: it is near, but not coming in now, so no ETA is given.
+- **ETA.** The committed hybrid, read from the model's metadata: distance ÷ speed under the chosen
+  cutoff for a ship heading in, else the model. `method` says which answered.
+- **Range.** The ETA minus and plus the hybrid's median error on the validation split for the
+  same band of minutes (`selection.json`, `validation_bands`). Half of the validation snapshots
+  in a band were off by less than that, so it is a typical error, not a 95 % interval. The band
+  is picked by the predicted minutes, because the true ones are unknown.
+
+The live feed sees ships only close to the coast (PR #65 measured how far, with
+`live_reach.py`), much closer than the history box the model learned from. So live, a ship gets
+its ETA late, and most ETAs come from the distance ÷ speed part of the hybrid.
+
+Run on school: `infra/k8s/spark/README.md`, "The live ETA".

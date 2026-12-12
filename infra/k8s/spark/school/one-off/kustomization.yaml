@@ -3,7 +3,8 @@
 # cleaned days (week-count), the visits job (#20), the Cassandra load (#21), the history-box
 # download (dma-history, #84), and the ETA chain (#77): the history box rebuilt from main
 # (clean-dma-history), the ETA table (eta-data), the ETA model trained with the committed choices
-# (train-eta), and the same check on the original table (eta-check).
+# (train-eta), and the same check on the original table (eta-check); and the live ETA (#78): the
+# two ETA tables in Cassandra (eta-schema) and one scoring run from the live feed (score-eta).
 # Kept out of ../ on purpose, so deploying ../ never runs them (send-fixtures would put test rows
 # into the real ais.position and ais.static topics). Apply one at a time, by hand:
 #   kubectl apply -k infra/k8s/spark/school/one-off -l one-off=<name>
@@ -11,7 +12,8 @@
 # k8s-dma-load / k8s-dma-clean / k8s-week-count / k8s-visits / k8s-dma-history FROM=... TO=...
 # (run-dma.sh), and load-cassandra:
 # make k8s-load-cassandra; and the ETA chain: make k8s-dma-clean-history / k8s-eta-data
-# FROM=... TO=..., then make k8s-eta-train and make k8s-eta-check.
+# FROM=... TO=..., then make k8s-eta-train and make k8s-eta-check; and make k8s-eta-schema,
+# make k8s-score-eta.
 # Needs the settings ConfigMaps from ../. How to use: ../../README.md.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -40,6 +42,8 @@ resources:
   - job-eta-data.yaml
   - job-train-eta.yaml
   - job-eta-check.yaml
+  - job-score-eta.yaml
+  - eta-schema # its own ConfigMap of cassandra/schema.cql and a cqlsh Job, eta-schema
 
 # The driver pod template of load-cassandra (no service links). Labelled like its Job, so
 # `-l one-off=load-cassandra` applies the two together; the hash in its name changes with the file.
@@ -104,5 +108,10 @@ replacements:
       - select:
           kind: Job
           name: eta-check
+        fieldPaths:
+          - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
+      - select:
+          kind: Job
+          name: score-eta
         fieldPaths:
           - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
