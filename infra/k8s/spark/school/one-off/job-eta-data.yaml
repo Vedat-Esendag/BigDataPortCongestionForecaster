@@ -1,17 +1,27 @@
-# spark/jobs/build_eta_dataset.py in cluster mode (#77): the ETA snapshot table from the history
-# box rebuilt by clean-dma-history (source=dma_history_main) with the visits of the port box
-# (source=dma), the way the table of the committed ETA results was built (PR #65's forecast
-# Job: --source dma_history --visits-source dma), into a NEW folder,
-# /lake/curated/eta_training_history_main. The existing eta_training* tables are never touched.
+# spark/jobs/build_eta_dataset.py in cluster mode (#77, #96): the ETA snapshot table into
+# /lake/curated/eta_training_history_main, a folder only this chain uses (the older eta_training*
+# tables are never touched). Each day is read from the one source whose day range covers it (#96):
+#   positions  2025-12-01..2026-07-31 source=dma_history       (the dma-history Job, #84)
+#              2026-08-01..2026-11-27 source=dma_history_main  (rebuilt by clean-dma-history, #77)
+#   visits     2025-12-01..2026-07-31 source=dma_history       (no port box exists for these days)
+#              2026-08-01..2026-11-27 source=dma               (the port box's visits, as the table
+#                                                               of the committed results, PR #65)
+# so the old Aug-Nov extract that source=dma_history still holds is never read. A day asked for
+# that its source lacks stops the Job; the margin days before 2025-12-01 are only reported.
+# The 3 days before 2026-08-01 now come from source=dma_history: a rebuild of Aug-Nov alone gives
+# early-August arrivals their late-July snapshots, so its rows differ from #77's table.
 # Don't apply this file directly and don't edit the days in it: run
-#   make k8s-eta-data FROM=2026-08-01 TO=2026-11-27
-# (the arrival days of config/eta_eval.yaml; run-dma.sh sets DMA_FROM / DMA_TO), then
-#   make k8s-dma-cleanup
+#   make k8s-eta-data FROM=2026-08-01 TO=2026-11-27        (the arrival days of config/eta_eval.yaml)
+#   make k8s-eta-data FROM=2025-12-01 TO=2026-11-27        (the full year; months are replaced
+#                                                            one by one, others stay)
+# (run-dma.sh sets DMA_FROM / DMA_TO), then make k8s-dma-cleanup.
 #
 # Sizes: the job reads every history-box row of the days and the 3 days before them (6.4 GB of
-# Parquet for the 119 days), keeps the rows of the ships that arrive and thins them to one per
-# ship and minute; PR #65's Job ran it in local mode with a 12g driver. Here 2 executors with a 2g
-# heap each and the shuffle on /spark-local; the table itself is small (6 MB).
+# Parquet for the 119 Aug-Nov days, about 3x that for the year), keeps the rows of the ships that
+# arrive and thins them to one per ship and minute; PR #65's Job ran Aug-Nov in local mode with a
+# 12g driver. 2 executors with a 2g heap hit 3 out-of-memory retries on Aug-Nov, so (#96): 3
+# executors with a 6g heap and 2g overhead each, a 4g driver, and the shuffle on /spark-local.
+# The node has hundreds of GiB free; the table itself is small (6 MB for Aug-Nov).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -21,7 +31,7 @@ metadata:
 spec:
   backoffLimit: 0 # a failed submit must not start more drivers
   ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
-  activeDeadlineSeconds: 7200
+  activeDeadlineSeconds: 21600 # 6 h: Aug-Nov took 37 min; the year is about 3x the rows
   template:
     metadata:
       labels:
@@ -45,13 +55,13 @@ spec:
             - --conf
             - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
             - --conf
-            - spark.driver.memory=2g
+            - spark.driver.memory=4g
             - --conf
-            - spark.executor.memory=2g
+            - spark.executor.memory=6g
             - --conf
-            - spark.executor.memoryOverhead=1g # as clean-dma (#32)
+            - spark.executor.memoryOverhead=2g
             - --conf
-            - spark.executor.instances=2
+            - spark.executor.instances=3
             - --conf
             - spark.executor.cores=2
             - --conf
@@ -69,10 +79,14 @@ spec:
             - --py-files
             - local:///opt/app/spark/dist/common.zip
             - local:///opt/app/spark/jobs/build_eta_dataset.py
-            - --source
-            - dma_history_main
-            - --visits-source
-            - dma
+            - --source-range
+            - dma_history:2025-12-01:2026-07-31
+            - --source-range
+            - dma_history_main:2026-08-01:2026-11-27
+            - --visits-source-range
+            - dma_history:2025-12-01:2026-07-31
+            - --visits-source-range
+            - dma:2026-08-01:2026-11-27
             - --from
             - $(DMA_FROM)
             - --to

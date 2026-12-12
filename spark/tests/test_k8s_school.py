@@ -283,10 +283,13 @@ def test_the_eta_chain_writes_only_new_folders():
     train, _ = _args_and_confs("job-train-eta.yaml")
 
     assert (_after(clean, "--box"), _after(clean, "--source")) == ("history", "dma_history_main")
-    assert (_after(data, "--source"), _after(data, "--visits-source")) == (
-        "dma_history_main",
-        "dma",  # the port box's visits, as the table of the committed results
-    )
+    # #96: every day from one source; Aug-Nov as the table of the committed results (the rebuilt
+    # history box, the port box's visits), never the old Aug-Nov extract in source=dma_history
+    ranges = [a for i, a in enumerate(data[1:]) if data[i] == "--source-range"]
+    visit_ranges = [a for i, a in enumerate(data[1:]) if data[i] == "--visits-source-range"]
+    assert ranges == ["dma_history:2025-12-01:2026-07-31", "dma_history_main:2026-08-01:2026-11-27"]
+    assert visit_ranges == ["dma_history:2025-12-01:2026-07-31", "dma:2026-08-01:2026-11-27"]
+    assert "--source" not in data and "--visits-source" not in data
     table = "$(HDFS_URI)/lake/curated/eta_training_history_main"
     assert _after(data, "--output") == table
     assert _after(train, "--input") == table
