@@ -588,6 +588,78 @@ def test_job_keeps_only_the_rows_of_ships_that_arrive(spark):
     assert kept.columns == ["mmsi", "n"]
 
 
+def _lake(spark: SparkSession, base: Path, source: str, days_and_ships: dict[str, str]) -> None:
+    """One row per day in <base>/source=<source>/day=<day>, its mmsi naming where it came from."""
+    rows = [(ship, day) for day, ship in days_and_ships.items()]
+    spark.createDataFrame(rows, "mmsi string, day string").write.mode("append").partitionBy(
+        "day"
+    ).parquet(str(base / f"source={source}"))
+
+
+def test_two_sources_each_give_their_own_days_and_no_day_twice(spark, tmp_path: Path):
+    """#96: Dec 2025-Jul 2026 from source=dma_history, Aug-Nov 2026 from the rebuilt
+    source=dma_history_main. dma_history still holds the old Aug-Nov extract; its range leaves
+    those days out, so a day in both folders is read once, from the source whose range has it."""
+    from jobs import build_eta_dataset as job
+
+    _lake(spark, tmp_path, "dma_history", {"2026-07-31": "jul", "2026-08-01": "old aug"})
+    _lake(spark, tmp_path, "dma_history_main", {"2026-08-01": "rebuilt aug"})
+    ranges = [
+        job.source_range("dma_history:2025-12-01:2026-07-31"),
+        job.source_range("dma_history_main:2026-08-01:2026-11-27"),
+    ]
+    plan = job.days_by_source(ranges, ["2026-07-31", "2026-08-01"])
+    assert plan == {"dma_history": ["2026-07-31"], "dma_history_main": ["2026-08-01"]}
+
+    rows = job.read_sources(spark, plan, lambda s: str(tmp_path / f"source={s}"))
+    got = sorted((r.day, r.mmsi) for r in rows.select("day", "mmsi").collect())
+    assert got == [("2026-07-31", "jul"), ("2026-08-01", "rebuilt aug")]
+
+
+def test_source_ranges_that_overlap_are_refused():
+    from jobs import build_eta_dataset as job
+
+    ranges = [
+        job.source_range("dma_history:2025-12-01:2026-08-01"),
+        job.source_range("dma_history_main:2026-08-01:2026-11-27"),
+    ]
+    with pytest.raises(ValueError, match="2026-08-01"):
+        job.days_by_source(ranges, ["2026-08-01"])
+
+
+@pytest.mark.parametrize(
+    "bad", ["dma_history", "dma_history:2026-08-01", "../x:2026-08-01:2026-08-02",
+            "dma:2026-08-02:2026-08-01", "dma:2026-8-1:2026-08-02"],
+)  # fmt: skip
+def test_a_source_range_is_name_first_day_last_day(bad):
+    import argparse
+
+    from jobs import build_eta_dataset as job
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        job.source_range(bad)
+
+
+def test_a_day_no_source_has_is_reported_not_skipped(spark, tmp_path: Path):
+    """A day that no range covers, or whose folder its source lacks, is named: missing in the
+    days asked for stops the job; missing among the margin days before them is only reported."""
+    from jobs import build_eta_dataset as job
+
+    _lake(spark, tmp_path, "dma_history", {"2025-12-01": "a", "2025-12-03": "c"})
+    ranges = [job.source_range("dma_history:2025-12-01:2026-07-31")]
+    read_days = ["2025-11-30", "2025-12-01", "2025-12-02", "2025-12-03"]  # 11-30 is a margin day
+
+    plan = job.days_by_source(ranges, read_days)
+    assert plan[None] == ["2025-11-30"]
+    gaps = job.missing_days(spark, plan, lambda s: str(tmp_path / f"source={s}"))
+    assert gaps == ["2025-11-30", "2025-12-02"]
+
+    asked = ["2025-12-01", "2025-12-02", "2025-12-03"]
+    with pytest.raises(SystemExit, match="2025-12-02"):
+        job.check_days(gaps, asked, "positions")
+    job.check_days(gaps, ["2025-12-01", "2025-12-03"], "positions")  # 11-30, 12-02: margin only
+
+
 def _order_test_table(spark: SparkSession, rows: int = 20_000):
     """`rows` snapshots of 500 ships with continuous features. Above 10,000 rows GBT samples the
     rows it takes its split candidates from (maxBins^2 or 10,000 rows, whichever is larger), so
