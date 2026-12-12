@@ -28,13 +28,14 @@ images:
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
     newTag: dede587
   # The visits API and the dashboard (#26). The API is newer than the dede587 images (that one
-  # is the old Redis API). The dashboard is 65a2f02: nginx with 2 workers, not one per CPU.
+  # is the old Redis API). The dashboard is a5096d6 (#62 polish, #69; before it 65a2f02): nginx
+  # with 2 workers, not one per CPU.
   - name: pf/api
     newName: ghcr.io/vedat-esendag/pf/api
     newTag: 87d8276
   - name: pf/dashboard
     newName: ghcr.io/vedat-esendag/pf/dashboard
-    newTag: 65a2f02
+    newTag: a5096d6
 
 # Storage class for every volume claim. hostpath-custom is the cluster's default today
 # (cluster/cluster_setup.md), so this only makes the choice explicit. The base leaves it out so
