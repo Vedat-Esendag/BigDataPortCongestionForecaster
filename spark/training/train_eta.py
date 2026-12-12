@@ -114,6 +114,28 @@ def baseline(df_col: str = "distance_speed_minutes") -> Column:
     return F.least(F.coalesce(F.col(df_col), cap), cap)
 
 
+# The row key of the training table, and how many partitions every fit reads (#95).
+FIT_ORDER_KEY = ("mmsi", "arrival", "snapshot_ts")
+FIT_PARTITIONS = 8
+
+
+def in_fit_order(df: DataFrame) -> DataFrame:
+    """The same rows in partitions and an order that depend on the data alone (#95).
+
+    GBT draws the rows it takes its split candidates from per partition, and the Imputer's median
+    sketch also follows the partitions. Read as it comes, the order follows how the table's files
+    are listed (a Mac folder, a Linux folder or HDFS each list them differently), so the same rows
+    gave different models. Hash partitioning on the row key puts every row in a fixed partition
+    whatever the input layout; sorting each partition by the key, then by a hash of the whole row
+    for rows that share a key, fixes the order inside it.
+    """
+    key = [c for c in FIT_ORDER_KEY if c in df.columns]
+    whole_row = F.xxhash64(*[F.col(f"`{c}`") for c in df.columns])
+    return df.repartition(FIT_PARTITIONS, *(key or [whole_row])).sortWithinPartitions(
+        *key, whole_row
+    )
+
+
 def _check_target(target: str, label: str) -> None:
     if target not in TARGETS:
         raise ValueError(f"target must be one of {TARGETS}")
@@ -133,7 +155,8 @@ def fit_model(
     loss: str = "squared",
     weighted: bool = False,
 ) -> PipelineModel:
-    """Index the text features, impute the numbers, assemble, and fit a GBTRegressor.
+    """Index the text features, impute the numbers, assemble, and fit a GBTRegressor, on the rows
+    put in_fit_order() first, so the same rows give the same model wherever they are read.
 
     With target "residual" the trees learn label - baseline(); predict() adds it back, so callers
     always get minutes. With `weighted`, a snapshot weighs lead_weight(): the many far-out
@@ -170,7 +193,7 @@ def fit_model(
     prepared = prepared.withColumn(_TARGET_COL, goal.cast("double"))
     if weighted:
         prepared = prepared.withColumn(_WEIGHT_COL, lead_weight())
-    return Pipeline(stages=stages).fit(prepared)
+    return Pipeline(stages=stages).fit(in_fit_order(prepared))
 
 
 def lead_weight() -> Column:

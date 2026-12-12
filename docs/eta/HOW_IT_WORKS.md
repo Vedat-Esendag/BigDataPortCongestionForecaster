@@ -111,6 +111,15 @@ Files:
 - [`results/backtest.md`](results/backtest.md): the rolling-origin folds and all folds together.
 - `results/*.json`: the same, for machines, including the final model's metadata.
 
+**Row order and the committed results (#95).** Every fit now first puts its rows in an order
+that depends on the data alone (`train_eta.in_fit_order`: hash-partitioned on mmsi, arrival and
+snapshot time, then sorted), so the same table gives the same model on a Mac, in the image and on
+HDFS. The files in `results/` were made before that change, from the row order of one Mac
+folder, and are kept as they are: rerunning `eta-select` or `eta-test` with today's code gives a
+different model and slightly different numbers. On the same table, four runs in different
+layouts put the hybrid's median between 153 and 166 minutes over all test snapshots (#95). The
+baselines don't depend on the fit and don't move.
+
 ## How to run it
 
 ```bash
