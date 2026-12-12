@@ -9,6 +9,10 @@ dependencies = [
     "pyyaml>=6.0",
     # pyspark.ml (MLlib) needs NumPy. Same version as the image (spark/Dockerfile NUMPY_VERSION).
     "numpy==2.2.6",
+    # jobs/load_cassandra.py and jobs/score_eta.py write to Cassandra from the driver. Same
+    # version as the image (spark/Dockerfile) and services/api/uv.lock, so a run on a laptop
+    # against the compose Cassandra uses the client school uses.
+    "cassandra-driver==3.30.1",
 ]
 
 [dependency-groups]
