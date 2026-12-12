@@ -15,10 +15,10 @@ differently live:
     ETA        the committed hybrid (docs/eta/results/selection.json, stored in the model's
                metadata): distance / speed when that says under cutoff_min and the ship is heading
                in, else the model. Counted from the position, like the snapshots it learned from.
-    range      the ETA plus and minus the hybrid's median error on the validation split for that
-               lead (selection.json validation_bands): about half of the validation snapshots
-               were off by less. The band is picked by the predicted minutes, not the true ones,
-               which are unknown live.
+    typical error  the hybrid's median error on the validation split for that lead, in minutes
+               (selection.json validation_bands): about half of the validation snapshots were
+               off by less. It is a typical error, never a confidence interval. The band is
+               picked by the predicted minutes, not the true ones, which are unknown live.
 
 The live feed (aisstream) sees ships only close to the coast, far less than the history box the
 model was trained on (docs/eta/HOW_IT_WORKS.md, "Live scoring"), so live a ship gets its ETA late.
@@ -61,8 +61,7 @@ SHIP_COLUMNS = [
     "closing_speed_kn",
     "status",
     "eta",
-    "eta_lower",
-    "eta_upper",
+    "typical_error_min",
     "minutes_to_arrival",
     "method",
     "crew_eta",
@@ -190,18 +189,3 @@ def typical_error(minutes: float, edges: Sequence[float], errors: Sequence[float
     """The typical error of the band the predicted minutes fall in (below 0: the first band)."""
     i = max(bisect.bisect_right(list(edges), minutes) - 1, 0)
     return errors[i]
-
-
-def eta_range(
-    position_ts: datetime, minutes: float, error: float
-) -> tuple[datetime, datetime, datetime]:
-    """(eta, lower, upper): position + minutes, and that minus and plus the typical error.
-
-    The lower end is never before the position itself.
-    """
-    lower = max(minutes - error, 0.0)
-    return (
-        position_ts + timedelta(minutes=minutes),
-        position_ts + timedelta(minutes=lower),
-        position_ts + timedelta(minutes=minutes + error),
-    )

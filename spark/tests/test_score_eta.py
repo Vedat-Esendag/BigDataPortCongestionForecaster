@@ -207,7 +207,7 @@ def test_departure_eta_and_baselines_come_from_the_training_code(spark):
     assert {*eta.NUMERIC_FEATURES, "type", "nav"} <= set(ship.asDict())
 
 
-# ------------------------------------------------------------------ status and range
+# ------------------------------------------------------------------ status and typical error
 @pytest.mark.parametrize(
     ("closing", "state"),
     [(2.0, L.HEADING_IN), (11.0, L.HEADING_IN), (1.9, L.WAITING), (None, L.WAITING),
@@ -217,15 +217,13 @@ def test_status_follows_the_hybrid_gate(closing, state):
     assert L.status(closing, 2.0) == state
 
 
-def test_the_range_is_the_hybrids_validation_error_for_the_predicted_lead():
+def test_the_typical_error_is_the_hybrids_validation_error_for_the_predicted_lead():
     errors = L.typical_errors(SELECTION, EDGES)
 
     assert errors == [5.0, 4.6, 12.0, 45.0, 90.0, 200.0, 300.0]
     assert [L.typical_error(m, EDGES, errors) for m in (-3, 0, 29.9, 30, 200, 5000)] == [
         5.0, 5.0, 5.0, 4.6, 45.0, 300.0,
     ]  # fmt: skip
-    eta_at, lower, upper = L.eta_range(T, 20.0, 45.0)
-    assert (eta_at, lower, upper) == (T + timedelta(minutes=20), T, T + timedelta(minutes=65))
 
 
 def test_bands_that_do_not_match_the_edges_are_refused():
@@ -290,12 +288,9 @@ def test_the_hybrid_answers_near_ships_heading_in_by_distance_and_the_rest_by_th
     assert [s["status"] for s in out.values()] == [L.HEADING_IN, L.HEADING_IN, L.WAITING, L.LEAVING]
     near = out[1]
     assert near["eta"] == T + timedelta(minutes=25)
-    assert (near["eta_lower"], near["eta_upper"]) == (
-        T + timedelta(minutes=25 - 4.6),
-        T + timedelta(minutes=25 + 4.6),
-    )
+    assert near["typical_error_min"] == 4.6  # the 30-60 band: the 30 minutes predicted
     assert (near["method"], near["minutes_to_arrival"]) == (L.DISTANCE_SPEED, 30.0)
-    no_eta = ("eta", "eta_lower", "eta_upper", "method")
+    no_eta = ("eta", "typical_error_min", "method")
     assert all(out[m][c] is None for m in (3, 4) for c in no_eta)
 
 

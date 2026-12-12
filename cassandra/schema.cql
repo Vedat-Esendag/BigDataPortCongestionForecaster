@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS eta_runs_by_port (
   PRIMARY KEY ((port), scored_at)
 ) WITH CLUSTERING ORDER BY (scored_at DESC);
 
--- The ships of one run: a ship near port is heading_in (with an ETA and a range), waiting_off_port
+-- The ships of one run: a ship near port is heading_in (with an ETA and its typical error), waiting_off_port
 -- or leaving (common/eta_live.py). One partition per run, so a run is read whole.
 CREATE TABLE IF NOT EXISTS eta_ships_by_run (
   port               text,
@@ -105,8 +105,8 @@ CREATE TABLE IF NOT EXISTS eta_ships_by_run (
   closing_speed_kn   double,
   status             text,      -- heading_in, waiting_off_port or leaving
   eta                timestamp, -- heading_in only: position_ts + minutes_to_arrival
-  eta_lower          timestamp, -- eta -/+ the hybrid's median validation error for that lead
-  eta_upper          timestamp,
+  typical_error_min  double,    -- the hybrid's median validation error for that lead, in minutes:
+                                -- a typical error, not a confidence interval
   minutes_to_arrival double,
   method             text,      -- distance_speed or model: which part of the hybrid answered
   crew_eta           timestamp, -- the last ETA the crew sent, at most 3 days old
