@@ -225,10 +225,14 @@ Run `make k8s-dma-cleanup` after each (it covers these drivers too).
   Not to be confused with `dma-history` (#84), which downloads new days into
   `source=dma_history` and deletes their landing files. It skips 1 Aug to 27 Nov, which already
   have a load log, so their landing CSVs, which this Job reads, stay.
-- `eta-data`: `spark/jobs/build_eta_dataset.py --source dma_history_main --visits-source dma`,
-  the way the table of the committed ETA results was built, into
-  `/lake/curated/eta_training_history_main`. The days are the arrival days of
-  `config/eta_eval.yaml`.
+- `eta-data`: `spark/jobs/build_eta_dataset.py` into `/lake/curated/eta_training_history_main`.
+  Each day comes from the one source whose day range covers it (#96): positions from
+  `dma_history` for 1 Dec 2025 to 31 Jul 2026 and from `dma_history_main` for 1 Aug to 27 Nov,
+  visits from `dma_history` and from the port box `dma` for the same two ranges. Aug-Nov is read
+  the way the table of the committed ETA results was built, and the old Aug-Nov extract in
+  `source=dma_history` is never read. `FROM=2026-08-01 TO=2026-11-27` gives the arrival days of
+  `config/eta_eval.yaml`; `FROM=2025-12-01 TO=2026-11-27` gives the full year (3 executors with
+  6g each, up to 6 h). A day asked for that its source lacks stops the Job.
 - `train-eta`: `spark/training/evaluate_eta.py test --other-input`. It applies
   `docs/eta/results/selection.json` (copied into the image) unchanged: no tuning. It trains on
   every arrival before the test split, as the harness does, and saves to
