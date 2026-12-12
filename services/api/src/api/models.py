@@ -3,6 +3,9 @@
 `Visit` has the columns of the visits table, in the same order: `VISITS_SCHEMA` in
 spark/common/visits.py, described in docs/spark-milestones.md (V1). Both stores (the fixture
 file and Cassandra) give rows with these columns, so the same model reads both.
+
+`ShipForecast` has the columns of eta_ships_by_run (cassandra/schema.cql, written by
+spark/jobs/score_eta.py, #78), after the time and model of the run it belongs to.
 """
 
 from __future__ import annotations
@@ -62,3 +65,54 @@ class MovementBucket(BaseModel):
     bucket: str
     arrivals: QualityCounts
     departures: QualityCounts
+
+
+ForecastStatus = Literal["heading_in", "waiting_off_port", "leaving"]
+# The order /forecast lists them in: the ships coming in first.
+FORECAST_STATUSES: tuple[ForecastStatus, ...] = ("heading_in", "waiting_off_port", "leaving")
+
+
+class ShipForecast(BaseModel):
+    """One ship near port in the newest scoring run (#78): its row of eta_ships_by_run, with the
+    run's time and model from eta_runs_by_port.
+
+    heading_in: closing on the port at the hybrid's min_closing_kn or more; it has an ETA.
+    waiting_off_port: near, but not coming in now (at the anchorage, drifting); no ETA.
+    leaving: moving away at least that fast; no ETA.
+    """
+
+    # The run (eta_runs_by_port)
+    port: str
+    scored_at: datetime
+    # The newest live position the run saw.
+    data_until: datetime | None
+    # The model folder, v=<UTC time it was trained>, and the commit its code came from.
+    model_version: str
+    model_git_sha: str | None
+    # The ship (eta_ships_by_run), in the table's column order
+    mmsi: int
+    name: str | None
+    ship_type: str | None
+    large: bool | None
+    # esbjerg, offshore, elsewhere or none (spark/common/destination.py)
+    destination: str | None
+    # The ship's last position, which was scored.
+    position_ts: datetime
+    lat: float
+    lon: float
+    sog: float | None
+    cog: float | None
+    distance_nm: float
+    closing_speed_kn: float | None
+    status: ForecastStatus
+    # heading_in only: position_ts + minutes_to_arrival.
+    eta: datetime | None
+    # heading_in only: the hybrid's median error on the validation split for this lead, in
+    # minutes. About half of the validation snapshots were off by less. A typical error, never a
+    # confidence interval.
+    typical_error_min: float | None
+    minutes_to_arrival: float | None
+    # heading_in only: which part of the hybrid answered, distance_speed or model.
+    method: Literal["distance_speed", "model"] | None
+    # The last ETA the crew sent, if sent in the last 3 days.
+    crew_eta: datetime | None
