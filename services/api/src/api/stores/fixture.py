@@ -1,7 +1,13 @@
-"""Visits from a JSON file: a list of rows with the columns of the visits table.
+"""Visits and the live forecast from JSON files, read once, at startup.
 
-The file is read once, at startup. A row that doesn't fit the Visit model is skipped and counted
-(api_invalid_documents_total), like a broken row from Cassandra.
+    visits_sample.json     a list of rows with the columns of the visits table
+    forecast_sample.json   {"eta_runs_by_port": [...], "eta_ships_by_run": [...]}: rows of the two
+                           forecast tables. The sample is two runs of spark/jobs/score_eta.py on a
+                           laptop (11 Dec 17:00 and 12 Dec 08:00 UTC, on a copy of the live feed),
+                           read back from Cassandra.
+
+A row that doesn't fit its model is skipped and counted (api_invalid_documents_total), like a
+broken row from Cassandra.
 """
 
 from __future__ import annotations
@@ -11,18 +17,22 @@ from datetime import datetime
 from pathlib import Path
 
 from api.errors import parse_documents
-from api.models import Visit
-from api.stores import in_range
+from api.models import ShipForecast, Visit
+from api.settings import DEFAULT_FORECAST_FIXTURE
+from api.stores import in_range, ship_forecasts
 
 
 class FixtureStore:
     name = "fixture"
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, forecast_path: Path = DEFAULT_FORECAST_FIXTURE) -> None:
         rows = json.loads(path.read_text())
         self._visits = sorted(
             parse_documents(Visit, rows, store="fixture"), key=lambda v: v.arrival
         )
+        tables = json.loads(forecast_path.read_text())
+        self._runs = tables["eta_runs_by_port"]
+        self._ships = tables["eta_ships_by_run"]
 
     def try_connect(self) -> None:
         pass
@@ -39,3 +49,16 @@ class FixtureStore:
     async def stays(self, mmsi: int, start: datetime | None, end: datetime | None) -> list[Visit]:
         mine = [v for v in self._visits if v.mmsi == mmsi and in_range(v.arrival, start, end)]
         return sorted(mine, key=lambda v: v.arrival, reverse=True)
+
+    async def forecast(self, port: str) -> list[ShipForecast]:
+        runs = [r for r in self._runs if r["port"] == port]
+        if not runs:
+            return []
+        newest = max(runs, key=lambda r: _moment(r["scored_at"]))
+        at = _moment(newest["scored_at"])
+        ships = [s for s in self._ships if s["port"] == port and _moment(s["scored_at"]) == at]
+        return ship_forecasts(newest, ships, store="fixture")
+
+
+def _moment(value: str) -> datetime:
+    return datetime.fromisoformat(value)

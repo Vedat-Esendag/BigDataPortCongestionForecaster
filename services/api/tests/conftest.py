@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from api.errors import StoreUnavailable
 from api.main import create_app
-from api.models import Visit
+from api.models import ShipForecast, Visit
 
 
 class DownStore:
@@ -34,6 +34,9 @@ class DownStore:
         raise StoreUnavailable("cassandra", "fake outage")
 
     async def stays(self, mmsi: int, start: datetime | None, end: datetime | None) -> list[Visit]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def forecast(self, port: str) -> list[ShipForecast]:
         raise StoreUnavailable("cassandra", "fake outage")
 
 
