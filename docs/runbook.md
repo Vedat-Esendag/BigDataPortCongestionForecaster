@@ -457,8 +457,9 @@ and ends `OK: visits driver <pod> exited 0. Next: make k8s-dma-cleanup`. 2,232 v
 
 ## 10. Cassandra load
 
-A full reload of both visits tables from `/lake/curated/visits`. It truncates first, so the
-tables are empty while it runs; don't check them then.
+Both visits tables from `/lake/curated/visits`, every month of the lake. It writes every visit
+over its old row, then deletes the visits the lake no longer has; the tables are never empty
+while it runs (#82).
 
 ```bash
 make k8s-load-cassandra
@@ -469,8 +470,8 @@ It must end with these lines (#52), then `OK: load-cassandra driver <pod> exited
 k8s-dma-cleanup`.
 
 ```
-[load-cassandra] 2232 visits from hdfs://hdfs-namenode:8020/lake/curated/visits
-[load-cassandra] visits_by_port_month 2232 stays_by_vessel 2232
+[load-cassandra] 2232 visits of 2026-08, 2026-09, 2026-10, 2026-11 from hdfs://hdfs-namenode:8020/lake/curated/visits
+[load-cassandra] loaded 2232 deleted 0 visits_by_port_month 2232 stays_by_vessel 2232
 ```
 
 Check against the lake, per table and per month:
@@ -482,6 +483,25 @@ kubectl -n bd-gr-05 exec cassandra-0 -- cqlsh -e "SELECT month, count(*) FROM po
 
 On 3 Dec at 19:37: `2232` and `2232`, and 751, 537, 473 and 471 for the four months, the same
 as `/lake/curated/visits`.
+
+### Keeping the visits current (#82)
+
+New DMA days go through the same steps as August to November, so their visits have the same
+quality flags. DMA publishes a day a few days late, so the visits lag real time by that much.
+For the days after the last one loaded (FROM) up to the newest DMA has (TO):
+
+```bash
+make k8s-dma-load FROM=<first new day> TO=<newest DMA day>
+make k8s-dma-clean FROM=<first new day> TO=<newest DMA day>
+make k8s-visits FROM=2026-08-01 TO=<newest DMA day>
+make k8s-load-cassandra
+```
+
+The visits step runs every month again, because a visit still open on the old last day gets its
+departure from the new days (`esbjerg_visits.py --all-months` does the same off the cluster). The
+load writes every visit over its old row and then deletes the ones the lake no longer has, so
+`/visits` keeps answering while it runs. Start the Spark steps only with 2 GiB free on the
+node's root disk (the disk rule above).
 
 ## 11. Open the dashboard: `kubectl port-forward`
 

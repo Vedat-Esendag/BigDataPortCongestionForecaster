@@ -93,43 +93,155 @@ def test_rows_come_out_in_contract_order_with_utc_timestamps(spark):
     assert second["month"] == "2026-10"
 
 
-class FakeSession:
-    def __init__(self) -> None:
-        self.executed: list[str] = []
-        self.rows: dict[str, list] = {t: [] for t in job.TABLES}
+UTC = timezone.utc
+KEYS = {
+    "visits_by_port_month": ("port", "month", "arrival", "mmsi"),
+    "stays_by_vessel": ("mmsi", "arrival", "port"),
+}
 
-    def execute(self, cql: str):
-        self.executed.append(cql)
-        if cql.startswith("TRUNCATE"):
-            self.rows[cql.split()[1]] = []
-        table = cql.split()[-1]
-        return type("Result", (), {"one": lambda _: (len(self.rows.get(table, [])),)})()
+
+def _ms(t: datetime) -> int:
+    return round((t if t.tzinfo else t.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
+class FakeCassandra:
+    """Both visits tables as dicts on their primary keys, answering the CQL load() sends.
+
+    Like Cassandra, a write on an existing key replaces that row, and timestamps come back as
+    naive datetimes that are UTC, at millisecond precision.
+    """
+
+    def __init__(self) -> None:
+        self.tables: dict[str, dict[tuple, dict]] = {t: {} for t in job.TABLES}
+        self.log: list[str] = []
 
     def prepare(self, cql: str) -> str:
         return cql
 
+    def _key(self, table: str, values: dict) -> tuple:
+        return tuple(_ms(values[c]) if c == "arrival" else values[c] for c in KEYS[table])
+
+    def apply(self, cql: str, params: tuple) -> None:
+        self.log.append(cql.split()[0])
+        table = cql.split()[2]
+        if cql.startswith("INSERT"):
+            row = dict(zip(V.VISITS_COLUMNS, params, strict=True))
+            self.tables[table][self._key(table, row)] = row
+        elif cql.startswith("DELETE"):
+            names = re.findall(r"(\w+) = \?", cql)
+            self.tables[table].pop(self._key(table, dict(zip(names, params, strict=True))), None)
+
+    def execute(self, cql: str, params: tuple = ()):
+        self.log.append(cql.split()[0])
+        if cql.startswith("TRUNCATE"):
+            self.tables[cql.split()[1]].clear()
+            return Result([])
+        by_month = self.tables["visits_by_port_month"].values()
+        naive = lambda t: t.astimezone(UTC).replace(tzinfo=None)  # noqa: E731
+        if cql.startswith("SELECT DISTINCT port, month FROM visits_by_port_month"):
+            return Result(sorted({(r["port"], r["month"]) for r in by_month}))
+        if cql.startswith("SELECT arrival, mmsi FROM visits_by_port_month"):
+            port, month = params
+            return Result(
+                [(naive(r["arrival"]), r["mmsi"]) for r in by_month
+                 if (r["port"], r["month"]) == (port, month)]
+            )  # fmt: skip
+        if cql.startswith("SELECT count(*) FROM"):
+            return Result([(len(self.tables[cql.split()[3]]),)])
+        raise AssertionError(f"unexpected CQL: {cql}")
+
+
+class Result(list):
+    def one(self):
+        return self[0]
+
 
 def fake_execute_concurrent(session, statements, concurrency):
-    for cql, row in statements:
-        session.rows[cql.split()[2]].append(row)
+    for cql, params in statements:
+        session.apply(cql, params)
     return [(True, None) for _ in statements]
 
 
-def test_load_truncates_then_writes_every_row_to_both_tables():
-    session = FakeSession()
-    rows = [("a",), ("b",), ("c",)]
-
-    first = job.load(session, rows, fake_execute_concurrent)
-    again = job.load(session, rows, fake_execute_concurrent)
-
-    assert session.executed[:2] == ["TRUNCATE visits_by_port_month", "TRUNCATE stays_by_vessel"]
-    # A full reload: running it twice leaves the same rows, not twice as many.
-    assert first == again == {"visits_by_port_month": 3, "stays_by_vessel": 3}
+def as_row(v: Row) -> tuple:
+    d = v.asDict()
+    for c in ("arrival", "departure"):
+        d[c] = d[c] and d[c].replace(tzinfo=UTC)
+    return tuple(d[c] for c in V.VISITS_COLUMNS)
 
 
-def test_a_failed_write_fails_the_load():
+NOV = datetime(2026, 11, 27, 20, 0)
+STILL_INSIDE = as_row(visit(219000001, NOV, None, "incomplete"))
+AUGUST = as_row(
+    visit(219000002, datetime(2026, 8, 3, 6, 0), datetime(2026, 8, 3, 9, 0), "complete")
+)
+
+
+def test_load_never_truncates_and_writes_before_it_deletes():
+    """#82: the API reads these tables while the load runs, so they are never emptied: every
+    visit is written over the old rows first, and only then are visits gone from the lake
+    deleted."""
+    db = FakeCassandra()
+    first = job.load(db, [STILL_INSIDE, AUGUST], fake_execute_concurrent)
+    again = job.load(db, [STILL_INSIDE, AUGUST], fake_execute_concurrent)
+
+    assert "TRUNCATE" not in db.log
+    writes = [i for i, op in enumerate(db.log) if op == "INSERT"]
+    deletes = [i for i, op in enumerate(db.log) if op == "DELETE"]
+    assert not deletes or max(writes) < min(deletes)
+    # Running it twice leaves the same rows, not twice as many.
+    assert (
+        first
+        == again
+        == {
+            "loaded": 2,
+            "deleted": 0,
+            "visits_by_port_month": 2,
+            "stays_by_vessel": 2,
+        }
+    )
+
+
+def test_a_visit_that_is_seen_leaving_is_updated_in_place():
+    """Still inside at the end of 27 Nov; the next days show it leaving. Same key (port, month,
+    arrival, mmsi), so the row gets its departure and stays one row."""
+    db = FakeCassandra()
+    job.load(db, [STILL_INSIDE], fake_execute_concurrent)
+    left = as_row(visit(219000001, NOV, NOV.replace(day=28, hour=3), "complete"))
+
+    counts = job.load(db, [left], fake_execute_concurrent)
+
+    assert counts["visits_by_port_month"] == counts["stays_by_vessel"] == 1
+    (row,) = db.tables["stays_by_vessel"].values()
+    assert (row["quality"], row["departure"]) == (
+        "complete",
+        left[V.VISITS_COLUMNS.index("departure")],
+    )
+
+
+def test_a_visit_the_lake_no_longer_has_goes_from_both_tables_in_the_loaded_months_only():
+    """New days can change a visit's key (two stays joined into one, say). The old row of a month
+    that is loaded again is deleted from both tables; a month that is not loaded keeps its rows."""
+    db = FakeCassandra()
+    job.load(db, [STILL_INSIDE, AUGUST], fake_execute_concurrent)
+    moved = as_row(visit(219000001, NOV.replace(hour=19), None, "incomplete"))
+
+    counts = job.load(db, [moved], fake_execute_concurrent, months=["2026-11"])
+
+    assert counts == {"loaded": 1, "deleted": 1, "visits_by_port_month": 2, "stays_by_vessel": 2}
+    kept = sorted((r["mmsi"], r["arrival"]) for r in db.tables["stays_by_vessel"].values())
+    assert kept == [
+        (219000001, moved[V.VISITS_COLUMNS.index("arrival")]),
+        (219000002, AUGUST[V.VISITS_COLUMNS.index("arrival")]),
+    ]
+
+
+def test_a_failed_write_fails_the_load_before_anything_is_deleted():
+    db = FakeCassandra()
+    job.load(db, [STILL_INSIDE], fake_execute_concurrent)
+
     def one_fails(session, statements, concurrency):
         return [(True, None)] * (len(statements) - 1) + [(False, "timeout")]
 
     with pytest.raises(RuntimeError, match="1 rows failed"):
-        job.load(FakeSession(), [("a",), ("b",)], one_fails)
+        job.load(db, [AUGUST, AUGUST], one_fails)
+    assert len(db.tables["stays_by_vessel"]) == 1

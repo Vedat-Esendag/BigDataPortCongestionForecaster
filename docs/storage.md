@@ -53,9 +53,11 @@ The tables are defined in [cassandra/schema.cql](../cassandra/schema.cql), keysp
 ### Where it comes from
 
 [spark/jobs/load_cassandra.py](../spark/jobs/load_cassandra.py) reads
-`/lake/curated/visits`, collects the rows on the driver (a few thousand), truncates both
-tables and writes every visit to both, with prepared statements run concurrently. Then it counts
-both tables and fails if either count differs from the lake.
+`/lake/curated/visits`, collects the rows on the driver (a few thousand), and writes every visit
+of the loaded months (default: all of them) to both tables, with prepared statements run
+concurrently. Then it deletes from both tables the visits of those months that the lake no longer
+has, counts, and fails if the loaded months or the two tables disagree with the lake. It never
+truncates (#82).
 
 It writes with the Python `cassandra-driver`, not the Spark Cassandra connector: that connector
 has no release for Spark 4, and our image runs 4.2.0. At this size the driver collecting the
@@ -88,12 +90,18 @@ and each read then hits exactly one partition.
 
 ### Why a reload gives no duplicates
 
-In Cassandra, writing a row whose primary key already exists **replaces** that row. On top of
-that, the load truncates both tables first, so a visit that disappeared from the lake (for
-example after the rules changed) also disappears from Cassandra. Running the load twice leaves
-the same rows. Because it truncates first, both tables are empty while a load runs, so
-`/visits` can briefly answer with nothing. `TRUNCATE` is the simple, safe choice at this size: deleting partitions by MMSI
-would also delete that ship's rows from months that are not being reloaded.
+In Cassandra, writing a row whose primary key already exists **replaces** that row. So a visit
+that was still open at the lake's last day, and later got its departure, is updated in place:
+same port, month, arrival and MMSI. A visit that disappeared from the lake (its key changed when
+new days joined two stays, or the rules changed) is deleted after the writes: the load lists the
+keys `visits_by_port_month` holds for each loaded month and deletes, from both tables, those the
+lake doesn't have. Running the load twice leaves the same rows.
+
+The tables are never empty while a load runs (#82). Until 13 Dec the load truncated both tables
+first, so `/visits` could briefly answer with nothing. Now, at worst, a reader sees a visit's old
+row next to its new one for the moment between the writes and the deletes. Deleting whole
+partitions by MMSI is avoided: it would also delete that ship's rows from months that are not
+being loaded.
 
 ### Why Cassandra: benefits and trade-offs
 
@@ -217,7 +225,8 @@ rebuilt from.
 - **Quarantine** (`/lake/quarantine/ais_positions/source=dma/day=<day>`) is never cleaned up on
   its own. It changes only when its day is cleaned again, which replaces the day's rejects the
   same way, so a day's old rejects go with its old rows.
-- **Cassandra**: every load truncates both visits tables (above). `kubectl delete pvc
+- **Cassandra**: every load replaces the visits of the months it loads and deletes the ones the
+  lake no longer has (above); it never truncates. `kubectl delete pvc
   data-cassandra-0` deletes the tables for good; `make k8s-load-cassandra` refills them from the
   lake.
 - Restarting or deleting a **pod** loses nothing. `kubectl delete -k infra/k8s/overlays/school`

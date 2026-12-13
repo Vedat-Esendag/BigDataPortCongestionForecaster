@@ -417,8 +417,8 @@ What production would need:
 - **API:** more replicas, spread over the nodes.
 
 **Why Cassandra at replication factor 1 is acceptable here.** It holds derived data only. The two
-visits tables are a full reload from `/lake/curated/visits`: `make k8s-load-cassandra` truncates
-them and writes the 2,232 visits again ([runbook.md](runbook.md#10-cassandra-load)). Losing
+visits tables are reloaded from `/lake/curated/visits`: `make k8s-load-cassandra` writes the
+2,232 visits again ([runbook.md](runbook.md#10-cassandra-load)). Losing
 Cassandra costs a reload, not data. The lake is different: it can't be rebuilt from anything on
 the cluster.
 

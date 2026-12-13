@@ -110,3 +110,39 @@ def test_silent_stay_across_a_month_start_is_not_counted_double(spark, tmp_path)
     [stay] = got
     assert stay["quality"] == "ambiguous"  # the silence of 29 Sep to 1 Oct is over 6 h
     assert stay["quality_reason"] == "gap over 6 h inside the visit"
+
+
+def test_new_days_complete_the_open_visit_and_add_the_new_month(spark, tmp_path):
+    """#82: the lake ends on 27 Nov with a ship still inside. New days show it leaving on 28 Nov
+    and another ship calling on 1 Dec. Running every month of the lake again (--all-months)
+    gives one complete visit in November, not a second one, and adds December."""
+    late_nov, dec_1 = datetime(2026, 11, 27, 20), datetime(2026, 12, 1, 8)
+    rows = [
+        *track("219000301", [(SEA, 10), (QUAY, 8 * 60), (SEA, 10)], start=late_nov),
+        *track("219000302", [(SEA, 10), (QUAY, 60), (SEA, 10)], start=dec_1),
+    ]
+    std_path, out = str(tmp_path / "standardized"), str(tmp_path / "visits")
+
+    def write(day_filter):
+        chosen = [Row(**r) for r in rows if day_filter(r["day"])]
+        df = spark.createDataFrame(chosen, r1.STANDARDIZED_SCHEMA)
+        df.write.mode("append").partitionBy("day").parquet(std_path)
+        std = r1.read_lake(spark, std_path)
+        months = job.lake_months(std)
+        job.run_months(spark, std, months, out)
+        return months, rows_of(spark, out)
+
+    months, got = write(lambda d: d <= "2026-11-27")
+    assert months == ["2026-11"]
+    assert [(r["mmsi"], r["quality"], r["departure"]) for r in got] == [
+        (219000301, "incomplete", None)
+    ]
+
+    months, got = write(lambda d: d > "2026-11-27")
+    assert months == ["2026-11", "2026-12"]
+    assert [(r["mmsi"], r["month"], r["quality"]) for r in got] == [
+        (219000301, "2026-11", "complete"),
+        (219000302, "2026-12", "complete"),
+    ]
+    assert got[0]["arrival"] == datetime(2026, 11, 27, 20, 10)  # the same visit, now with its exit
+    assert got[0]["departure"].date() == date(2026, 11, 28)

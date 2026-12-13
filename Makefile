@@ -95,7 +95,7 @@ k8s-visits: ## Visits of every month FROM..TO touches, to /lake/curated/visits, 
 k8s-dma-history: ## DMA days to the history box, raw deleted per day, done days skipped: FROM=... TO=...
 	infra/k8s/spark/school/run-dma.sh dma-history "$(FROM)" "$(TO)"
 
-k8s-load-cassandra: ## Reload the Cassandra visits tables from /lake/curated/visits, wait, check the driver
+k8s-load-cassandra: ## Load /lake/curated/visits into the Cassandra visits tables (never emptied), wait, check the driver
 	infra/k8s/spark/school/run-dma.sh load-cassandra
 
 # The ETA chain on school (#77), in this order; each waits and fails unless its driver exits 0.
