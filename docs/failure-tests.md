@@ -98,6 +98,7 @@ make k8s-health GAP=90 > health-after.txt
 | `cassandra-0` (test 4), 5 Dec | deleted the pod of the one-replica StatefulSet | Cassandra 41 s with no endpoint; the API served no data for about 60 s (first 503 at 01:03:34, 200 again at 01:04:34) | 2,232 visits before and after, the same count per month (`diff` empty) | 38 OK, 0 WARN, 0 FAIL both times | PASS |
 | HDFS namenode | not run on purpose ([below](#hdfs-namenode-not-run-on-purpose)) | | | | not run |
 | HDFS restart script, `make k8s-test-hdfs` | not run on school ([below](#make-k8s-test-hdfs-not-run-on-school)) | | | | not run |
+| Cold start, 10 Dec | not a test: the node restarted (the cause is outside our namespace) | node Ready 06:18:42, last of our pods running 06:21:01: 2 min 19 s. The recorders failed 3, 3, 1 and 1 times, the producer once | not checked for this start; the producer received no live AIS until 06:20:47 | not run | heals by itself; known behaviour ([below](#cold-start-the-node-restart-of-10-dec-71)) |
 
 Sources: the 29 Nov rows, [school-deploy-2026-11-29.md](school-deploy-2026-11-29.md); tests 1, 2
 and 4, results.md ([test 1][ev-t1], [test 2][ev-t2], [test 4][ev-t4]).
@@ -711,6 +712,53 @@ What we did about it:
   Registry and 45.1 MiB for `cassandra-0` on 4 Dec at 23:58 (stats summary). The scale runs
   showed no sign of a pull.
 
+## Cold start: the node restart of 10 Dec (#71)
+
+Not a test: the node `leftover` restarted on 10 Dec, for a reason that can't be seen from our
+namespace, and every pod of ours started again at once. The read-only audit that evening recorded
+it; the output is in [evidence/cold-start-2026-12-10.md][ev-cold].
+
+| Time (UTC) | What |
+|---|---|
+| 06:18:42 | The node is Ready again (`kubectl describe node`) |
+| 06:18:48 to 06:20:00 | The API, Kafka (06:19:09), the namenode (06:19:22), Cassandra, the datanode (06:19:49), Schema Registry, Connect, ksqlDB, Redis and the dashboard start once each and stay up |
+| 06:20:14 | The producer's first container after the node came back exits with `httpx2.ConnectError: [Errno 111] Connection refused`; the second starts at 06:20:16, connects to aisstream at 06:20:47 and gets 200 from Schema Registry at 06:20:50 |
+| 06:20:28 to 06:20:33 | The four recorder drivers' last failed containers exit. The one log kept, `kafka-to-lake-ais-position-0`'s, shows `SafeModeException: Cannot create directory /checkpoints/kafka_to_lake/ais.position. Name node is in safe mode.` |
+| 06:20:30 to 06:21:01 | The four recorders start for good |
+
+Every pod counts one restart for the node itself. On top of that, `ais.position`'s and
+`ais.static`'s recorders failed 3 times each, the two weather recorders and the producer once
+each. The containers that started at 06:20 to 06:21 were still running at 23:45, so nothing
+restarted after that.
+
+**What restarts, and why.** Everything starts together, with no order between StatefulSets and
+Deployments. A recorder's driver creates its checkpoint folder in HDFS at start; while the
+namenode is still in safe mode (it starts at 06:19:22 and leaves safe mode only once the datanode
+has reported its blocks), that fails, the driver exits and Kubernetes starts it again with a
+growing back-off. The producer looks up its schemas in Schema Registry at start; Schema Registry
+starts after Kafka and was still starting, so its port refused the first try, and the producer
+exited.
+
+**How long, and what is lost.** 2 min 19 s from the node being Ready to the last recorder running.
+The recorders lose nothing: Kafka keeps the messages, and a recorder resumes from its checkpoint
+(the 29 Nov restart above shows the offsets). The producer is a live WebSocket client, and
+aisstream has no replay, so AIS messages sent while it was down (from the node going down until
+06:20:47) never reach Kafka.
+
+**What it leaves behind.** A driver that fails after starting executors can't delete their claims
+and ConfigMaps: the `spark` ServiceAccount may not use `deletecollection` (`forbidden` in the same
+log). Eight `spark-exec-*` ConfigMaps were created between 06:19 and 06:21, and eight executor
+claims (20Gi each) were 15 h old in the 21:49 listing, for four recorders. Cleaning those up is
+#67.
+
+**Decided 13 Dec 2026 (#71): known behaviour, not fixed.** It heals by itself in about two
+minutes with no recorded data lost. The fix would be an initContainer on each recorder that waits
+for `hdfs dfsadmin -safemode get` to say OFF, and a producer that waits for Schema Registry's
+`/subjects` to answer 200; both change pods on school (the recorders restart when applied) for a
+case that happens only when the node restarts. After a node restart, expect these restarts and
+check that they stopped: `kubectl -n bd-gr-05 get pods` shows the four recorders and the producer
+Running, and their restart count no longer growing a few minutes later.
+
 ## How to repeat a test
 
 Read "Before every step" in [runbook.md](runbook.md#before-every-step) first: bash, `env.sh`,
@@ -817,6 +865,7 @@ curl -s -X DELETE "$W/scratch?op=DELETE&recursive=true&user.name=hadoop"        
 [ev-t5]: evidence/results.md#test-5-hdfs-namenode-restart-not-run-on-purpose
 [ev-disk]: evidence/results.md#operational-risk-the-shared-nodes-root-disk-read-only-findings-4-to-5-dec-2026
 [ev-demo]: evidence/hdfs-replicated-demo-2026-12-05.log
+[ev-cold]: evidence/cold-start-2026-12-10.md
 [demo-deploy]: evidence/hdfs-replicated-demo-2026-12-05.log#L1-L42
 [demo-write]: evidence/hdfs-replicated-demo-2026-12-05.log#L43-L116
 [demo-a]: evidence/hdfs-replicated-demo-2026-12-05.log#L117-L213
