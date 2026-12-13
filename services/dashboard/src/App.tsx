@@ -4,6 +4,7 @@ import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { StaysTable } from "./components/StaysTable";
 import type { MovementBucket, PortInfo, Visit } from "./types";
+import { useLive } from "./useLive";
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`/api${path}`);
@@ -75,6 +76,8 @@ export default function App() {
   }, [mmsi]);
 
   const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
+  // The live ships near the port for the map (#81), refreshed every minute.
+  const live = useLive(portId);
   // One vessel's stays come from their own endpoint, which has no large filter, so filter here.
   const shown = useMemo(
     () =>
@@ -110,7 +113,9 @@ export default function App() {
       {error && <p role="alert">Could not reach the API: {error}</p>}
 
       <main>
-        <div className="map-column">{port ? <PortMap port={port} /> : <p>Loading ports...</p>}</div>
+        <div className="map-column">
+          {port ? <PortMap port={port} ships={live.positions} /> : <p>Loading ports...</p>}
+        </div>
         <div className="side-column">
           {port && <ForecastPanel key={port.id} port={port.id} merchantOnly={merchantOnly} />}
           <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />

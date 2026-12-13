@@ -6,6 +6,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 // its hashed path.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef } from "react";
+import { shipCollection, type LivePosition } from "../live";
 import type { PortInfo } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -31,9 +32,19 @@ function zoneCollection(port: PortInfo) {
   };
 }
 
-// The map shows the port and its zones. Visits have no position, so there are no ship markers;
-// those come back only with the "traffic at a given time" stretch view (#13).
-export function PortMap({ port }: { port: PortInfo }) {
+// One colour per live status (#81); the look is not final.
+const STATUS_COLOR = [
+  "match",
+  ["get", "status"],
+  "heading_in", "#1a7f37",
+  "waiting_off_port", "#d98200",
+  "leaving", "#6e40c9",
+  "in_port", "#57606a",
+  "#000000",
+] as unknown as maplibregl.ExpressionSpecification;
+
+// The map shows the port and its zones, and a dot per live ship near the port (#81).
+export function PortMap({ port, ships = [] }: { port: PortInfo; ships?: LivePosition[] }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
 
@@ -85,6 +96,36 @@ export function PortMap({ port }: { port: PortInfo }) {
     if (instance.isStyleLoaded()) draw();
     else instance.once("load", draw);
   }, [port]);
+
+  // The live ships: one dot each, coloured by status, redrawn when the positions change.
+  useEffect(() => {
+    const instance = map.current;
+    if (!instance) return;
+
+    const draw = () => {
+      const data = shipCollection(ships);
+      const source = instance.getSource("live") as maplibregl.GeoJSONSource | undefined;
+      if (source) {
+        source.setData(data);
+        return;
+      }
+      instance.addSource("live", { type: "geojson", data });
+      instance.addLayer({
+        id: "live-ships",
+        type: "circle",
+        source: "live",
+        paint: {
+          "circle-radius": 4,
+          "circle-color": STATUS_COLOR,
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 1,
+        },
+      });
+    };
+
+    if (instance.isStyleLoaded()) draw();
+    else instance.once("load", draw);
+  }, [ships]);
 
   return <div ref={container} className="map" role="region" aria-label={`Map of ${port.name}`} />;
 }
