@@ -1,0 +1,128 @@
+# spark/jobs/score_eta.py every 15 minutes (#78): the ships near Esbjerg from the live feed, scored
+# with #77's model into eta_runs_by_port and eta_ships_by_run, so /forecast (#79) stays current.
+# The same model folder and Cassandra settings as one-off/job-score-eta.yaml, which runs it once.
+#
+# It ships suspended: applying it schedules nothing. Apply, resume and suspend it with
+#   make k8s-score-eta-cron                  (ACTION=apply: create or update it, still suspended)
+#   make k8s-score-eta-cron ACTION=resume    (runs start at the next quarter hour)
+#   make k8s-score-eta-cron ACTION=suspend
+#   make k8s-score-eta-cron ACTION=status
+# Apply and resume check the node's root disk first (scheduled/score-eta-cron.sh). Applying it
+# again suspends it again, so an apply never starts runs by itself.
+#
+# Spark runs in local mode in the Job's own pod, unlike the cluster-mode one-off: no driver or
+# executor pods, no executor claims or spark-exec ConfigMaps, nothing left behind by a run (#67),
+# and no Kubernetes API access. A run reads about 8 days of live feed, so 2 cores are enough.
+# Spark's scratch goes to a claim on the /data disk that is removed with the pod, never to the
+# node's root disk.
+#
+# concurrencyPolicy Forbid: a run still going at the next quarter hour makes the CronJob skip that
+# one, so two runs never write at once. startingDeadlineSeconds: a run that could not start
+# within 5 minutes (the node down, the CronJob suspended) is skipped, not started late. The last
+# 3 successful and 3 failed Jobs are kept with their pods and logs; older ones are deleted.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: score-eta
+  labels:
+    scheduled: score-eta
+spec:
+  schedule: "*/15 * * * *"
+  timeZone: Etc/UTC
+  suspend: true
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        scheduled: score-eta
+    spec:
+      backoffLimit: 0 # the next quarter hour is the retry
+      activeDeadlineSeconds: 840 # 14 minutes: done or stopped before the next run is due
+      template:
+        metadata:
+          labels:
+            scheduled: score-eta
+            spark-job: score-eta-cron
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+          enableServiceLinks: false # else the cassandra Service sets CASSANDRA_PORT=tcp://<ip>:9042
+          securityContext: # the image says USER spark by name; Kubernetes needs the number
+            runAsNonRoot: true
+            runAsUser: 185
+            runAsGroup: 185
+          containers:
+            - name: score
+              image: spark-jobs
+              command: [/opt/spark/bin/spark-submit]
+              args:
+                - --master
+                - local[2]
+                - --deploy-mode
+                - client # spark-defaults.conf says cluster
+                - --name
+                - score-eta-cron
+                - --driver-memory
+                - 2g
+                - --conf
+                - spark.ui.enabled=false
+                - --py-files
+                - /opt/app/spark/dist/common.zip,/opt/app/spark/dist/training.zip
+                - /opt/app/spark/jobs/score_eta.py
+                - --model
+                - $(HDFS_URI)/models/eta-vedat/v=20261212T045908Z
+              env:
+                - name: SPARK_IMAGE # recorded in the run row; set by kustomization.yaml
+                  value: set-by-kustomize
+                - name: HDFS_URI # lake_path() reads it, and the --model above
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: HDFS_URI
+                - name: CASSANDRA_CONTACT_POINTS
+                  value: cassandra
+                - name: CASSANDRA_PORT
+                  value: "9042"
+                - name: CASSANDRA_KEYSPACE
+                  value: portcongestion
+                - name: SPARK_CONF_DIR # HDFS replication 1 and the session time zone
+                  value: /opt/spark/conf-school
+                - name: SPARK_LOCAL_DIRS # Spark's temp and shuffle files go to the scratch volume
+                  value: /spark-local
+                - name: TMPDIR
+                  value: /spark-local
+                - name: JAVA_TOOL_OPTIONS
+                  value: -Djava.io.tmpdir=/spark-local -Duser.timezone=UTC
+              volumeMounts:
+                - name: spark-conf
+                  mountPath: /opt/spark/conf-school
+                  readOnly: true
+                - name: spark-local
+                  mountPath: /spark-local
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 3Gi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: spark-conf
+              configMap:
+                name: spark-school-conf
+            - name: spark-local # scratch on the /data disk (#22), removed with the pod
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: hostpath-custom
+                    resources:
+                      requests:
+                        storage: 5Gi

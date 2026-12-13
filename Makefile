@@ -20,7 +20,7 @@ JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
-	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-schema k8s-score-eta \
+	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-schema k8s-score-eta k8s-score-eta-cron \
         local-up local-down local-check local-load-sample local-test-ksqldb \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
@@ -118,6 +118,11 @@ k8s-eta-schema: ## Create the ETA tables in Cassandra (eta_runs_by_port, eta_shi
 
 k8s-score-eta: ## Score the ships near port from the live feed into the ETA tables, wait, check the driver
 	infra/k8s/spark/school/run-dma.sh score-eta
+
+# The same scoring every 15 minutes, as a CronJob that ships suspended (infra/k8s/spark/school/scheduled).
+ACTION ?= apply
+k8s-score-eta-cron: ## The score-eta CronJob: ACTION=apply (suspended, the default), resume, suspend or status
+	infra/k8s/spark/school/scheduled/score-eta-cron.sh "$(ACTION)"
 
 k8s-spark-result: ## Fail unless a one-off Spark job's newest driver exited 0: make k8s-spark-result JOB=visits
 	infra/k8s/spark/school/run-dma.sh result "$(JOB)"

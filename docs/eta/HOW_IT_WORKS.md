@@ -165,4 +165,5 @@ The live feed sees ships only close to the coast (PR #65 measured how far, with
 `live_reach.py`), much closer than the history box the model learned from. So live, a ship gets
 its ETA late, and most ETAs come from the distance ÷ speed part of the hybrid.
 
-Run on school: `infra/k8s/spark/README.md`, "The live ETA".
+Run on school: `infra/k8s/spark/README.md`, "The live ETA": once as a Job, or every 15 minutes as
+a CronJob that ships suspended.

@@ -41,6 +41,7 @@ lake. On the school cluster, run one with
 | `eta-check` | Job, in `one-off/` | the same check on the original `/lake/curated/eta_training_history`, read-only, model to `/models/eta-vedat-check`: `make k8s-eta-check` |
 | `eta-schema` | Job + `eta-cassandra-schema` ConfigMap, in `one-off/eta-schema/` | the ETA tables in Cassandra from `cassandra/schema.cql` (#78): `make k8s-eta-schema` |
 | `score-eta` | Job, in `one-off/` | the ships near port from the live feed, scored with #77's model, to the ETA tables (#78): `make k8s-score-eta` |
+| `score-eta` | CronJob, in `scheduled/` | the same scoring every 15 minutes, in local mode in its own pod; ships suspended: `make k8s-score-eta-cron ACTION=apply\|resume\|suspend\|status` |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):
@@ -287,6 +288,37 @@ and the image that scored. The driver's `[score-eta]` lines list every ship with
 (`heading_in`, `waiting_off_port`, `leaving`), and the ETA and typical error of the ships heading in.
 It writes nothing to HDFS. How the ships, status and typical error are chosen:
 `docs/eta/HOW_IT_WORKS.md`, "Live scoring".
+
+#### Every 15 minutes: the score-eta CronJob
+
+`scheduled/cronjob-score-eta.yaml` runs the same `score_eta.py`, with the same model folder, at
+:00, :15, :30 and :45 UTC, so `/forecast` is never more than about 15 minutes behind the live
+feed. It ships suspended, so applying it starts nothing:
+
+```bash
+make k8s-score-eta-cron
+```
+
+```bash
+make k8s-score-eta-cron ACTION=resume
+```
+
+```bash
+make k8s-score-eta-cron ACTION=status
+```
+
+`ACTION=suspend` stops new runs; applying the file again also suspends it. `apply` and `resume`
+check the node's root disk first and change nothing under 2 GiB free (`MIN_FREE_GIB`, the
+runbook's gate for Spark Jobs); `resume` also checks that the ETA tables exist. The disk is not
+checked again before each run, so suspend it when the disk gets short.
+
+Unlike the one-off Job, a run is Spark in local mode in the Job's own pod: no driver or executor
+pods, executor claims or `spark-exec-*` ConfigMaps are created, so nothing is left behind and no
+`make k8s-dma-cleanup` is needed. Its scratch is a 5 Gi claim on the /data disk, removed with the
+pod. `concurrencyPolicy: Forbid` skips a quarter hour while the previous run still runs, a run
+that can't start within 5 minutes is skipped rather than started late, and a run is stopped after
+14 minutes. The last 3 successful and 3 failed Jobs stay, with their pods and logs. Each run adds
+one row to `eta_runs_by_port` and one per ship to `eta_ships_by_run`; the tables have no TTL.
 
 ### Why the recorders are StatefulSets
 
