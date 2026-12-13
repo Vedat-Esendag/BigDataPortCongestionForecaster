@@ -13,6 +13,11 @@ course's Kubernetes cluster. Live AIS and weather are recorded next to it in the
 
 One page, for the port picked at the top (Esbjerg):
 
+- **Expected arrivals** refreshes every minute from `/forecast` for the selected port.
+  It shows inbound ships in ETA order, the scoring time (UTC), and the model version.
+  The typical range is the ETA plus or minus the median validation error for that lead
+  time, not a confidence interval. The merchant checkbox applies here too. A failed
+  refresh marks the previous result as stale. An empty run shows no forecast.
 - **Arrivals and departures per day or per hour (UTC).** The tooltip splits each bar by data
   quality.
 - **Stays per vessel:** MMSI, name, ship type, arrival, departure, time in port and a quality

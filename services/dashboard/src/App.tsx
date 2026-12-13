@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ForecastPanel } from "./components/ForecastPanel";
 import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { StaysTable } from "./components/StaysTable";
@@ -111,6 +112,7 @@ export default function App() {
       <main>
         <div className="map-column">{port ? <PortMap port={port} /> : <p>Loading ports...</p>}</div>
         <div className="side-column">
+          {port && <ForecastPanel key={port.id} port={port.id} merchantOnly={merchantOnly} />}
           <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
           <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
         </div>
