@@ -110,7 +110,13 @@ def backtest_folds(cfg: ev.EvalConfig) -> list[tuple[datetime, datetime | None]]
 
 
 def describe(df: DataFrame) -> dict:
+    sources = [
+        F.sort_array(F.collect_set(name)).alias(name)
+        for name in ("position_sources", "visit_sources")
+        if name in df.columns
+    ]
     r = df.agg(
+        *sources,
         F.count("*").alias("snapshots"),
         F.count_distinct("mmsi", "arrival").alias("arrivals"),
         F.count_distinct("mmsi").alias("ships"),

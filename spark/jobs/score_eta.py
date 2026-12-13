@@ -221,13 +221,18 @@ def write(
     failed = [result for success, result in results if not success]
     if failed:
         raise RuntimeError(f"{len(failed)} rows failed to write to {SHIPS_TABLE}: {failed[0]}")
-    session.execute(
-        session.prepare(insert_cql(RUNS_TABLE, RUN_COLUMNS)), tuple(run[c] for c in RUN_COLUMNS)
-    )
-    return session.execute(
+    # The API treats the run row as the publication marker. A retry can leave
+    # extra ships in this partition, even if every insert above succeeded.
+    count = session.execute(
         f"SELECT count(*) FROM {SHIPS_TABLE} WHERE port = %s AND scored_at = %s",
         (port, run["scored_at"]),
     ).one()[0]
+    if count != len(ships):
+        raise RuntimeError(f"Expected {len(ships)} ships, found {count}. Run not published.")
+    session.execute(
+        session.prepare(insert_cql(RUNS_TABLE, RUN_COLUMNS)), tuple(run[c] for c in RUN_COLUMNS)
+    )
+    return count
 
 
 def connect(contact_points: list[str], port: int, keyspace: str) -> tuple[Any, Any]:
@@ -344,9 +349,6 @@ def main() -> int:
     finally:
         cluster.shutdown()
     print(f"[score-eta] wrote {SHIPS_TABLE} {n} rows and {RUNS_TABLE} 1 row", flush=True)
-    if n != len(out):
-        print(f"[score-eta] FAILED: expected {len(out)} rows for this run", flush=True)
-        return 1
     return 0
 
 

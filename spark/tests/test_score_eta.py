@@ -234,6 +234,10 @@ def test_bands_that_do_not_match_the_edges_are_refused():
 # ------------------------------------------------------------------ scoring
 @pytest.fixture(scope="module")
 def tiny_model(spark):
+    return fit_example_model(spark)
+
+
+def fit_example_model(spark):
     """A residual GBT on made-up rows: the model says distance / speed plus 20 minutes."""
     rows = []
     for m in range(10, 410, 10):
@@ -374,8 +378,16 @@ def test_the_ships_go_in_before_the_run_row():
 
     assert job.write(session, "dkebj", ships, run, concurrent) == 2
     tables = [re.search(r"(?:INTO|FROM) (\w+)", cql).group(1) for cql, _ in session.executed]
-    assert tables == [job.SHIPS_TABLE, job.SHIPS_TABLE, job.RUNS_TABLE, job.SHIPS_TABLE]
+    assert tables == [job.SHIPS_TABLE, job.SHIPS_TABLE, job.SHIPS_TABLE, job.RUNS_TABLE]
     assert session.executed[0][1][:3] == ("dkebj", T, 1)
+
+
+def test_missing_ship_prevents_publication():
+    session = FakeSession()
+    ship = dict.fromkeys(L.SHIP_COLUMNS)
+    with pytest.raises(RuntimeError, match="Expected 1 ships, found 0"):
+        job.write(session, "dkebj", [ship], {"scored_at": T}, lambda *a, **kw: [(True, None)])
+    assert all(job.RUNS_TABLE not in cql for cql, _ in session.executed)
 
 
 def test_a_failed_ship_write_writes_no_run_row():

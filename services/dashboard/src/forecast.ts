@@ -7,7 +7,16 @@ export interface Forecast {
   eta: string | null;
   typical_error_min: number | null;
   scored_at: string;
+  data_until: string | null;
   model_version: string;
+}
+
+// The scorer only considers vessels observed in the preceding half hour.
+export function isStale(run: Forecast, now: number) {
+  return [run.scored_at, run.data_until].some((time) => {
+    const ms = time ? Date.parse(time) : NaN;
+    return !Number.isFinite(ms) || now - ms > 30 * 60_000;
+  });
 }
 
 export function arrivals(rows: Forecast[], merchantOnly: boolean) {

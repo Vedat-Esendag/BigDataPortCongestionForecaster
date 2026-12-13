@@ -316,6 +316,10 @@ def main() -> None:
         print(f"[eta] nothing to write; cleared months {', '.join(months)}")
         return
 
+    # Keep each build's read plan with its partitions, including the lookback.
+    # Separate builds may replace different months in the same training table.
+    table = table.withColumn("position_sources", F.lit(describe_plan(position_plan)))
+    table = table.withColumn("visit_sources", F.lit(describe_plan(visit_plan)))
     r1.replace_partitions(spark, table, args.output, "month", months)
     print(f"[eta] wrote {args.output}, months {', '.join(months)}")
 

@@ -20,6 +20,19 @@ ARRIVAL = datetime(2026, 10, 3, 12, 0, 0)
 SEA = (55.40, 8.20)  # outside the harbour zone
 IN_HARBOUR = (55.465, 8.44)  # inside esbjerg_r1.PORT_ZONE
 
+
+def test_model_summary_keeps_both_source_plans(spark):
+    from training.evaluate_eta import describe
+
+    df = spark.createDataFrame(
+        [(1, ARRIVAL, "dma_history", "dma_history"), (2, ARRIVAL, "dma_history_main", "dma")],
+        "mmsi long, arrival timestamp, position_sources string, visit_sources string",
+    )
+    summary = describe(df)
+    assert summary["position_sources"] == ["dma_history", "dma_history_main"]
+    assert summary["visit_sources"] == ["dma", "dma_history"]
+
+
 POSITION_DDL = (
     "mmsi string, ts timestamp, lat double, lon double, sog double, cog double, nav string, "
     "draught double"
