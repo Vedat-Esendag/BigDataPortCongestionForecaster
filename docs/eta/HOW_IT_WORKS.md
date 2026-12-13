@@ -131,8 +131,10 @@ make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<folder> ETA_MODEL_ROOT=
 
 It writes `monthly.json` and `monthly.md` to its folder (not `docs/eta/results`, which it
 refuses), and runs once: a second run stops while `monthly.json` exists. Nine folds of eight
-trials each make about 80 model fits. A dry run on a small synthetic year (1,448 snapshots)
-took about 20 minutes on a laptop, so on the real table plan for hours.
+trials each make about 80 model fits. Dry runs on small synthetic years took 17 minutes (1,448
+snapshots) and 21 minutes (5,792) on a laptop, so on the real table plan for hours. The model is
+saved only if every lead band had snapshots in the backtest, since its typical error comes from
+there.
 
 ## The output: how to read the tables
 
