@@ -4,10 +4,12 @@
     stays_by_vessel       ((mmsi), arrival DESC, port)      one vessel's stays, newest first
     eta_runs_by_port      ((port), scored_at DESC)         one row per scoring run (#78)
     eta_ships_by_run      ((port, scored_at), mmsi)        the ships of one run
+    live_positions_by_run ((port, scored_at), mmsi)        the live positions of one run (#81)
 
 The visits tables, loaded by the Spark job of #21, hold every column of the visits contract, so a
 row reads straight into `Visit`. The forecast tables are written by spark/jobs/score_eta.py: the
-ships of a run first and the run row last, so a run found in eta_runs_by_port has all its ships.
+ships and live positions of a run first and the run row last, so a run found in eta_runs_by_port
+has all its ships and positions.
 
 A range that crosses months needs one read per month, since the month is part of the partition
 key. Which months exist is read with SELECT DISTINCT on the partition key: a handful of rows (one
@@ -35,9 +37,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from api.errors import StoreUnavailable, parse_documents
-from api.models import ShipForecast, Visit
+from api.models import LivePosition, ShipForecast, Visit
 from api.settings import Settings
-from api.stores import RUN_FIELDS, ship_forecasts
+from api.stores import RUN_FIELDS, live_positions, ship_forecasts
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +52,7 @@ STAYS_CQL = "SELECT * FROM stays_by_vessel WHERE mmsi = ? AND arrival >= ? AND a
 # The clustering order is scored_at DESC, so the first row is the newest run.
 NEWEST_RUN_CQL = f"SELECT {', '.join(RUN_FIELDS)} FROM eta_runs_by_port WHERE port = ? LIMIT 1"
 RUN_SHIPS_CQL = "SELECT * FROM eta_ships_by_run WHERE port = ? AND scored_at = ?"
+RUN_LIVE_CQL = "SELECT * FROM live_positions_by_run WHERE port = ? AND scored_at = ?"
 
 # Stand-ins for "no limit" in a range query on a timestamp column.
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -163,6 +166,13 @@ class CassandraStore:
             return []
         ships = await self._query(RUN_SHIPS_CQL, port, runs[0]["scored_at"])
         return ship_forecasts(runs[0], ships, store="cassandra")
+
+    async def live(self, port: str) -> list[LivePosition]:
+        runs = await self._query(NEWEST_RUN_CQL, port)
+        if not runs:
+            return []
+        rows = await self._query(RUN_LIVE_CQL, port, runs[0]["scored_at"])
+        return live_positions(rows, store="cassandra")
 
 
 def _month_overlaps(month: str, start: datetime | None, end: datetime | None) -> bool:

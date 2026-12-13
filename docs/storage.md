@@ -154,6 +154,7 @@ serves a sample file instead, for development and tests).
 | `GET /movements?from=&to=&bucket=day\|hour&large=` | `visits_by_port_month` | as above, from 120 days before `from`; arrivals and departures counted per bucket and quality |
 | `GET /vessels/{mmsi}/stays?from=&to=` | `stays_by_vessel` | one partition, newest first |
 | `GET /forecast?port=` | `eta_runs_by_port`, then `eta_ships_by_run` | the newest run (`LIMIT 1` on `scored_at DESC`), then that run's partition; ships heading in first, then waiting off port, then leaving, nearest first; `[]` when no run is stored |
+| `GET /live?port=` | `eta_runs_by_port`, then `live_positions_by_run` | the same newest run, then its live positions partition (#81); ships moving first, those in the harbour (`in_port`) last; `[]` when no run is stored |
 | `GET /ready` | `visits_by_port_month` | 200 if the `SELECT DISTINCT` answers, 503 if not |
 
 `/forecast` (#79) serves the tables `spark/jobs/score_eta.py` writes (#78, the live ETA in
@@ -163,7 +164,11 @@ the run's `scored_at`, `data_until`, `model_version` and `model_git_sha`. A ship
 an `eta` and its `typical_error_min`: the hybrid's median validation error for that lead, a
 typical error, never a confidence interval.
 
-When Cassandra is down the visit endpoints and `/forecast` answer **503** with `{"store": "cassandra"}`, never
+`/live` (#81) serves the last live position of every ship seen in the port box in the 30 minutes
+before that run, for the map: harbour craft and ships in the harbour too. How current they are is
+the run's `scored_at`; a client that shows only current ships checks it.
+
+When Cassandra is down the visit endpoints, `/forecast` and `/live` answer **503** with `{"store": "cassandra"}`, never
 500, and `/ready` fails, so Kubernetes stops sending traffic to that pod. Rows that don't fit the
 `Visit` model are skipped, logged and counted in `api_invalid_documents_total{store="cassandra"}`.
 Timestamps go out as ISO 8601 in UTC (`2026-10-01T06:10:00Z`).

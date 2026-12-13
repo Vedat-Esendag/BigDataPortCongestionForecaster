@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from api.errors import StoreUnavailable
 from api.main import create_app
-from api.models import ShipForecast, Visit
+from api.models import LivePosition, ShipForecast, Visit
 
 
 class DownStore:
@@ -37,6 +37,9 @@ class DownStore:
         raise StoreUnavailable("cassandra", "fake outage")
 
     async def forecast(self, port: str) -> list[ShipForecast]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def live(self, port: str) -> list[LivePosition]:
         raise StoreUnavailable("cassandra", "fake outage")
 
 

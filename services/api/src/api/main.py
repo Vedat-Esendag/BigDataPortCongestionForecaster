@@ -3,6 +3,7 @@
 Where each answer comes from:
     /visits, /movements, /vessels/{mmsi}/stays   the visits store (VISITS_SOURCE)   stores/
     /forecast                                     the same store: the newest ETA run (#78)
+    /live                                         the same store: that run's live positions (#81)
     /ports                                        config/ports.yaml
 
 The app keeps no data of its own, so any number of copies can run behind one Service.
@@ -22,7 +23,7 @@ from prometheus_client import make_asgi_app
 
 from api.errors import StoreUnavailable
 from api.ports import load_ports
-from api.routes import forecast, health, ports, visits
+from api.routes import forecast, health, live, ports, visits
 from api.settings import Settings, load_settings
 from api.stores import create_store
 
@@ -41,7 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await warmup
         app.state.store.close()
 
-    app = FastAPI(title="Esbjerg port visits API", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="Esbjerg port visits API", version="0.5.0", lifespan=lifespan)
     # State is set here (not in lifespan) so the objects exist for tests that skip lifespan,
     # and so tests can swap in fakes before the app starts.
     app.state.settings = settings
@@ -63,7 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET"],
         allow_headers=["*"],
     )
-    for router_module in (health, ports, visits, forecast):
+    for router_module in (health, ports, visits, forecast, live):
         app.include_router(router_module.router)
     app.mount("/metrics", make_asgi_app())
     return app

@@ -6,6 +6,7 @@ file and Cassandra) give rows with these columns, so the same model reads both.
 
 `ShipForecast` has the columns of eta_ships_by_run (cassandra/schema.cql, written by
 spark/jobs/score_eta.py, #78), after the time and model of the run it belongs to.
+`LivePosition` has the columns of live_positions_by_run (#81), in the table's order.
 """
 
 from __future__ import annotations
@@ -116,3 +117,30 @@ class ShipForecast(BaseModel):
     method: Literal["distance_speed", "model"] | None
     # The last ETA the crew sent, if sent in the last 3 days.
     crew_eta: datetime | None
+
+
+LiveStatus = Literal["heading_in", "waiting_off_port", "leaving", "in_port"]
+# The order /live lists them in: the ships moving first, the ones in the harbour last.
+LIVE_STATUSES: tuple[LiveStatus, ...] = ("heading_in", "waiting_off_port", "leaving", "in_port")
+
+
+class LivePosition(BaseModel):
+    """One ship's last live position in the port box, as of the newest scoring run (#81): its row
+    of live_positions_by_run. The run keeps the ships seen in the 30 minutes before `scored_at`.
+
+    in_port: the position is inside the harbour zone. heading_in, waiting_off_port and leaving
+    follow the ETA's rule on the closing speed, as in /forecast.
+    """
+
+    port: str
+    scored_at: datetime
+    mmsi: int
+    name: str | None
+    ship_type: str | None
+    lat: float
+    lon: float
+    sog: float | None
+    cog: float | None
+    # The ship's last position up to scored_at.
+    position_ts: datetime
+    status: LiveStatus

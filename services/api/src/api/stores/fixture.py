@@ -1,10 +1,10 @@
 """Visits and the live forecast from JSON files, read once, at startup.
 
     visits_sample.json     a list of rows with the columns of the visits table
-    forecast_sample.json   {"eta_runs_by_port": [...], "eta_ships_by_run": [...]}: rows of the two
-                           forecast tables. The sample is two runs of spark/jobs/score_eta.py on a
-                           laptop (11 Dec 17:00 and 12 Dec 08:00 UTC, on a copy of the live feed),
-                           read back from Cassandra.
+    forecast_sample.json   {"eta_runs_by_port": [...], "eta_ships_by_run": [...],
+                           "live_positions_by_run": [...]}: rows of the three tables. The sample is
+                           two runs of spark/jobs/score_eta.py on a laptop (11 Dec 17:00 and 12 Dec
+                           08:00 UTC, on a copy of the live feed), read back from Cassandra.
 
 A row that doesn't fit its model is skipped and counted (api_invalid_documents_total), like a
 broken row from Cassandra.
@@ -17,9 +17,9 @@ from datetime import datetime
 from pathlib import Path
 
 from api.errors import parse_documents
-from api.models import ShipForecast, Visit
+from api.models import LivePosition, ShipForecast, Visit
 from api.settings import DEFAULT_FORECAST_FIXTURE
-from api.stores import in_range, ship_forecasts
+from api.stores import in_range, live_positions, ship_forecasts
 
 
 class FixtureStore:
@@ -33,6 +33,7 @@ class FixtureStore:
         tables = json.loads(forecast_path.read_text())
         self._runs = tables["eta_runs_by_port"]
         self._ships = tables["eta_ships_by_run"]
+        self._live = tables.get("live_positions_by_run", [])
 
     def try_connect(self) -> None:
         pass
@@ -51,13 +52,25 @@ class FixtureStore:
         return sorted(mine, key=lambda v: v.arrival, reverse=True)
 
     async def forecast(self, port: str) -> list[ShipForecast]:
-        runs = [r for r in self._runs if r["port"] == port]
-        if not runs:
+        newest = self._newest_run(port)
+        if newest is None:
             return []
-        newest = max(runs, key=lambda r: _moment(r["scored_at"]))
-        at = _moment(newest["scored_at"])
-        ships = [s for s in self._ships if s["port"] == port and _moment(s["scored_at"]) == at]
-        return ship_forecasts(newest, ships, store="fixture")
+        return ship_forecasts(newest, self._of_run(self._ships, newest), store="fixture")
+
+    async def live(self, port: str) -> list[LivePosition]:
+        newest = self._newest_run(port)
+        if newest is None:
+            return []
+        return live_positions(self._of_run(self._live, newest), store="fixture")
+
+    def _newest_run(self, port: str) -> dict | None:
+        runs = [r for r in self._runs if r["port"] == port]
+        return max(runs, key=lambda r: _moment(r["scored_at"])) if runs else None
+
+    @staticmethod
+    def _of_run(rows: list[dict], run: dict) -> list[dict]:
+        at = _moment(run["scored_at"])
+        return [r for r in rows if r["port"] == run["port"] and _moment(r["scored_at"]) == at]
 
 
 def _moment(value: str) -> datetime:
