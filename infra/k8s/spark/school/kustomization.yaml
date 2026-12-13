@@ -40,6 +40,13 @@ configMapGenerator:
 components:
   - image # the IMAGE setting
 
+# Gate all four drivers before Spark starts executors or creates checkpoints.
+patches:
+  - target:
+      kind: StatefulSet
+      labelSelector: app.kubernetes.io/name=kafka-to-lake
+    path: wait-for-hdfs.yaml
+
 # Executors must run the same image as their driver. Copy the image (after the mapping in
 # image/) into each recorder's SPARK_IMAGE variable, which it passes to spark-submit. An overlay
 # that changes the image must repeat this, because replacements run before a parent's images.

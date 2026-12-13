@@ -1,0 +1,27 @@
+- op: add
+  path: /spec/template/spec/initContainers
+  value:
+    - name: wait-for-hdfs
+      # Use the same entrypoint, configuration and Hadoop user as base/hdfs/init-job.yaml.
+      image: apache/hadoop:3.5.0
+      envFrom:
+        - configMapRef:
+            name: hdfs-config
+      args:
+        - bash
+        - -c
+        - |
+          set -o pipefail
+          until timeout 30s hdfs dfsadmin -safemode get | grep -Fx 'Safe mode is OFF'; do
+            echo "Waiting for HDFS to leave safe mode"
+            sleep 5
+          done
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 100
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {cpu: 500m, memory: 512Mi}
