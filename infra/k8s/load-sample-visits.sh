@@ -6,9 +6,10 @@
 # It runs the same load as school (spark/jobs/load_cassandra.py), on this machine:
 #   1. writes the sample the API ships (services/api/src/api/fixtures/visits_sample.json) as
 #      Parquet, partitioned by month, the way the visits job writes /lake/curated/visits
-#   2. port-forwards the cassandra Service and runs load_cassandra.py against it: truncate both
-#      visits tables, write every visit to both, fail if a count is off
-# Safe to repeat: the load is a full reload, so it always ends with the same 16 rows.
+#   2. port-forwards the cassandra Service and runs load_cassandra.py against it: write every
+#      visit to both visits tables, delete the visits of those months the sample doesn't have,
+#      fail if a count is off (it never truncates, #82)
+# Safe to repeat: it always ends with the same 16 rows.
 # Needs uv and Java 21 (the same as the Spark tests), and a running `make local-up` cluster.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

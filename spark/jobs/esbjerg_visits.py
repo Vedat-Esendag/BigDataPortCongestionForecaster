@@ -11,6 +11,7 @@ with dynamic partition overwrite, so running a month again replaces only that mo
 depend on the whole table: after loading new days, run every month again.
 
 Example:  spark-submit jobs/esbjerg_visits.py --from 2026-08-01 --to 2026-11-30
+          spark-submit jobs/esbjerg_visits.py --all-months    (after new days, #82)
 Exit codes: 0 all months written, 1 failed (a month with no standardized days fails).
 """
 
@@ -44,6 +45,14 @@ def month_days(month: str) -> tuple[date, date]:
 def lake_days(std: DataFrame) -> list[str]:
     """Every day the standardized table has, in order."""
     return sorted(r["day"] for r in std.select("day").distinct().collect())
+
+
+def lake_months(std: DataFrame) -> list[str]:
+    """Every month from the lake's first day to its last: what --all-months runs (#82)."""
+    days = lake_days(std)
+    if not days:
+        raise ValueError("the standardized table has no days")
+    return months_between(date.fromisoformat(days[0]), date.fromisoformat(days[-1]))
 
 
 def visits_for_months(std: DataFrame, months: list[str]) -> DataFrame:
@@ -95,19 +104,28 @@ def run_months(spark: SparkSession, std: DataFrame, months: list[str], out: str)
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
+    p.add_argument("--from", dest="start", type=date.fromisoformat)
     p.add_argument("--to", dest="end", type=date.fromisoformat, help="inclusive, default --from")
+    p.add_argument(
+        "--all-months",
+        action="store_true",
+        help="instead of --from/--to: every month from the lake's first day to its last, the run "
+        "to make after new days are cleaned (#82)",
+    )
     p.add_argument("--source", default="dma", help="ais_positions source partition")
     p.add_argument("--out", default=r1.curated_path("visits"))
     args = p.parse_args()
-    end = args.end or args.start
-    if end < args.start:
-        p.error("--to is before --from")
+    if args.all_months == bool(args.start or args.end):
+        p.error("give --from (and --to), or --all-months")
+    if not args.all_months:
+        end = args.end or args.start
+        if end < args.start:
+            p.error("--to is before --from")
 
     spark = SparkSession.builder.appName("visits").getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")  # visit_id and month are UTC
     std = r1.read_lake(spark, r1.standardized_path(args.source))
-    months = months_between(args.start, end)
+    months = lake_months(std) if args.all_months else months_between(args.start, end)
     print(f"[visits] months {months} from {r1.standardized_path(args.source)}", flush=True)
     run_months(spark, std, months, args.out)
     spark.stop()
