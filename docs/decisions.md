@@ -41,7 +41,12 @@ drift apart.
 2. **DMA replay needs one more topic.** A DMA row can hold a position, static data or both, and a
    connector writes to one topic. FilePulse writes every row to `ais.history.raw` and
    `ksql/history_split.sql` splits it into `ais.history.position` and `ais.history.static`.
-   The analysis doesn't use this route: its DMA history goes straight into HDFS (item 24).
+   The analysis doesn't use this route: its DMA history goes straight into HDFS (item 24). On
+   school ksqlDB runs the split's two queries (`CSAS_HISTORY_POSITION_1`,
+   `CSAS_HISTORY_STATIC_3`, RUNNING), but no connector feeds `ais.history.raw`: it had 0 messages
+   in the read-only audit of 10 Dec 2026 (`SHOW QUERIES`, end offsets), so they write nothing.
+   ksqlDB had a 590 MiB memory working set on 12 Dec 16:15 UTC (the node's kubelet stats summary)
+   and asks for 300m CPU and 1 GiB. It stays deployed and unused (#86, item 5).
 3. **Weather payloads stay raw JSON.** An HTTP source cannot unpack Open-Meteo's columnar hourly
    arrays into one record per hour, so `weather.*` carry `port`, `product`, `fetched_at` and the
    raw `payload`. The recorders archive them unchanged in `/lake/raw/weather_forecast` and
@@ -61,7 +66,20 @@ drift apart.
    left the API in #46, and with them the earlier choice of latest state in Redis, written by the
    Redis sink. Redis itself still runs: it is in `infra/k8s/base` and in compose, so the school
    overlay deploys it, and the `redis` Deployment was Running on 3 Dec 2026. Nothing reads or
-   writes it; #15 left it in place (item 25).
+   writes it: `redis-cli dbsize` gave 0 keys on 10 Dec. It had a 46 MiB memory working set on 12
+   Dec 16:15 UTC and asks for 100m CPU, 256 MiB and a 1 GiB claim on the /data disk.
+   **Decided 13 Dec 2026 (#86): Redis and ksqlDB (item 2) stay deployed and unused until after the
+   course, and nothing new is built on them.** Both are left from the first design, which #15
+   parked: Redis held the latest state for the prediction API, ksqlDB split the DMA replay and
+   ran the outlook alerts. The analysis needs neither, and the live ETA (#78, #79) keeps its runs
+   in Cassandra. Together they hold about 0.6 GiB of memory and almost no root disk (ksqlDB 36
+   MiB, Redis none, same reading), while removing them means changing the school deployment and
+   the checks that expect them (`infra/k8s/check.sh`, `scripts/k8s_health.py`,
+   `make k8s-test-ksqldb`). Their cost is the noise: `make k8s-check` reports the ksqlDB alert
+   query as FAIL on school ([runbook.md](runbook.md)). When they go, one PR removes `ksqldb` and
+   `redis` from `infra/k8s/base/kustomization.yaml` and those checks, and the two Deployments,
+   Services and the `data-redis` claim are deleted on school by label; compose can keep them for
+   the first-design demo.
 6. **Keys are plain strings** (MMSI or port id), values are Avro. No key schemas.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler
