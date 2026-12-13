@@ -3,9 +3,11 @@
     in   /lake/raw/ais_position, ais_static   the live feed (kafka_to_lake.py), --lookback-days
          --model (a v=... folder)             training/evaluate_eta.py test: the model and its
                                               metadata, with the committed hybrid and selection
-    out  eta_ships_by_run   one row per ship near port at --at: status, ETA and typical error
-         eta_runs_by_port   one row per run: when, how many ships, which model and code
-         (cassandra/schema.cql; the API's /forecast reads the newest run, #79)
+    out  eta_ships_by_run       one row per ship near port at --at: status, ETA and typical error
+         live_positions_by_run  one row per ship seen in the port box in the last 30 minutes:
+                                its last position and status, for the map (#81)
+         eta_runs_by_port       one row per run: when, how many ships, which model and code
+         (cassandra/schema.cql; the API's /forecast and /live read the newest run, #79, #81)
 
 Each ship near port (common.eta_live.ships_near_port: a position in the last 30 minutes, outside
 the harbour) gets the features the model was trained on, computed by the training table's code
@@ -13,8 +15,8 @@ on the live rows put in the DMA layout (common.live, adapted from PR #65). Ships
 the hybrid ETA (distance / speed under the cutoff, else the model) and its typical error; the
 others get the status waiting_off_port or leaving and no ETA.
 
-The ship rows go in first and the run row last, so a reader that starts from the newest run
-always finds its ships.
+The ship rows and the live positions go in first, both are counted, and the run row goes in last,
+so a reader that starts from the newest run always finds all its ships and positions.
 
 Example:  spark-submit --py-files dist/common.zip,dist/training.zip jobs/score_eta.py \
               --model hdfs://.../models/eta-vedat/v=20261212T045908Z --dry-run
@@ -49,6 +51,7 @@ MODEL_ROOT = "/models/eta-vedat"  # #77's model folder; the Job passes --model e
 LOOKBACK_DAYS = 8  # visits for minutes_since_departure; ETAs up to 3 days old
 CONCURRENCY = 50
 SHIPS_TABLE = "eta_ships_by_run"
+LIVE_TABLE = "live_positions_by_run"
 RUNS_TABLE = "eta_runs_by_port"
 RUN_COLUMNS = [
     "port",
@@ -196,6 +199,19 @@ def run_row(
     }
 
 
+def live_rows(rows: list) -> list[dict]:
+    """The live positions as dicts with eta_live.LIVE_COLUMNS, by status, then MMSI."""
+    out = [
+        {
+            **{c: r[c] for c in L.LIVE_COLUMNS},
+            "mmsi": int(r["mmsi"]),
+            "position_ts": utc_naive(r["position_ts"]),
+        }
+        for r in rows
+    ]
+    return sorted(out, key=lambda p: (L.LIVE_STATUSES.index(p["status"]), p["mmsi"]))
+
+
 def utc_naive(ts: datetime | None) -> datetime | None:
     """Spark hands back naive datetimes in the session zone (UTC here); mark them as UTC."""
     if ts is None:
@@ -208,31 +224,51 @@ def write(
     session: Any,
     port: str,
     ships: list[dict],
+    positions: list[dict],
     run: dict,
     execute_concurrent: Callable[..., Any],
-) -> int:
-    """Write the ships, then the run row; return how many ships the run's partition holds."""
-    columns = ["port", "scored_at", *L.SHIP_COLUMNS]
-    statement = session.prepare(insert_cql(SHIPS_TABLE, columns))
-    params = [
-        (statement, tuple([port, run["scored_at"], *(s[c] for c in L.SHIP_COLUMNS)])) for s in ships
-    ]
-    results = execute_concurrent(session, params, concurrency=CONCURRENCY)
-    failed = [result for success, result in results if not success]
-    if failed:
-        raise RuntimeError(f"{len(failed)} rows failed to write to {SHIPS_TABLE}: {failed[0]}")
+) -> tuple[int, int]:
+    """Write the ships and the live positions, count both, then write the run row.
+
+    Return how many ships and positions the run's partitions hold.
+    """
+    parts = ((SHIPS_TABLE, L.SHIP_COLUMNS, ships), (LIVE_TABLE, L.LIVE_COLUMNS, positions))
+    for table, columns, rows in parts:
+        _insert_all(session, table, columns, rows, port, run["scored_at"], execute_concurrent)
     # The API treats the run row as the publication marker. A retry can leave
-    # extra ships in this partition, even if every insert above succeeded.
-    count = session.execute(
-        f"SELECT count(*) FROM {SHIPS_TABLE} WHERE port = %s AND scored_at = %s",
-        (port, run["scored_at"]),
-    ).one()[0]
-    if count != len(ships):
-        raise RuntimeError(f"Expected {len(ships)} ships, found {count}. Run not published.")
+    # extra rows in these partitions, even if every insert above succeeded.
+    counts = []
+    for table, _, rows in parts:
+        count = session.execute(
+            f"SELECT count(*) FROM {table} WHERE port = %s AND scored_at = %s",
+            (port, run["scored_at"]),
+        ).one()[0]
+        if count != len(rows):
+            raise RuntimeError(
+                f"Expected {len(rows)} rows in {table}, found {count}. Run not published."
+            )
+        counts.append(count)
     session.execute(
         session.prepare(insert_cql(RUNS_TABLE, RUN_COLUMNS)), tuple(run[c] for c in RUN_COLUMNS)
     )
-    return count
+    return counts[0], counts[1]
+
+
+def _insert_all(
+    session: Any,
+    table: str,
+    columns: Sequence[str],
+    rows: list[dict],
+    port: str,
+    scored_at: datetime,
+    execute_concurrent: Callable[..., Any],
+) -> None:
+    statement = session.prepare(insert_cql(table, ["port", "scored_at", *columns]))
+    params = [(statement, (port, scored_at, *(r[c] for c in columns))) for r in rows]
+    results = execute_concurrent(session, params, concurrency=CONCURRENCY)
+    failed = [result for success, result in results if not success]
+    if failed:
+        raise RuntimeError(f"{len(failed)} rows failed to write to {table}: {failed[0]}")
 
 
 def connect(contact_points: list[str], port: int, keyspace: str) -> tuple[Any, Any]:
@@ -323,6 +359,8 @@ def main() -> int:
     etas = r1.eta_messages(std, days)
     ships = L.features(positions, visits, etas, port, t_naive)
     rows = scored(model, meta, ships).collect()
+    kn = float(meta["hybrid"]["min_closing_kn"])
+    positions = live_rows(L.live_positions(std, t_naive, port, kn).collect())
     spark.stop()
 
     out = ship_rows(rows, meta)
@@ -337,6 +375,12 @@ def main() -> int:
         flush=True,
     )
     print_ships(out)
+    seen = Counter(p["status"] for p in positions)
+    print(
+        f"[score-eta] live positions in the port box {len(positions)}: "
+        + ", ".join(f"{status} {seen[status]}" for status in L.LIVE_STATUSES),
+        flush=True,
+    )
     if args.dry_run:
         print("[score-eta] dry run: nothing written", flush=True)
         return 0
@@ -345,10 +389,13 @@ def main() -> int:
 
     cluster, session = connect(args.cassandra.split(","), args.cassandra_port, args.keyspace)
     try:
-        n = write(session, port.id, out, run, execute_concurrent)
+        n, m = write(session, port.id, out, positions, run, execute_concurrent)
     finally:
         cluster.shutdown()
-    print(f"[score-eta] wrote {SHIPS_TABLE} {n} rows and {RUNS_TABLE} 1 row", flush=True)
+    print(
+        f"[score-eta] wrote {SHIPS_TABLE} {n} rows, {LIVE_TABLE} {m} rows and {RUNS_TABLE} 1 row",
+        flush=True,
+    )
     return 0
 
 

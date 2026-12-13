@@ -112,3 +112,21 @@ CREATE TABLE IF NOT EXISTS eta_ships_by_run (
   crew_eta           timestamp, -- the last ETA the crew sent, at most 3 days old
   PRIMARY KEY ((port, scored_at), mmsi)
 );
+
+-- Every ship seen in the port box (config/ports.yaml bbox) in the 30 minutes before a run: its
+-- last live position, for the map (/live, #81). Written by spark/jobs/score_eta.py with the ships
+-- above and before the run row, in one partition per run.
+CREATE TABLE IF NOT EXISTS live_positions_by_run (
+  port               text,
+  scored_at          timestamp,
+  mmsi               bigint,
+  name               text,
+  ship_type          text,
+  lat                double,
+  lon                double,
+  sog                double,
+  cog                double,
+  position_ts        timestamp, -- the ship's last position up to scored_at
+  status             text,      -- heading_in, waiting_off_port, leaving, or in_port (in the harbour)
+  PRIMARY KEY ((port, scored_at), mmsi)
+);

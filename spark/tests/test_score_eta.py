@@ -166,6 +166,53 @@ def test_a_ship_is_near_port_by_its_last_position_in_the_half_hour_outside_the_h
     assert [(r.mmsi, r.snapshot_ts) for r in rows] == [("1", T - timedelta(minutes=5))]
 
 
+def test_the_live_positions_are_every_ship_in_the_port_box_in_the_half_hour(spark):
+    """#81: the map's ships. Unlike near-port, harbour craft, Class B and ships in the harbour
+    stay; a ship last seen too long ago, outside the box or after t does not."""
+    east, west, still = 90.0, 270.0, 0.1
+    a = [_position(T - timedelta(minutes=m), 10 - m, mmsi=1, cog=east) for m in (8, 4)]  # coming
+    b = [_position(T - timedelta(minutes=4), 1, mmsi=2, cog=west)]  # going away
+    c = [_position(T - timedelta(minutes=4), 1, mmsi=3, sog=still)]  # lying off the port
+    d = [_position(T - timedelta(minutes=4), 1, mmsi=4, where=INSIDE, sog=0.0)]  # in the harbour
+    e = [_position(T - timedelta(minutes=4), 1, mmsi=5, cog=east)]  # a tug: on the map too
+    f = [_position(T - timedelta(minutes=4), 1, mmsi=6, msg=18, cog=east)]  # Class B too
+    g = [_position(T - timedelta(minutes=45), 1, mmsi=7)]  # last seen 45 minutes ago
+    h = [_position(T - timedelta(minutes=4), 1, mmsi=8, where=(55.10, 8.30))]  # south of the box
+    i = [  # in the box, then out of it: its last position counts
+        _position(T - timedelta(minutes=9), 1, mmsi=9),
+        _position(T - timedelta(minutes=3), 2, mmsi=9, where=(55.10, 8.30)),
+    ]
+    j = [_position(T + timedelta(minutes=5), 1, mmsi=10)]  # after t
+    static = [_static(T - timedelta(hours=1), mmsi=m) for m in (1, 2, 3, 4, 6, 7, 8, 9, 10)] + [
+        _static(T - timedelta(hours=1), mmsi=5, ship_type=52)
+    ]
+    std = _std(spark, a + b + c + d + e + f + g + h + i + j, static)
+
+    rows = {r.mmsi: r for r in L.live_positions(std, T, PORT, 2.0).collect()}
+
+    assert {m: r.status for m, r in rows.items()} == {
+        "1": L.HEADING_IN,
+        "2": L.LEAVING,
+        "3": L.WAITING,
+        "4": L.IN_PORT,
+        "5": L.HEADING_IN,
+        "6": L.HEADING_IN,
+    }
+    assert rows["1"].position_ts == T - timedelta(minutes=4)  # the last position
+    assert (rows["1"].name, rows["1"].ship_type) == ("SHIP 1", "Cargo")
+    assert rows["5"].ship_type == "Tug"
+    assert list(rows["1"].asDict()) == L.LIVE_COLUMNS
+
+
+def test_the_status_column_is_the_status_rule(spark):
+    closings = [2.0, 11.0, 1.9, None, -1.9, -2.0]
+    df = spark.createDataFrame([(c,) for c in closings], "closing double")
+
+    out = [r.s for r in df.select(L.status_column(df.closing, 2.0).alias("s")).collect()]
+
+    assert out == [L.status(c, 2.0) for c in closings]
+
+
 def test_the_features_are_the_training_tables(spark):
     positions = [
         _position(T - timedelta(minutes=m), 100 - m, sog=s)
@@ -342,6 +389,7 @@ def table_columns(table: str) -> list[str]:
 
 def test_the_tables_hold_exactly_what_the_job_writes():
     assert table_columns(job.SHIPS_TABLE) == ["port", "scored_at", *L.SHIP_COLUMNS]
+    assert table_columns(job.LIVE_TABLE) == ["port", "scored_at", *L.LIVE_COLUMNS]
     assert table_columns(job.RUNS_TABLE) == job.RUN_COLUMNS
     cql = SCHEMA_CQL.read_text()
     assert "PRIMARY KEY ((port, scored_at), mmsi)" in cql
@@ -357,37 +405,79 @@ class FakeSession:
 
     def execute(self, cql, params=None):
         self.executed.append((cql, params))
-        ships = len([c for c in self.executed if c[0].startswith("INSERT INTO eta_ships")])
+        table = re.search(r"(?:INTO|FROM) (\w+)", cql).group(1)
+        rows = len([c for c, _ in self.executed if c.startswith(f"INSERT INTO {table} ")])
 
         class One:
             def one(self):
-                return [ships]
+                return [rows]
 
         return One()
 
 
-def test_the_ships_go_in_before_the_run_row():
+def _concurrent(s, statements, concurrency):
+    for cql, row in statements:
+        s.executed.append((cql, row))
+    return [(True, None) for _ in statements]
+
+
+def _live(mmsi):
+    return dict.fromkeys(L.LIVE_COLUMNS) | {"mmsi": mmsi}
+
+
+def test_the_ships_and_positions_go_in_and_are_counted_before_the_run_row():
     session = FakeSession()
     ships = [{c: None for c in L.SHIP_COLUMNS} | {"mmsi": m} for m in (1, 2)]
+    positions = [_live(m) for m in (1, 2, 3)]
     run = {c: None for c in job.RUN_COLUMNS} | {"port": "dkebj", "scored_at": T}
 
-    def concurrent(s, statements, concurrency):
-        for cql, row in statements:
-            s.executed.append((cql, row))
-        return [(True, None) for _ in statements]
-
-    assert job.write(session, "dkebj", ships, run, concurrent) == 2
-    tables = [re.search(r"(?:INTO|FROM) (\w+)", cql).group(1) for cql, _ in session.executed]
-    assert tables == [job.SHIPS_TABLE, job.SHIPS_TABLE, job.SHIPS_TABLE, job.RUNS_TABLE]
+    assert job.write(session, "dkebj", ships, positions, run, _concurrent) == (2, 3)
+    steps = [
+        (cql.split()[0], re.search(r"(?:INTO|FROM) (\w+)", cql).group(1))
+        for cql, _ in session.executed
+    ]
+    assert steps == [
+        *[("INSERT", job.SHIPS_TABLE)] * 2,
+        *[("INSERT", job.LIVE_TABLE)] * 3,
+        ("SELECT", job.SHIPS_TABLE),
+        ("SELECT", job.LIVE_TABLE),
+        ("INSERT", job.RUNS_TABLE),
+    ]
     assert session.executed[0][1][:3] == ("dkebj", T, 1)
+    assert session.executed[2][1] == ("dkebj", T, *_live(1).values())
 
 
 def test_missing_ship_prevents_publication():
     session = FakeSession()
     ship = dict.fromkeys(L.SHIP_COLUMNS)
-    with pytest.raises(RuntimeError, match="Expected 1 ships, found 0"):
-        job.write(session, "dkebj", [ship], {"scored_at": T}, lambda *a, **kw: [(True, None)])
+    with pytest.raises(RuntimeError, match="Expected 1 rows in eta_ships_by_run, found 0"):
+        job.write(session, "dkebj", [ship], [], {"scored_at": T}, lambda *a, **kw: [(True, None)])
     assert all(job.RUNS_TABLE not in cql for cql, _ in session.executed)
+
+
+def test_a_missing_live_position_prevents_publication_too():
+    session = FakeSession()
+
+    def drops_positions(s, statements, concurrency):
+        kept = [(cql, row) for cql, row in statements if job.LIVE_TABLE not in cql]
+        return _concurrent(s, kept, concurrency) + [(True, None)] * (len(statements) - len(kept))
+
+    with pytest.raises(RuntimeError, match="Expected 2 rows in live_positions_by_run, found 0"):
+        job.write(session, "dkebj", [], [_live(1), _live(2)], {"scored_at": T}, drops_positions)
+    assert all(job.RUNS_TABLE not in cql for cql, _ in session.executed)
+
+
+def test_live_rows_come_by_status_then_mmsi_with_numbers_for_mmsi():
+    def row(mmsi, status):
+        return dict.fromkeys(L.LIVE_COLUMNS) | {"mmsi": mmsi, "status": status, "position_ts": T}
+
+    out = job.live_rows([row("9", L.IN_PORT), row("3", L.LEAVING), row("2", L.HEADING_IN),
+                         row("1", L.IN_PORT)])  # fmt: skip
+
+    assert [(p["mmsi"], p["status"]) for p in out] == [
+        (2, L.HEADING_IN), (3, L.LEAVING), (1, L.IN_PORT), (9, L.IN_PORT),
+    ]  # fmt: skip
+    assert list(out[0]) == L.LIVE_COLUMNS
 
 
 def test_a_failed_ship_write_writes_no_run_row():
@@ -398,5 +488,5 @@ def test_a_failed_ship_write_writes_no_run_row():
 
     with pytest.raises(RuntimeError, match="1 rows failed"):
         ship = {c: None for c in L.SHIP_COLUMNS}
-        job.write(session, "dkebj", [ship], {"scored_at": T}, one_fails)
+        job.write(session, "dkebj", [ship], [], {"scored_at": T}, one_fails)
     assert session.executed == []

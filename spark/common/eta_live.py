@@ -30,7 +30,7 @@ import bisect
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from pyspark.sql import DataFrame, Window
+from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
 
 from common import esbjerg_r1 as r1
@@ -42,6 +42,8 @@ HEADING_IN = "heading_in"
 WAITING = "waiting_off_port"
 LEAVING = "leaving"
 STATUSES = (HEADING_IN, WAITING, LEAVING)
+IN_PORT = "in_port"  # live positions only (#81): the last position is inside the harbour zone
+LIVE_STATUSES = (*STATUSES, IN_PORT)
 DISTANCE_SPEED = "distance_speed"
 MODEL = "model"
 
@@ -65,6 +67,20 @@ SHIP_COLUMNS = [
     "minutes_to_arrival",
     "method",
     "crew_eta",
+]
+
+
+# The columns score_eta writes per ship seen in the port box (live_positions_by_run, #81).
+LIVE_COLUMNS = [
+    "mmsi",
+    "name",
+    "ship_type",
+    "lat",
+    "lon",
+    "sog",
+    "cog",
+    "position_ts",
+    "status",
 ]
 
 
@@ -171,6 +187,54 @@ def status(closing_speed_kn: float | None, min_closing_kn: float) -> str:
     if closing_speed_kn is not None and closing_speed_kn <= -min_closing_kn:
         return LEAVING
     return WAITING
+
+
+def status_column(closing_speed_kn: Column, min_closing_kn: float) -> Column:
+    """status() as a column: heading_in, leaving or waiting_off_port."""
+    return (
+        F.when(closing_speed_kn >= min_closing_kn, F.lit(HEADING_IN))
+        .when(closing_speed_kn <= -min_closing_kn, F.lit(LEAVING))
+        .otherwise(F.lit(WAITING))
+    )
+
+
+def live_positions(
+    std: DataFrame, t: datetime, port: Port, min_closing_kn: float, in_view_min: int = IN_VIEW_MIN
+) -> DataFrame:
+    """#81: every ship's last live position up to t, when it is from the last `in_view_min`
+    minutes and inside the port's bbox (config/ports.yaml): what the map draws.
+
+    Unlike ships_near_port, nothing is left out: Class B, harbour craft and ships in the harbour
+    are on the map too. std: the live rows in the standardized layout (live.read_standardized),
+    which carry the name and type the ship had sent by then. status: in_port when the position is
+    inside the harbour zone, else the hybrid's rule on the closing speed (status()). Columns:
+    LIVE_COLUMNS; mmsi as text, as in std.
+    """
+    latest = Window.partitionBy("mmsi").orderBy(F.desc("ts"), F.desc("line_no"))
+    since = F.lit(t - timedelta(minutes=in_view_min))
+    box = (port.bbox.min_lat, port.bbox.min_lon, port.bbox.max_lat, port.bbox.max_lon)
+    last = (
+        std.where(F.col("mmsi").isNotNull() & (F.col("ts") <= F.lit(t)))
+        .withColumn("_k", F.row_number().over(latest))
+        .where((F.col("_k") == 1) & (F.col("ts") > since))
+        .where(r1.in_box(F.col("lat"), F.col("lon"), box))
+    )
+    bearing = eta.bearing_to_port_deg(F.col("lat"), F.col("lon"), port)
+    closing = eta.closing_speed_kn(F.col("sog"), F.col("cog"), bearing)
+    inside = r1.in_box(F.col("lat"), F.col("lon"), r1.PORT_ZONE)
+    return last.select(
+        "mmsi",
+        "name",
+        F.col("shiptype").alias("ship_type"),
+        "lat",
+        "lon",
+        "sog",
+        "cog",
+        F.col("ts").alias("position_ts"),
+        F.when(inside, F.lit(IN_PORT))
+        .otherwise(status_column(closing, min_closing_kn))
+        .alias("status"),
+    )
 
 
 def typical_errors(selection: dict, edges: Sequence[float]) -> list[float]:
