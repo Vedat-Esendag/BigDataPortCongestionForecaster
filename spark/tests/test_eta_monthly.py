@@ -192,6 +192,10 @@ def test_the_monthly_stage_scores_each_month_with_a_model_that_never_saw_it(spar
     errors = L.typical_errors(meta["selection"], meta["evaluation_config"]["bands_min"])
     assert len(errors) == len(cfg.bands_min)
     assert all(e == e for e in errors)  # no NaN: every band had backtest snapshots
+    # the report is kept next to the model: on school the driver's own disk goes with its pod
+    report = next(Path(res["model_path"]).joinpath("report").glob("part-*")).read_text()
+    assert report.startswith("# ETA monthly backtest, full year")
+    assert job.saved_versions(spark, str(tmp / "m")) == [Path(res["model_path"]).name]
 
 
 def test_a_band_without_backtest_snapshots_is_named():
@@ -213,6 +217,14 @@ def test_the_monthly_stage_never_writes_into_the_committed_results(monkeypatch):
     monkeypatch.setattr(job.SparkSession, "builder", None)  # never reached
     with pytest.raises(SystemExit):
         job.main()
+
+
+def test_no_saved_version_in_a_new_or_empty_model_folder(spark, tmp_path):
+    from training import evaluate_eta as job
+
+    assert job.saved_versions(spark, str(tmp_path / "missing")) == []
+    (tmp_path / "models" / "_tmp-v=20261213T000000Z").mkdir(parents=True)  # a run that died
+    assert job.saved_versions(spark, str(tmp_path / "models")) == []
 
 
 def test_the_monthly_stage_runs_once(tmp_path, monkeypatch):
