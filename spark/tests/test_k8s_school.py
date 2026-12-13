@@ -115,7 +115,9 @@ def test_local_overlay_uses_the_same_scratch_mount_on_kinds_storage_class():
 
 def _pod_specs(path: Path) -> list[dict]:
     docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
-    return [d["spec"]["template"]["spec"] for d in docs if d["kind"] in ("StatefulSet", "Job")]
+    jobs = [d["spec"]["jobTemplate"] for d in docs if d["kind"] == "CronJob"]
+    workloads = [d for d in docs if d["kind"] in ("StatefulSet", "Job")] + jobs
+    return [d["spec"]["template"]["spec"] for d in workloads]
 
 
 def test_spark_drivers_in_their_own_pod_mount_scratch_on_the_data_disk():
@@ -126,6 +128,7 @@ def test_spark_drivers_in_their_own_pod_mount_scratch_on_the_data_disk():
         SCHOOL / "one-off" / "job-lake-check.yaml",
         SCHOOL / "one-off" / "job-week-count.yaml",
         SCHOOL / "one-off" / "job-dma-history.yaml",
+        SCHOOL / "scheduled" / "cronjob-score-eta.yaml",
     ]
     for path in paths:
         (spec,) = _pod_specs(path)
@@ -382,3 +385,85 @@ def test_the_scorer_and_the_schema_job_are_run_by_run_dma():
     assert "train-eta eta-check score-eta)" in script  # SPARK_JOBS: waited for, cleaned up
     assert "load-cassandra | train-eta | eta-check | score-eta)" in script
     assert "  eta-schema)\n    [[ $# -eq 1 ]] || usage\n    run_schema" in script
+
+
+# ------------------------------------------------------------------ the scheduled scorer
+CRON = SCHOOL / "scheduled" / "cronjob-score-eta.yaml"
+
+
+def test_the_scheduled_scorer_ships_suspended_and_never_overlaps():
+    """Every 15 minutes in UTC, suspended until resumed; one run at a time, and a few kept."""
+    cron = yaml.safe_load(CRON.read_text())
+    spec = cron["spec"]
+    job = spec["jobTemplate"]["spec"]
+
+    assert cron["kind"] == "CronJob"
+    assert (spec["schedule"], spec["timeZone"]) == ("*/15 * * * *", "Etc/UTC")
+    assert spec["suspend"] is True
+    assert spec["concurrencyPolicy"] == "Forbid"
+    assert (spec["successfulJobsHistoryLimit"], spec["failedJobsHistoryLimit"]) == (3, 3)
+    assert 0 < spec["startingDeadlineSeconds"] <= 15 * 60  # a missed run is skipped, not late
+    assert job["backoffLimit"] == 0
+    assert job["activeDeadlineSeconds"] < 15 * 60  # done or stopped before the next one is due
+    assert "ttlSecondsAfterFinished" not in job  # the history limits decide what stays
+
+
+def test_the_scheduled_scorer_runs_spark_in_its_own_pod_and_leaves_nothing_behind():
+    """Local mode: no driver or executor pods, claims or ConfigMaps per run (#67), no API token."""
+    (spec,) = _pod_specs(CRON)
+    (container,) = spec["containers"]
+    args = container["args"]
+    env = {e["name"]: e for e in container["env"]}
+
+    assert container["command"] == ["/opt/spark/bin/spark-submit"]
+    assert (_after(args, "--master"), _after(args, "--deploy-mode")) == ("local[2]", "client")
+    assert _after(args, "--py-files") == (
+        "/opt/app/spark/dist/common.zip,/opt/app/spark/dist/training.zip"
+    )
+    assert _after(args, "/opt/app/spark/jobs/score_eta.py") == "--model"
+    assert not [a for a in args if a.startswith("spark.kubernetes")]
+    assert spec["automountServiceAccountToken"] is False
+    assert "serviceAccountName" not in spec
+    assert spec["enableServiceLinks"] is False
+    assert env["CASSANDRA_PORT"]["value"] == "9042"
+    assert env["CASSANDRA_CONTACT_POINTS"]["value"] == "cassandra"
+    assert env["HDFS_URI"]["valueFrom"]["configMapKeyRef"]["name"] == "spark-school-env"
+    assert "--dry-run" not in args and not [a for a in args if "--output" in a]
+
+
+def test_the_scheduled_and_the_one_off_scorer_use_the_same_model():
+    one_off, _ = _args_and_confs("job-score-eta.yaml")
+    (spec,) = _pod_specs(CRON)
+
+    assert _after(spec["containers"][0]["args"], "--model") == _after(one_off, "--model")
+
+
+def test_the_cronjob_is_applied_on_its_own_with_the_shared_image():
+    school = yaml.safe_load((SCHOOL / "kustomization.yaml").read_text())
+    scheduled = yaml.safe_load((SCHOOL / "scheduled" / "kustomization.yaml").read_text())
+    (replacement,) = scheduled["replacements"]
+
+    assert not [r for r in school["resources"] if "scheduled" in r or "cronjob" in r]
+    assert scheduled["resources"] == ["cronjob-score-eta.yaml"]
+    assert scheduled["components"] == ["../image"]
+    assert replacement["source"]["fieldPath"].endswith("containers.[name=score].image")
+    (target,) = replacement["targets"]
+    assert target["fieldPaths"] == [
+        "spec.jobTemplate.spec.template.spec.containers.[name=score].env.[name=SPARK_IMAGE].value"
+    ]
+
+
+def test_make_runs_the_cronjob_script_which_checks_the_disk_before_it_starts_anything():
+    makefile = (K8S.parents[1] / "Makefile").read_text()
+    script = (SCHOOL / "scheduled" / "score-eta-cron.sh").read_text()
+
+    assert "ACTION ?= apply\n" in makefile
+    assert 'infra/k8s/spark/school/scheduled/score-eta-cron.sh "$(ACTION)"' in makefile
+    assert 'MIN_FREE_GIB="${MIN_FREE_GIB:-2}"' in script  # the runbook's gate for Spark Jobs
+    assert '-l "$SELECTOR"' in script and "SELECTOR=scheduled=score-eta" in script
+    apply = script[script.index("  apply)") : script.index("  resume)")]
+    resume = script[script.index("  resume)") : script.index("  suspend)")]
+    suspend = script[script.index("  suspend)") : script.index("  status)")]
+    assert apply.index("check_disk") < apply.index("kubectl")
+    assert resume.index("check_disk") < resume.index("check_tables") < resume.index("set_suspend")
+    assert "set_suspend true" in suspend and "check_disk" not in suspend

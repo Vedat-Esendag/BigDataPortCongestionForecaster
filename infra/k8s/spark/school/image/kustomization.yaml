@@ -1,4 +1,5 @@
-# The Spark image for everything in ../ and ../one-off, in one place. Both list this component.
+# The Spark image for everything in ../, ../one-off and ../scheduled, in one place. All three list
+# this component.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 

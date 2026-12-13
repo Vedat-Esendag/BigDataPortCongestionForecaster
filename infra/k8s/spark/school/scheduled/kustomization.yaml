@@ -1,0 +1,35 @@
+# Scheduled Jobs for the school cluster: the live ETA every 15 minutes (score-eta, #78). Kept out
+# of ../ on purpose, like one-off/, so deploying ../ never creates them. Apply by label, through
+#   make k8s-score-eta-cron
+# (score-eta-cron.sh). Needs the settings ConfigMaps from ../ and the ETA tables
+# (make k8s-eta-schema).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: bd-gr-05
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: port-forecaster
+      env: school
+      layer: spark-jobs
+    includeTemplates: true
+
+resources:
+  - cronjob-score-eta.yaml
+
+components:
+  - ../image # the IMAGE setting, shared with ../ and ../one-off
+
+# The run row records the image that scored: the container's own image, after the component.
+replacements:
+  - source:
+      kind: CronJob
+      name: score-eta
+      fieldPath: spec.jobTemplate.spec.template.spec.containers.[name=score].image
+    targets:
+      - select:
+          kind: CronJob
+          name: score-eta
+        fieldPaths:
+          - spec.jobTemplate.spec.template.spec.containers.[name=score].env.[name=SPARK_IMAGE].value
