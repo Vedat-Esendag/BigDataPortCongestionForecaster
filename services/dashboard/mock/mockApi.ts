@@ -57,7 +57,7 @@ export function mockApi(): Plugin {
 
         if (url.pathname === "/ports") {
           body = ports;
-        } else if (url.pathname === "/forecast") {
+        } else if (url.pathname === "/forecast" || url.pathname === "/live") {
           body = [];
         } else if (url.pathname === "/visits") {
           body = visits.filter(
