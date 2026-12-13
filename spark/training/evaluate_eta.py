@@ -2,7 +2,8 @@
 
 Input:  an ETA training table (jobs/build_eta_dataset.py, common.eta_dataset.OUTPUT_COLUMNS)
 Config: config/eta_eval.yaml (splits, bands, crew-ETA window, bootstrap, tie rule)
-Output: --out-dir (default docs/eta/results): selection.json/.md, test.json/.md, backtest.md
+Output: --out-dir (default docs/eta/results): selection.json/.md, test.json/.md, backtest.md;
+        monthly.json/.md (the monthly stage, another --out-dir)
 
 Two stages, run in this order:
 
@@ -26,6 +27,15 @@ Two stages, run in this order:
             them next to the model (<model>/evaluation), so a check never touches the
             committed results.
 
+A third stage, for the full year (config monthly_backtest, #96 data):
+
+    monthly Rolling-origin backtest by month: for each test month (March to November 2026) the
+            choices of `select` are made on the month before it, with models trained on the
+            months before that; the chosen setting is refitted on every earlier month and
+            scores the test month. Then the final model is trained on every month with the
+            choices the folds made most often (a draw by the tie rule's order). Writes
+            monthly.json/.md to an --out-dir that is not docs/eta/results, once.
+
 Fixed, not tuned: the label (minutes_to_arrival), the target ("residual": the trees learn the
 correction to distance / speed, as in the #64 and PR #65 models) and the loss (squared).
 
@@ -34,6 +44,7 @@ Every method is scored on the same snapshots: the model, distance / speed, and t
 the true minutes to arrival; intervals resample ships (common.eta_eval).
 
 Run: make eta-select ETA_INPUT=<table>  then  make eta-test ETA_INPUT=<table>
+     make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<dir>   (the full year)
 """
 
 from __future__ import annotations
@@ -414,9 +425,16 @@ def tables(data: dict, cfg: ev.EvalConfig, keys: list[str]) -> dict:
 
 
 # ---------------------------------------------------------------------------- stages
-def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
-    data = load_table(spark, args.input, cfg)
-    train, validation, _ = frozen_splits(data, cfg)
+def select_on(
+    train: DataFrame, validation: DataFrame, cfg: ev.EvalConfig
+) -> tuple[dict, DataFrame]:
+    """Every choice of the select stage, made on `validation` with models trained on `train`.
+
+    The feature groups and tree setting by the tie rule, then with that model the hybrid cutoff
+    (the validation best) and the fallback. Returns (choices, the validation rows scored by the
+    chosen model alone). The select stage runs it once on the frozen split; the monthly stage
+    once per test month, on the month before it.
+    """
     train, validation = train.cache(), validation.cache()
     options, skipped = feature_options(train, cfg)
     for g, why in skipped.items():
@@ -436,17 +454,7 @@ def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
     scored_val = scored_minutes(model, validation).cache()
     hybrid = choose_cutoff(scored_val, cfg)
     fallback = choose_fallback(scored_val, hybrid, cfg)
-
-    selection = {
-        "stage": "select",
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "input": {
-            "label": args.input_label or args.input,
-            "rows_sha256": keys_sha256(data),
-            **describe(data),
-        },
-        "config": cfg.as_dict(),
-        "fixed": {"label": LABEL, "target": TARGET, "loss": "squared", "near_port_switch": False},
+    choices = {
         "splits": {"train": describe(train), "validation": describe(validation)},
         "feature_groups_skipped": skipped,
         "trials": trials,
@@ -460,6 +468,25 @@ def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
         },
         "hybrid": hybrid,
         "fallback": fallback,
+    }
+    return choices, scored_val
+
+
+def stage_select(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
+    data = load_table(spark, args.input, cfg)
+    train, validation, _ = frozen_splits(data, cfg)
+    choices, scored_val = select_on(train, validation, cfg)
+    selection = {
+        "stage": "select",
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": {
+            "label": args.input_label or args.input,
+            "rows_sha256": keys_sha256(data),
+            **describe(data),
+        },
+        "config": cfg.as_dict(),
+        "fixed": {"label": LABEL, "target": TARGET, "loss": "squared", "near_port_switch": False},
+        **choices,
     }
     selection["validation_bands"] = validation_bands(scored_val, selection, cfg)
     return selection
@@ -575,6 +602,299 @@ def stage_test(spark: SparkSession, args, cfg: ev.EvalConfig, sel: dict) -> dict
         log.info("saved the final model to %s", path)
     result["model_metadata"] = metadata
     return result
+
+
+# ------------------------------------------------------------------- monthly backtest
+def monthly_folds(cfg: ev.EvalConfig) -> list[dict]:
+    """One fold per test month M (config monthly_backtest): train on the arrivals before the
+    month before M, validate on that month, score M. (start, end) pairs, end exclusive; None is
+    open (the data starts at year_first_arrival_day and ends at year_last_arrival_day)."""
+    folds = []
+    for i, month in enumerate(cfg.test_months):
+        val_from = ev.month_start(ev.shift_month(month, -1))
+        test_from = ev.month_start(month)
+        last = i == len(cfg.test_months) - 1
+        test_end = None if last else ev.month_start(ev.shift_month(month, 1))
+        folds.append(
+            {
+                "test_month": month,
+                "validation_month": ev.shift_month(month, -1),
+                "train": (None, val_from),
+                "validation": (val_from, test_from),
+                "test": (test_from, test_end),
+            }
+        )
+    return folds
+
+
+def _ranked(keys: list, order) -> list[tuple]:
+    """(key, folds) most often first; a draw goes to the smaller order(key)."""
+    counts: dict = {}
+    for k in keys:
+        counts[k] = counts.get(k, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], order(kv[0])))
+
+
+def final_choice(fold_choices: list[dict], cfg: ev.EvalConfig) -> dict:
+    """What the final model uses: each choice the one the folds made most often, counted on its
+    own (model setting, hybrid, fallback margin). A draw goes by the tie rule's order."""
+    gate_rank = {g: k for k, g in enumerate(GATES)}
+
+    def setting_key(c: dict) -> tuple:
+        s = c["chosen"]["setting"]
+        return (tuple(c["chosen"]["groups"]), s["max_depth"], s["max_iter"], bool(s["weighted"]))
+
+    def setting_order(k: tuple) -> tuple:
+        groups, depth, iters, weighted = k
+        setting = {"max_depth": depth, "max_iter": iters, "weighted": weighted}
+        return (len(groups), *TE.setting_complexity(setting), groups)
+
+    settings = _ranked([setting_key(c) for c in fold_choices], setting_order)
+    hybrids = _ranked(
+        [(c["hybrid"]["gate"], float(c["hybrid"]["cutoff_min"])) for c in fold_choices],
+        lambda k: (k[1], gate_rank[k[0]]),
+    )
+    margins = _ranked(
+        [c["fallback"]["margin"] for c in fold_choices],
+        lambda m: (0, 0.0) if m is None else (1, float(m)),
+    )
+    (groups, depth, iters, weighted), _ = settings[0]
+    (gate, cutoff), _ = hybrids[0]
+    margin, _ = margins[0]
+    return {
+        "rule": "each choice the one the monthly folds made most often; a draw goes by the tie "
+        "rule's order (fewer feature groups, fewer trees x depth, unweighted; the smaller "
+        "cutoff, then the plain gate; no fallback, then the stricter margin)",
+        "groups": list(groups),
+        "setting": {"max_depth": depth, "max_iter": iters, "weighted": weighted},
+        "hybrid": {
+            "gate": gate,
+            "cutoff_min": cutoff,
+            "min_closing_kn": gate_closing_kn(gate, cfg),
+        },
+        "fallback_margin": margin,
+        "votes": {
+            "setting": [
+                {
+                    "groups": list(k[0]),
+                    "setting": {"max_depth": k[1], "max_iter": k[2], "weighted": k[3]},
+                    "folds": n,
+                }
+                for k, n in settings
+            ],
+            "hybrid": [{"gate": g, "cutoff_min": c, "folds": n} for (g, c), n in hybrids],
+            "fallback": [{"margin": m, "folds": n} for m, n in margins],
+        },
+    }
+
+
+def empty_bands(rows: list[dict]) -> list[str]:
+    """The lead bands with no snapshot in a band_rows table (the "all" row aside)."""
+    return [r["band"] for r in rows if r["band"] != "all" and r["hybrid"]["n"] == 0]
+
+
+def stage_monthly(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
+    """The full-year rolling-origin monthly backtest and the final model (config
+    monthly_backtest). Each test month is scored by a model chosen on the month before it and
+    trained only on earlier months; the final model is trained on every month with the choices
+    the folds made most often."""
+    data = TE.load_training_data(
+        spark, cfg.year_first_arrival_day, cfg.year_last_arrival_day, LABEL, args.input
+    ).cache()
+    the_input = {
+        "path": args.input,
+        "label": args.input_label or args.input,
+        "rows_sha256": keys_sha256(data),
+        **describe(data),
+    }
+    keys = [k for k, _ in METHODS]
+    folds, fold_rows, last_model_alone = [], [], None
+    for f in monthly_folds(cfg):
+        train, validation, test = (
+            between(data, *f[part]) for part in ("train", "validation", "test")
+        )
+        for name, part in (("train", train), ("validation", validation), ("test", test)):
+            if part.limit(1).count() == 0:
+                raise SystemExit(f"test month {f['test_month']}: no {name} arrivals")
+        log.info("test month %s: choosing on %s", f["test_month"], f["validation_month"])
+        choices, _ = select_on(train, validation, cfg)
+        trained_on = between(data, None, f["test"][0]).cache()
+        model = fit(trained_on, choices["chosen"]["setting"], choices["chosen"])
+        model_alone = scored_minutes(model, test).cache()
+        rows = collect(final_answer(model_alone, choices), answers(choices))
+        fold_rows.append(rows)
+        last_model_alone = model_alone
+        folds.append(
+            {
+                "test_month": f["test_month"],
+                "validation_month": f["validation_month"],
+                "selection": choices,
+                "trained_on": describe(trained_on),
+                "test": describe(test),
+                **tables(rows, cfg, keys),
+            }
+        )
+        log.info("test month %s: %s", f["test_month"], folds[-1]["all_rows"][-1]["hybrid"])
+    pooled = {k: np.concatenate([r[k] for r in fold_rows]) for k in fold_rows[0]}
+
+    final = final_choice([f["selection"] for f in folds], cfg)
+    options, _ = feature_options(data, cfg)
+    features = next((o for o in options if o["groups"] == final["groups"]), None)
+    if features is None:
+        raise SystemExit(f"feature groups {final['groups']} have no values in the whole year")
+    model = fit(data, final["setting"], features)
+    hybrid = final["hybrid"]
+    cells = []
+    if final["fallback_margin"] is not None:
+        # Fitted on held-out predictions: the last test month, scored by its fold's model.
+        on = TE.with_hybrid(last_model_alone, hybrid["cutoff_min"], hybrid["min_closing_kn"])
+        cells = TE.fit_fallbacks(on, final["fallback_margin"])
+    result = {
+        "stage": "monthly",
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "input": the_input,
+        "build": build_info(),
+        "config": cfg.as_dict(),
+        "fixed": {"label": LABEL, "target": TARGET, "loss": "squared", "near_port_switch": False},
+        "folds": folds,
+        "pooled": tables(pooled, cfg, keys),
+        "final": {
+            **final,
+            "numeric": features["numeric"],
+            "categorical": features["categorical"],
+            "fallback_cells": cells,
+            "fallback_cells_fitted_on": (
+                f"the last test month ({cfg.test_months[-1]}), scored by its fold's model"
+                if cells or final["fallback_margin"] is not None
+                else None
+            ),
+            "trained_on": describe(data),
+        },
+    }
+    metadata = {
+        "label": LABEL,
+        "target": TARGET,
+        "numeric_features": features["numeric"],
+        "categorical_features": features["categorical"],
+        "tree_settings": final["setting"],
+        "hybrid": {
+            **hybrid,
+            "rule": "distance / speed (capped) when its own prediction is below cutoff_min "
+            "(gate heading_in: and the ship closes on the port at min_closing_kn or more), "
+            "else the model",
+            "chosen_on": final["rule"],
+        },
+        "fallbacks": cells,
+        "fallback_margin": final["fallback_margin"],
+        "build": result["build"],
+        "input": the_input,
+        "trained_on": result["final"]["trained_on"],
+        "splits": {
+            "monthly_test_months": list(cfg.test_months),
+            "final_model_trained_on": "every arrival from year_first_arrival_day to "
+            "year_last_arrival_day",
+        },
+        # score_eta.py reads the typical error per band from here: the hybrid's median in the
+        # pooled backtest, every snapshot scored by a model that had not seen its month.
+        "selection": {
+            "validation_bands": result["pooled"]["all_rows"],
+            "typical_error_from": "the pooled monthly backtest (out-of-sample), not a "
+            "validation split",
+            "votes": final["votes"],
+        },
+        "evaluation_config": cfg.as_dict(),
+    }
+    missing = empty_bands(result["pooled"]["all_rows"])
+    if missing and args.model_root:
+        # score_eta.py takes each ETA's typical error from these bands; NaN would reach /forecast
+        raise SystemExit(f"no backtest snapshots in the bands {missing}: model not saved")
+    if args.model_root:
+        evaluation = json.dumps({**result, "model_metadata": metadata}, default=str)
+        result["model_path"] = TE.save_model(
+            spark,
+            model,
+            metadata,
+            args.model_root,
+            datetime.now(timezone.utc),
+            texts={"evaluation": evaluation},
+        )
+        log.info("saved the final model to %s", result["model_path"])
+    result["model_metadata"] = metadata
+    return result
+
+
+def monthly_markdown(res: dict) -> str:
+    """monthly.md: the choices per test month, each month's table, the pooled tables, the final."""
+    fin = res["final"]
+    lines = [
+        "# ETA monthly backtest, full year",
+        "",
+        "Generated by `spark/training/evaluate_eta.py monthly`; do not edit by hand. Each test "
+        "month is scored by a model whose settings were chosen on the month before it and that "
+        "was trained only on earlier months (config/eta_eval.yaml, monthly_backtest).",
+        "",
+        f"- Input: {res['input']['label']}, {res['input']['arrivals']:,} arrivals "
+        f"({res['input']['first_arrival']} to {res['input']['last_arrival']}), rows SHA-256 "
+        f"`{res['input']['rows_sha256'][:16]}…`",
+        "- Cells: minutes off, median [95 % CI] · mean [95 % CI]; intervals resample ships",
+        "",
+        "## Choices per test month",
+        "",
+        "| Test month | Choice: train arrivals | Choice: validation month (arrivals) | Features | "
+        "Trees | Hybrid | Fallback | Test arrivals | Hybrid median · mean |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for f in res["folds"]:
+        sel, h = f["selection"], f["selection"]["hybrid"]
+        s, a = sel["chosen"]["setting"], f["all_rows"][-1]["hybrid"]
+        lines.append(
+            f"| {f['test_month']} | {sel['splits']['train']['arrivals']:,} | "
+            f"{f['validation_month']} ({sel['splits']['validation']['arrivals']:,}) | "
+            f"{', '.join(sel['chosen']['groups']) or 'base'} | "
+            f"{s['max_depth']} x {s['max_iter']}{' weighted' if s['weighted'] else ''} | "
+            f"{h['gate']} {h['cutoff_min']:g} min | {sel['fallback']['margin'] or 'none'} | "
+            f"{f['test']['arrivals']:,} | {a['median']:.0f} · {a['mean']:.0f} |"
+        )
+    s = fin["setting"]
+    lines += [
+        "",
+        "## All test months pooled",
+        "",
+        "Every snapshot of every test month, each scored by the model of its own month.",
+        "",
+        ev.markdown_table(res["pooled"]["all_rows"], METHODS),
+        "",
+        "### Pooled, only the snapshots with a valid crew ETA",
+        "",
+        ev.markdown_table(res["pooled"]["crew_rows"], METHODS),
+        "",
+        "## Final model",
+        "",
+        f"Trained on {fin['trained_on']['arrivals']:,} arrivals "
+        f"({fin['trained_on']['first_arrival']} to {fin['trained_on']['last_arrival']}). "
+        f"{fin['rule'][0].upper()}{fin['rule'][1:]}.",
+        "",
+        f"- Features: {', '.join(fin['groups']) or 'base'}; trees {s['max_depth']} x "
+        f"{s['max_iter']}{' weighted' if s['weighted'] else ''} "
+        f"(chosen by {fin['votes']['setting'][0]['folds']} of {len(res['folds'])} months)",
+        f"- Hybrid: {fin['hybrid']['gate']} {fin['hybrid']['cutoff_min']:g} min "
+        f"({fin['votes']['hybrid'][0]['folds']} of {len(res['folds'])} months)",
+        f"- Fallback: {fin['fallback_margin'] or 'none'} "
+        f"({fin['votes']['fallback'][0]['folds']} of {len(res['folds'])} months)",
+        f"- Model: {res.get('model_path', 'not saved (no --model-root)')}",
+        "",
+    ]
+    for f in res["folds"]:
+        lines += [
+            f"## {f['test_month']}",
+            "",
+            f"Trained on {f['trained_on']['arrivals']:,} arrivals before {f['test_month']}; "
+            f"settings chosen on {f['validation_month']}.",
+            "",
+            ev.markdown_table(f["all_rows"], METHODS),
+            "",
+        ]
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------- output
@@ -809,7 +1129,7 @@ def print_check(res: dict, test_md: str) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("stage", choices=("select", "test", "render"))
+    p.add_argument("stage", choices=("select", "test", "render", "monthly"))
     p.add_argument("--input", help="the ETA training table (Parquet); not for render")
     p.add_argument("--input-label", help="how the result files name the input")
     p.add_argument("--out-dir", default=str(DEFAULT_OUT))
@@ -818,7 +1138,9 @@ def main() -> None:
         "--selection", help="test: the selection.json to apply (default <out-dir>/selection.json)"
     )
     p.add_argument(
-        "--rerun", action="store_true", help="test: overwrite test.json (only to reproduce it)"
+        "--rerun",
+        action="store_true",
+        help="test, monthly: overwrite test.json / monthly.json (only to reproduce them)",
     )
     p.add_argument(
         "--other-input",
@@ -852,12 +1174,22 @@ def main() -> None:
         p.error("--other-input is for the test stage, with an --out-dir outside docs/eta/results")
     if args.stage == "test" and (out / "test.json").exists() and not args.rerun:
         raise SystemExit(f"{out / 'test.json'} exists: the test split is scored once")
+    if args.stage == "monthly":
+        if out.resolve() == DEFAULT_OUT.resolve():
+            p.error("monthly writes its own results: give an --out-dir outside docs/eta/results")
+        if (out / "monthly.json").exists() and not args.rerun:
+            raise SystemExit(f"{out / 'monthly.json'} exists: the monthly backtest runs once")
     cfg = ev.load_eta_eval()
     spark = SparkSession.builder.appName(f"evaluate-eta-{args.stage}").getOrCreate()
     spark.conf.set("spark.sql.session.timeZone", "UTC")
     spark.sparkContext.setLogLevel("WARN")
 
-    if args.stage == "select":
+    if args.stage == "monthly":
+        res = stage_monthly(spark, args, cfg)
+        _json(res, out / "monthly.json")
+        (out / "monthly.md").write_text(monthly_markdown(res))
+        print(f"[monthly] wrote {out / 'monthly.json'} and monthly.md", flush=True)
+    elif args.stage == "select":
         sel = stage_select(spark, args, cfg)
         _json(sel, out / "selection.json")
         (out / "selection.md").write_text(selection_markdown(sel))

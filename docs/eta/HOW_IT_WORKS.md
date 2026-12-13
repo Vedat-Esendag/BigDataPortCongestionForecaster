@@ -93,6 +93,47 @@ The fallback's cells are fitted on the first half of the validation arrivals and
 
 The test stage refuses to run a second time (`test.json` exists), so test results can't be tuned by rerunning. The one exception so far is the second scoring above: the first scoring was moved to `results/scoring1/`, not deleted.
 
+## The full-year retrain: a monthly backtest (#96)
+
+With the history from 1 Dec 2025 to 27 Nov 2026 (two sources, #96), the model can learn from a
+whole year. How it will be judged is fixed in `config/eta_eval.yaml` (`monthly_backtest`), on
+13 Dec 2026, before any run on the full year. The November test weeks above can't judge it: they
+have been looked at twice (#76). So the main evidence is a **rolling-origin backtest by month**.
+
+| | For test month M (March to November 2026) |
+|---|---|
+| Choose | Train on every arrival from 1 Dec 2025 up to the month before M; validate on the month before M. The same choices as above, the same way: feature groups and trees by the tie rule, the hybrid cutoff as the validation best, the fallback on the two halves of that month. |
+| Score | Refit those settings on every arrival before M, then score M (November up to the 27th). |
+
+So every month from March to November is scored by a model that never saw it, chosen without
+looking at it. March's model learns from December and January and is chosen on February;
+November's learns from December to September and is chosen on October. A month is the
+validation month of the next one, which is how a rolling origin works: each fold only ever uses
+what came before its test month.
+
+The **pooled** table puts every test month's snapshots together, each scored by its own month's
+model. Read it like the tables above: bands by the true lead, intervals that resample ships.
+
+**The final model** is trained on every arrival of the year, with the choices the folds made
+**most often**. Each choice is counted on its own: the model setting (feature groups and trees),
+the hybrid (gate and cutoff) and the fallback margin. A draw goes the tie rule's way: fewer
+feature groups, fewer trees × depth, no weighting; for the hybrid the smaller cutoff, then the
+plain gate; for the fallback none, then the stricter margin. If a fallback margin wins, its cells
+are fitted on the last test month's held-out predictions. The final model's typical error per
+band, which `/forecast` shows next to each ETA, is the hybrid's median in the pooled backtest:
+every snapshot there was scored by a model that hadn't seen its month.
+
+Run it once the table for the year exists (`make k8s-eta-data FROM=2025-12-01 TO=2026-11-27`):
+
+```bash
+make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<folder> ETA_MODEL_ROOT=<where to save>
+```
+
+It writes `monthly.json` and `monthly.md` to its folder (not `docs/eta/results`, which it
+refuses), and runs once: a second run stops while `monthly.json` exists. Nine folds of eight
+trials each make about 80 model fits. A dry run on a small synthetic year (1,448 snapshots)
+took about 20 minutes on a laptop, so on the real table plan for hours.
+
 ## The output: how to read the tables
 
 Results are reported per **band of true time to arrival**: 0–30 min, 30 min–1 h, 1–3 h, 3–6 h, 6–12 h, 12–24 h, 24 h+. The band uses hindsight (how far out the ship really was); it is only for reporting, never for choosing an answer.

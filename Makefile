@@ -17,7 +17,7 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer eta-check-frozen eta-select eta-test spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	compose-config run-producer eta-check-frozen eta-select eta-test eta-monthly spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
 	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-schema k8s-score-eta k8s-score-eta-cron \
@@ -186,6 +186,7 @@ fmt: ## Auto-fix lint problems and format the code
 ETA_INPUT ?=
 ETA_INPUT_LABEL ?=
 ETA_MODEL_ROOT ?=
+ETA_MONTHLY_OUT ?= $(CURDIR)/docs/eta/year
 ETA_SPARK := PYSPARK_SUBMIT_ARGS="--driver-memory 6g --conf spark.ui.enabled=false --conf spark.sql.shuffle.partitions=16 pyspark-shell"
 
 eta-check-frozen: ## Check the ETA harness on the PR #65 review's frozen snapshots: make eta-check-frozen FROZEN_CSV=shared_snapshots.csv
@@ -196,6 +197,9 @@ eta-select: ## Choose the ETA settings on the validation split only: make eta-se
 
 eta-test: ## Score the chosen ETA setting on the test split (once) and run the backtest: make eta-test ETA_INPUT=<table>
 	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.evaluate_eta test --input "$(ETA_INPUT)" $(if $(ETA_MODEL_ROOT),--model-root "$(ETA_MODEL_ROOT)")
+
+eta-monthly: ## Full-year monthly backtest (once) and final model: make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<dir>
+	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.evaluate_eta monthly --input "$(ETA_INPUT)" --out-dir "$(ETA_MONTHLY_OUT)" $(if $(ETA_INPUT_LABEL),--input-label "$(ETA_INPUT_LABEL)") $(if $(ETA_MODEL_ROOT),--model-root "$(ETA_MODEL_ROOT)")
 
 
 run-producer: ## Run the AIS producer on the host (needs AISSTREAM_API_KEY in .env)

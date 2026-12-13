@@ -17,6 +17,7 @@ review's frozen snapshot file (training/check_frozen_snapshots.py).
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,6 +47,10 @@ class EvalConfig:
     hybrid_gates: tuple[str, ...]
     heading_in_min_closing_kn: float
     fallback_margins: tuple[float, ...]
+    # The full-year monthly backtest (monthly_backtest in the config)
+    year_first_arrival_day: str
+    year_last_arrival_day: str
+    test_months: tuple[str, ...]
 
     def as_dict(self) -> dict:
         """JSON-ready, for the model metadata and the result files."""
@@ -80,6 +85,9 @@ def load_eta_eval(path: Path | None = None) -> EvalConfig:
         hybrid_gates=tuple(raw["selection"]["hybrid_gates"]),
         heading_in_min_closing_kn=float(raw["selection"]["heading_in_min_closing_kn"]),
         fallback_margins=tuple(float(m) for m in raw["selection"]["fallback_margins"]),
+        year_first_arrival_day=str(raw["monthly_backtest"]["first_arrival_day"]),
+        year_last_arrival_day=str(raw["monthly_backtest"]["last_arrival_day"]),
+        test_months=tuple(str(m) for m in raw["monthly_backtest"]["test_months"]),
     )
     if not cfg.validation_from < cfg.test_from:
         raise ValueError("validation_from must be before test_from")
@@ -89,7 +97,44 @@ def load_eta_eval(path: Path | None = None) -> EvalConfig:
         raise ValueError("backtest origins must be in order")
     if list(cfg.bands_min) != sorted(cfg.bands_min) or cfg.bands_min[0] != 0:
         raise ValueError("bands_min must start at 0 and go up")
+    check_test_months(cfg)
     return cfg
+
+
+def month_start(month: str) -> datetime:
+    """'2026-03' -> 2026-03-01 00:00."""
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise ValueError(f"not a YYYY-MM month: {month!r}")
+    return datetime(int(month[:4]), int(month[5:]), 1)
+
+
+def shift_month(month: str, by: int) -> str:
+    """The month `by` months after (negative: before) `month`, as YYYY-MM."""
+    start = month_start(month)
+    k = start.year * 12 + start.month - 1 + by
+    return f"{k // 12:04d}-{k % 12 + 1:02d}"
+
+
+def check_test_months(cfg: EvalConfig) -> None:
+    """Test months in order, each with a validation month and some training data before it."""
+    months = list(cfg.test_months)
+    if not months:
+        raise ValueError("monthly_backtest.test_months is empty")
+    for m in months:
+        month_start(m)
+    if months != sorted(set(months)):
+        raise ValueError("monthly_backtest.test_months must be in order, each once")
+    first = datetime.fromisoformat(cfg.year_first_arrival_day)
+    last = datetime.fromisoformat(cfg.year_last_arrival_day)
+    if month_start(shift_month(months[0], -1)) <= first:
+        raise ValueError(
+            f"the first test month {months[0]} leaves no training month before its validation "
+            f"month (data from {cfg.year_first_arrival_day})"
+        )
+    if month_start(months[-1]) > last:
+        raise ValueError(
+            f"the last test month {months[-1]} starts after {cfg.year_last_arrival_day}"
+        )
 
 
 # ------------------------------------------------------------------------------- bands
