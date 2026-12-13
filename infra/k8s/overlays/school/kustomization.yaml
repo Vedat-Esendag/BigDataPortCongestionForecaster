@@ -27,13 +27,14 @@ images:
   - name: pf/kafka-connect
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
     newTag: dede587
-  # The visits API and the dashboard (#26). The API is 813deb4 (main after #105: /forecast, the
-  # live ETA of #79; before it 87d8276; digest
-  # sha256:2c4da87aba17437e7e23f9a31c4ee17384bda2d80ab246e5ac636390639fcf70). The dashboard is
-  # a5096d6 (#62 polish, #69; before it 65a2f02): nginx with 2 workers, not one per CPU.
+  # The visits API and the dashboard (#26). The API is 1652c70 (main after #120 and #122: /live
+  # for the map, #81, next to /forecast; pushed by the Push images workflow, digest
+  # sha256:f3a809088b6ff61eec1c29df29af979b323333f5792eacaa221fabc9a3cc6f93; before it 813deb4
+  # and 87d8276). The dashboard is a5096d6 (#62 polish, #69; before it 65a2f02): nginx with 2
+  # workers, not one per CPU.
   - name: pf/api
     newName: ghcr.io/vedat-esendag/pf/api
-    newTag: 813deb4
+    newTag: 1652c70
   - name: pf/dashboard
     newName: ghcr.io/vedat-esendag/pf/dashboard
     newTag: a5096d6
