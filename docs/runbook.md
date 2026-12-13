@@ -150,7 +150,7 @@ Then set the tags in one PR: `images:` in `infra/k8s/overlays/school/kustomizati
 
 | Image | Tag on main | Running on school |
 |---|---|---|
-| `pf/api` | `87d8276` | `87d8276` |
+| `pf/api` | `813deb4` (#105, /forecast, 13 Dec; before it `87d8276`) | `87d8276` |
 | `pf/dashboard` | `65a2f02` | `65a2f02` |
 | `pf/kafka-connect` | `dede587` | `dede587` |
 | `pf/ais-producer` | `e953311` (#70) | `issue14-fixes-8aef8a9` |

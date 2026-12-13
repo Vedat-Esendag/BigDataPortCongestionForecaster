@@ -27,12 +27,13 @@ images:
   - name: pf/kafka-connect
     newName: ghcr.io/vedat-esendag/pf/kafka-connect
     newTag: dede587
-  # The visits API and the dashboard (#26). The API is newer than the dede587 images (that one
-  # is the old Redis API). The dashboard is a5096d6 (#62 polish, #69; before it 65a2f02): nginx
-  # with 2 workers, not one per CPU.
+  # The visits API and the dashboard (#26). The API is 813deb4 (main after #105: /forecast, the
+  # live ETA of #79; before it 87d8276; digest
+  # sha256:2c4da87aba17437e7e23f9a31c4ee17384bda2d80ab246e5ac636390639fcf70). The dashboard is
+  # a5096d6 (#62 polish, #69; before it 65a2f02): nginx with 2 workers, not one per CPU.
   - name: pf/api
     newName: ghcr.io/vedat-esendag/pf/api
-    newTag: 87d8276
+    newTag: 813deb4
   - name: pf/dashboard
     newName: ghcr.io/vedat-esendag/pf/dashboard
     newTag: a5096d6
