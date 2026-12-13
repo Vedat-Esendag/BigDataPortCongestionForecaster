@@ -1,13 +1,14 @@
 # Build our images from one commit on main and push them to ghcr.io, with the same make targets
 # as on a laptop: make images-push, then make spark-image-check. For when a laptop can't push:
-# on 11 Dec 2026 two spark-jobs layers timed out on every upload to ghcr.io, from two networks.
+# on 11 Dec 2026 two spark-jobs layers timed out on every upload to ghcr.io, from two networks,
+# and on 13 Dec one pf/api layer did the same.
 #
 # Run it by hand: Actions > Push images > Run workflow, with a commit SHA on main. The tag is the
 # short SHA, exactly as make images-push sets it. A commit that is not on main is refused.
 #
 # GITHUB_TOKEN may only write a package that grants this repository access: once per package
-# (spark-jobs, pf/ais-producer), on GitHub: Package settings > Manage Actions access > add this
-# repository with the Write role.
+# (spark-jobs, pf/ais-producer, pf/api), on GitHub: Package settings > Manage Actions access > add
+# this repository with the Write role.
 name: Push images
 
 on:
@@ -48,8 +49,8 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::sha must be 7 to 40 hex characters"; exit 1; }
           for image in $IMAGES; do
             case "$image" in
-              spark-jobs | pf/ais-producer) ;;
-              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer)"; exit 1 ;;
+              spark-jobs | pf/ais-producer | pf/api) ;;
+              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer, pf/api)"; exit 1 ;;
             esac
           done
 
@@ -111,6 +112,23 @@ jobs:
       - name: Anonymous pull of pf/ais-producer
         if: contains(inputs.images, 'pf/ais-producer')
         run: docker pull -q --platform linux/amd64 "$REGISTRY/pf/ais-producer:$TAG"
+
+      # The API on its sample data (VISITS_SOURCE=fixture): it starts, and serves its endpoints.
+      - name: Anonymous pull of pf/api, and its endpoints on the sample data
+        if: contains(inputs.images, 'pf/api')
+        run: |
+          docker run -d --name api --platform linux/amd64 -p 8000:8000 -e VISITS_SOURCE=fixture \
+            "$REGISTRY/pf/api:$TAG"
+          for _ in $(seq 1 30); do curl -sf localhost:8000/health >/dev/null && break; sleep 2; done
+          curl -sf localhost:8000/health
+          echo
+          for path in /live /forecast /visits; do
+            n="$(curl -sf "localhost:8000$path" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')"
+            echo "$path: $n rows"
+          done
+          curl -sf localhost:8000/openapi.json |
+            python3 -c 'import json, sys; p = json.load(sys.stdin)["paths"]; print(sorted(p)); sys.exit(0 if "/live" in p and "/forecast" in p else 1)'
+          docker rm -f api >/dev/null
 
       - name: Summary
         if: always()
