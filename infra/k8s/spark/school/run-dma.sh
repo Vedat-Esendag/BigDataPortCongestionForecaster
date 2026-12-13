@@ -12,6 +12,7 @@
 #   run-dma.sh eta-check            the same check on the original table (read-only) (waits)
 #   run-dma.sh eta-schema           the ETA tables in Cassandra, from cassandra/schema.cql (waits)
 #   run-dma.sh score-eta            score the ships near port from the live feed -> Cassandra (waits)
+#   run-dma.sh eta-monthly          full-year monthly backtest and model -> /models/eta-year (waits)
 #   run-dma.sh result JOB           exit 1 unless JOB's newest Spark driver pod exited 0
 #   run-dma.sh cleanup              save the finished drivers' logs, delete them and their claims
 #   run-dma.sh render JOB FROM TO   print the Job that would be applied; needs no cluster
@@ -28,12 +29,20 @@ NAMESPACE=bd-gr-05
 ONE_OFF=infra/k8s/spark/school/one-off
 
 usage() {
-  sed -n '3,19p' "$0" | sed 's/^# *//' >&2
+  sed -n '3,20p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
 # The cluster-mode Spark jobs, which this script waits for and checks by their driver.
-SPARK_JOBS=(clean-dma visits load-cassandra clean-dma-history eta-data train-eta eta-check score-eta)
+SPARK_JOBS=(clean-dma visits load-cassandra clean-dma-history eta-data train-eta eta-check score-eta eta-monthly)
+
+# eta-monthly (#117) needs an image built from this commit or later: older ones have no monthly
+# stage. And, like every Spark Job on school, 2 GiB free on the node's root disk (the runbook's
+# disk rule).
+MONTHLY_STAGE_COMMIT=9e01508
+NODE=leftover
+MIN_FREE_GIB="${MIN_FREE_GIB:-2}"
+IMAGE_KUSTOMIZATION=infra/k8s/spark/school/image/kustomization.yaml
 
 is_spark() {
   [[ " ${SPARK_JOBS[*]} " == *" $1 "* ]]
@@ -177,6 +186,39 @@ run_schema() {
   echo "OK: $job complete."
 }
 
+# Free root disk on the node, in GiB, from the kubelet's stats summary (as score-eta-cron.sh).
+free_gib() {
+  kubectl get --raw "/api/v1/nodes/$NODE/proxy/stats/summary" |
+    python3 -c 'import json, sys; print("%.2f" % (json.load(sys.stdin)["node"]["fs"]["availableBytes"] / 2**30))'
+}
+
+check_disk() {
+  local free
+  free="$(free_gib)"
+  if ! python3 -c "import sys; sys.exit(0 if $free >= $MIN_FREE_GIB else 1)"; then
+    echo "Root disk on $NODE: $free GiB free, under $MIN_FREE_GIB GiB. Nothing started." >&2
+    exit 1
+  fi
+  echo "Root disk on $NODE: $free GiB free (at least $MIN_FREE_GIB GiB needed)."
+}
+
+# The pinned spark-jobs image (newTag) must contain commit $1: it is built from a commit of main,
+# and that commit must have $1 among its ancestors. Checked in this checkout, so fetch first.
+check_image_has() {
+  local tag
+  tag="$(awk '/newTag:/ {print $2}' "$IMAGE_KUSTOMIZATION")"
+  if ! git rev-parse --quiet --verify "$tag^{commit}" >/dev/null; then
+    echo "The pinned image's commit $tag is not in this checkout: git fetch origin, then retry." >&2
+    exit 1
+  fi
+  if ! git merge-base --is-ancestor "$1" "$tag"; then
+    echo "The pinned image spark-jobs:$tag was built before $1, so it lacks that code." \
+      "Pin a newer image first. Nothing started." >&2
+    exit 1
+  fi
+  echo "The pinned image spark-jobs:$tag contains $1."
+}
+
 no_driver_left() {
   if [[ -n "$(kubectl -n "$NAMESPACE" get pod -l "spark-role=driver,spark-job=$1" -o name)" ]]; then
     echo "A $1 driver pod from an earlier run is still there: make k8s-dma-cleanup first." >&2
@@ -291,6 +333,13 @@ case "${1:-}" in
   eta-schema)
     [[ $# -eq 1 ]] || usage
     run_schema
+    ;;
+  eta-monthly)
+    [[ $# -eq 1 ]] || usage
+    connect
+    check_disk
+    check_image_has "$MONTHLY_STAGE_COMMIT"
+    run_whole "$1"
     ;;
   result)
     [[ $# -eq 2 ]] || usage

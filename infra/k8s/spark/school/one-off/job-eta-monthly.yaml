@@ -1,0 +1,118 @@
+# spark/training/evaluate_eta.py monthly in cluster mode: the full-year ETA retrain (#117, plan
+# fixed in config/eta_eval.yaml, monthly_backtest). For each test month, March to November 2026,
+# the settings are chosen on the month before it, with models trained only on the months before
+# that, and scored on it; then the final model is trained on the whole year with the choices the
+# months made most often. It reads the eta-data table (run first with
+# make k8s-eta-data FROM=2025-12-01 TO=2026-11-27) and saves to a NEW folder,
+# /models/eta-year/v=<UTC time>: the model, its metadata (what score_eta.py reads), evaluation/
+# (monthly.json) and report/ (monthly.md). The live scorer keeps #77's model in /models/eta-vedat
+# until it is switched on purpose. The driver's --out-dir is its own scratch disk, gone with the
+# pod; the report is also printed as [eta-monthly] lines.
+#
+# It runs once: it stops if /models/eta-year already holds a model. Run it with
+#   make k8s-eta-monthly
+# which first checks that the node's root disk has 2 GiB free and that the pinned image was built
+# after the monthly stage was added (run-dma.sh), then waits for the driver; then
+#   make k8s-dma-cleanup
+#
+# Sizes: about 80 GBT fits (9 test months x 8 trials, a refit per month, the final model) on a
+# table about 3x the 47 thousand rows of Aug-Nov; the scores of each month are collected to the
+# driver for the bootstrap (NumPy). A dry run on a 5,792-row synthetic year took 21 minutes in
+# local mode, so the deadline is 12 h.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eta-monthly
+  labels:
+    one-off: eta-monthly
+spec:
+  backoffLimit: 0 # a failed submit must not start more drivers
+  ttlSecondsAfterFinished: 86400 # the Job and its log stay a day; run-dma.sh replaces it sooner
+  activeDeadlineSeconds: 43200 # 12 h
+  template:
+    metadata:
+      labels:
+        spark-job: eta-monthly
+    spec:
+      serviceAccountName: spark
+      restartPolicy: Never
+      securityContext: # the image says USER spark by name; Kubernetes needs the number
+        runAsNonRoot: true
+        runAsUser: 185
+        runAsGroup: 185
+      containers:
+        - name: submit
+          image: spark-jobs
+          command: [/opt/spark/bin/spark-submit]
+          args:
+            - --name
+            - eta-monthly
+            - --conf
+            - spark.kubernetes.container.image=$(SPARK_IMAGE)
+            - --conf
+            - spark.kubernetes.driverEnv.HDFS_URI=$(HDFS_URI)
+            - --conf
+            - spark.driver.memory=4g
+            - --conf
+            - spark.executor.memory=4g
+            - --conf
+            - spark.executor.memoryOverhead=1g
+            - --conf
+            - spark.executor.instances=3
+            - --conf
+            - spark.executor.cores=2
+            - --conf
+            - spark.kubernetes.executor.request.cores=1
+            - --conf
+            - spark.kubernetes.executor.limit.cores=2
+            - --conf
+            - spark.driver.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.executor.extraJavaOptions=-Duser.timezone=UTC
+            - --conf
+            - spark.kubernetes.driver.label.spark-job=eta-monthly
+            - --conf
+            - spark.kubernetes.executor.label.spark-job=eta-monthly
+            - --conf
+            - spark.kubernetes.driverEnv.SPARK_IMAGE=$(SPARK_IMAGE)
+            - --py-files
+            - local:///opt/app/spark/dist/common.zip,local:///opt/app/spark/dist/training.zip
+            - local:///opt/app/spark/training/evaluate_eta.py
+            - monthly
+            - --input
+            - $(HDFS_URI)/lake/curated/eta_training_history_main
+            - --input-label
+            - "ETA table /lake/curated/eta_training_history_main, Dec 2025 to Nov 2026, built on school by the eta-data Job (#96)"
+            - --out-dir
+            - /spark-local/eta-monthly
+            - --model-root
+            - $(HDFS_URI)/models/eta-year
+          env:
+            - name: SPARK_IMAGE
+              value: set-by-kustomize # replacements in kustomization.yaml
+            - name: SPARK_CONF_DIR
+              value: /opt/spark/conf-school
+            - name: HDFS_URI # handed to the driver pod above; lake_path() reads it
+              valueFrom:
+                configMapKeyRef:
+                  name: spark-school-env
+                  key: HDFS_URI
+          volumeMounts:
+            - name: spark-conf
+              mountPath: /opt/spark/conf-school
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spark-conf
+          configMap:
+            name: spark-school-conf
