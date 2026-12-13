@@ -207,9 +207,11 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 - **Leftovers of the first design** are still in the repo, unused: Spark modules with
   `TODO(F...)` stubs (the other modules in `spark/streaming/` besides `kafka_to_lake.py`,
   `spark/batch/` and `spark/training/`), three sink connector configs and the ksqlDB alert
-  query. On the cluster, five of their Kafka topics and Redis still exist, unused. The alert
+  query. On the cluster, five of their Kafka topics, ksqlDB and Redis still run, unused: ksqlDB's
+  two history queries read a topic nothing writes, and Redis holds no keys. They stay until after
+  the course ([docs/decisions.md](docs/decisions.md), items 2 and 5, #86). The alert
   query is in the repo only and does not run on school, which is why `make k8s-check` reports
-  one FAIL there ([docs/runbook.md](docs/runbook.md)). #15 left all of this until after 9 Dec.
+  one FAIL there ([docs/runbook.md](docs/runbook.md)).
 - **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
   "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
   at 1,920 px the chart's bars are 0.17 px wide.
