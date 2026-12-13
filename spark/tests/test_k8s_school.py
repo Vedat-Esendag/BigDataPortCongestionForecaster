@@ -70,6 +70,7 @@ def test_deploying_the_school_folder_runs_no_one_off_job():
         "job-train-eta.yaml",
         "job-eta-check.yaml",
         "job-score-eta.yaml",
+        "job-eta-monthly.yaml",
     }
     assert not [r for r in kustomization["resources"] if "job-" in r or "one-off" in r]
 
@@ -382,7 +383,9 @@ def test_the_eta_tables_come_from_a_schema_job_and_configmap_of_their_own():
 def test_the_scorer_and_the_schema_job_are_run_by_run_dma():
     script = (SCHOOL / "run-dma.sh").read_text()
 
-    assert "train-eta eta-check score-eta)" in script  # SPARK_JOBS: waited for, cleaned up
+    assert (
+        "train-eta eta-check score-eta eta-monthly)" in script
+    )  # SPARK_JOBS: waited for, cleaned up
     assert "load-cassandra | train-eta | eta-check | score-eta)" in script
     assert "  eta-schema)\n    [[ $# -eq 1 ]] || usage\n    run_schema" in script
 
@@ -467,3 +470,59 @@ def test_make_runs_the_cronjob_script_which_checks_the_disk_before_it_starts_any
     assert apply.index("check_disk") < apply.index("kubectl")
     assert resume.index("check_disk") < resume.index("check_tables") < resume.index("set_suspend")
     assert "set_suspend true" in suspend and "check_disk" not in suspend
+
+
+# ------------------------------------------------------------------ the full-year retrain
+def test_the_monthly_stage_job_reads_the_year_table_and_saves_to_a_folder_of_its_own():
+    """The monthly backtest (#117) in cluster mode: the eta-data table, a new model folder (the
+    live scorer keeps #77's model until it is switched), its report on the driver's scratch."""
+    args, confs = _args_and_confs("job-eta-monthly.yaml")
+    data, _ = _args_and_confs("job-eta-data.yaml")
+    (job,) = [
+        d
+        for d in yaml.safe_load_all((SCHOOL / "one-off" / "job-eta-monthly.yaml").read_text())
+        if d
+    ]
+
+    assert _after(args, "--py-files") == (
+        "local:///opt/app/spark/dist/common.zip,local:///opt/app/spark/dist/training.zip"
+    )
+    assert _after(args, "local:///opt/app/spark/training/evaluate_eta.py") == "monthly"
+    assert _after(args, "--input") == _after(data, "--output")
+    assert _after(args, "--model-root") == "$(HDFS_URI)/models/eta-year"
+    assert _after(args, "--out-dir").startswith(SCRATCH + "/")
+    assert "--rerun" not in args
+    assert confs["spark.kubernetes.driver.label.spark-job"] == "eta-monthly"
+    assert confs["spark.kubernetes.executor.label.spark-job"] == "eta-monthly"
+    assert confs["spark.kubernetes.driverEnv.SPARK_IMAGE"] == "$(SPARK_IMAGE)"  # build info
+    for key in ("spark.driver.memory", "spark.executor.memory", "spark.executor.instances"):
+        assert key in confs
+    assert job["metadata"]["labels"] == {"one-off": "eta-monthly"}
+    assert job["spec"]["backoffLimit"] == 0
+    assert job["spec"]["activeDeadlineSeconds"] >= 6 * 3600  # about 80 fits on the year
+
+
+def test_run_dma_checks_the_disk_and_the_image_before_the_monthly_job_starts():
+    script = (SCHOOL / "run-dma.sh").read_text()
+    makefile = (K8S.parents[1] / "Makefile").read_text()
+
+    assert "eta-check score-eta eta-monthly)" in script  # SPARK_JOBS: waited for, cleaned up
+    case = script[script.index("  eta-monthly)\n") :]
+    case = case[: case.index(";;")]
+    assert case.index("check_disk") < case.index("check_image_has") < case.index("run_whole")
+    assert 'MIN_FREE_GIB="${MIN_FREE_GIB:-2}"' in script  # the runbook's gate for Spark Jobs
+    assert "infra/k8s/spark/school/run-dma.sh eta-monthly" in makefile
+
+
+def test_the_monthly_stage_commit_is_on_main():
+    """run-dma.sh refuses an image built before this commit: it has no monthly stage."""
+    import subprocess
+
+    script = (SCHOOL / "run-dma.sh").read_text()
+    commit = script.split("MONTHLY_STAGE_COMMIT=")[1].split()[0]
+    repo = K8S.parents[1]
+    log = subprocess.run(
+        ["git", "-C", str(repo), "log", "-1", "--format=%s", commit],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    assert "monthly backtest" in log

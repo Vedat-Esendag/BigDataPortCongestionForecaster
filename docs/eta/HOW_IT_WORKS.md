@@ -123,14 +123,25 @@ are fitted on the last test month's held-out predictions. The final model's typi
 band, which `/forecast` shows next to each ETA, is the hybrid's median in the pooled backtest:
 every snapshot there was scored by a model that hadn't seen its month.
 
-Run it once the table for the year exists (`make k8s-eta-data FROM=2025-12-01 TO=2026-11-27`):
+Run it once the table for the year exists (`make k8s-eta-data FROM=2025-12-01 TO=2026-11-27`).
+On school:
+
+```bash
+make k8s-eta-monthly
+```
+
+It needs 2 GiB free on the node's root disk and an image built after the monthly stage was added;
+`run-dma.sh` checks both before it starts anything. The final model goes to `/models/eta-year`, so
+the live scorer keeps #77's model until it is switched on purpose; the report (`monthly.md`) is
+saved next to the model and printed as `[eta-monthly]` lines in the driver log. On a laptop:
 
 ```bash
 make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<folder> ETA_MODEL_ROOT=<where to save>
 ```
 
 It writes `monthly.json` and `monthly.md` to its folder (not `docs/eta/results`, which it
-refuses), and runs once: a second run stops while `monthly.json` exists. Nine folds of eight
+refuses), and runs once: a second run stops while `monthly.json` exists, or while the model folder
+already holds a model. Nine folds of eight
 trials each make about 80 model fits. Dry runs on small synthetic years took 17 minutes (1,448
 snapshots) and 21 minutes (5,792) on a laptop, so on the real table plan for hours. The model is
 saved only if every lead band had snapshots in the backtest, since its typical error comes from

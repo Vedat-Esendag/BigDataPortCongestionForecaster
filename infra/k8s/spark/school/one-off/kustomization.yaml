@@ -43,6 +43,7 @@ resources:
   - job-train-eta.yaml
   - job-eta-check.yaml
   - job-score-eta.yaml
+  - job-eta-monthly.yaml
   - eta-schema # its own ConfigMap of cassandra/schema.cql and a cqlsh Job, eta-schema
 
 # The driver pod template of load-cassandra (no service links). Labelled like its Job, so
@@ -113,5 +114,10 @@ replacements:
       - select:
           kind: Job
           name: score-eta
+        fieldPaths:
+          - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value
+      - select:
+          kind: Job
+          name: eta-monthly
         fieldPaths:
           - spec.template.spec.containers.[name=submit].env.[name=SPARK_IMAGE].value

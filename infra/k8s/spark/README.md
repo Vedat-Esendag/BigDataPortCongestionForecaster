@@ -40,6 +40,7 @@ lake. On the school cluster, run one with
 | `train-eta` | Job, in `one-off/` | the ETA model with the committed choices to `/models/eta-vedat` (#77), with a test check: `make k8s-eta-train` |
 | `eta-check` | Job, in `one-off/` | the same check on the original `/lake/curated/eta_training_history`, read-only, model to `/models/eta-vedat-check`: `make k8s-eta-check` |
 | `eta-schema` | Job + `eta-cassandra-schema` ConfigMap, in `one-off/eta-schema/` | the ETA tables in Cassandra from `cassandra/schema.cql` (#78): `make k8s-eta-schema` |
+| `eta-monthly` | Job, in `one-off/` | the full-year monthly backtest and final ETA model to `/models/eta-year` (#117), once; checks the root disk and the pinned image first: `make k8s-eta-monthly` |
 | `score-eta` | Job, in `one-off/` | the ships near port from the live feed, scored with #77's model, to the ETA tables (#78): `make k8s-score-eta` |
 | `score-eta` | CronJob, in `scheduled/` | the same scoring every 15 minutes, in local mode in its own pod; ships suspended: `make k8s-score-eta-cron ACTION=apply\|resume\|suspend\|status` |
 

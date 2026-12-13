@@ -67,6 +67,7 @@ from common import eta_dataset as eta
 from common import eta_eval as ev
 from common import eta_planning as plan
 from common import weather as wx
+from common.model_paths import is_version_dir, version_dir_name
 from training import train_eta as TE
 
 log = logging.getLogger("evaluate_eta")
@@ -688,6 +689,15 @@ def final_choice(fold_choices: list[dict], cfg: ev.EvalConfig) -> dict:
     }
 
 
+def saved_versions(spark: SparkSession, root: str) -> list[str]:
+    """The complete model folders (v=<UTC time>) under `root`; none if it doesn't exist."""
+    fs, path = TE._hadoop_fs(spark, root)
+    if not fs.exists(path):
+        return []
+    names = [s.getPath().getName() for s in fs.listStatus(path) if s.isDirectory()]
+    return sorted(n for n in names if is_version_dir(n))
+
+
 def empty_bands(rows: list[dict]) -> list[str]:
     """The lead bands with no snapshot in a band_rows table (the "all" row aside)."""
     return [r["band"] for r in rows if r["band"] != "all" and r["hybrid"]["n"] == 0]
@@ -809,16 +819,16 @@ def stage_monthly(spark: SparkSession, args, cfg: ev.EvalConfig) -> dict:
         # score_eta.py takes each ETA's typical error from these bands; NaN would reach /forecast
         raise SystemExit(f"no backtest snapshots in the bands {missing}: model not saved")
     if args.model_root:
+        moment = datetime.now(timezone.utc)
+        result["model_path"] = f"{args.model_root.rstrip('/')}/{version_dir_name(moment)}"
         evaluation = json.dumps({**result, "model_metadata": metadata}, default=str)
-        result["model_path"] = TE.save_model(
-            spark,
-            model,
-            metadata,
-            args.model_root,
-            datetime.now(timezone.utc),
-            texts={"evaluation": evaluation},
-        )
-        log.info("saved the final model to %s", result["model_path"])
+        # The report goes with the model: on school the driver's --out-dir is its own scratch disk,
+        # which is gone with its pod.
+        texts = {"evaluation": evaluation, "report": monthly_markdown(result)}
+        saved = TE.save_model(spark, model, metadata, args.model_root, moment, texts=texts)
+        if saved != result["model_path"]:
+            raise RuntimeError(f"saved to {saved}, expected {result['model_path']}")
+        log.info("saved the final model to %s", saved)
     result["model_metadata"] = metadata
     return result
 
@@ -1185,10 +1195,17 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
 
     if args.stage == "monthly":
+        if args.model_root and saved_versions(spark, args.model_root) and not args.rerun:
+            raise SystemExit(
+                f"{args.model_root} already holds a model: the monthly backtest runs once"
+            )
         res = stage_monthly(spark, args, cfg)
         _json(res, out / "monthly.json")
-        (out / "monthly.md").write_text(monthly_markdown(res))
-        print(f"[monthly] wrote {out / 'monthly.json'} and monthly.md", flush=True)
+        report = monthly_markdown(res)
+        (out / "monthly.md").write_text(report)
+        print(f"[eta-monthly] wrote {out / 'monthly.json'} and monthly.md", flush=True)
+        for line in report.splitlines():  # the driver log keeps it too
+            print(f"[eta-monthly] {line}", flush=True)
     elif args.stage == "select":
         sel = stage_select(spark, args, cfg)
         _json(sel, out / "selection.json")
