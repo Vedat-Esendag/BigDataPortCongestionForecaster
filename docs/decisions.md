@@ -215,6 +215,28 @@ drift apart.
     replicas over the nodes; Cassandra at replication factor 1 is acceptable here because its
     tables are derived and `make k8s-load-cassandra` rebuilds them from `/lake/curated/visits`.
 
+    **What school offers, checked for #87** (read-only `kubectl` with our namespace's token):
+    - **Nodes:** one, `leftover`. `kubectl get nodes` listed only it on 16 Nov, 23 Nov (256 CPUs,
+      1500 pods allocatable) and 10 Dec 2026 at 21:49 UTC (Ready, Kubernetes v1.35.6).
+    - **Storage classes:** `hostpath-custom` (the default) and `microk8s-hostpath`, both
+      `microk8s.io/hostpath` with `WaitForFirstConsumer` (29 Nov). `hostpath-custom` writes under
+      `/data/k8s-storage` on that node (27 Nov). Every claim of ours uses it (12 Dec).
+    - **Spreading pods:** not possible. With one node, a second or third DataNode, or
+      `dfs.replication` 2 or 3, puts every copy on the same machine and the same `/data` disk.
+    - **Quota:** none. `kubectl get resourcequota,limitrange` found nothing in `bd-gr-05` on 26 Nov
+      and 29 Nov, and `kubectl describe resourcequota` nothing on 11 Dec.
+    - **Room:** HDFS held 417.42 GB with 4.58 TB remaining on 12 Dec (`hdfs dfsadmin -report`), so
+      the disk could hold more copies; they would still go with the node or the disk.
+
+    **Decided 13 Dec 2026 (#87): keep one NameNode, one DataNode and replication 1 on school.**
+    More copies on one node would cost disk and memory on a shared machine and protect against
+    nothing that takes the node or its disk. What replication buys, a file that stays readable
+    when one of three datanodes goes, is shown by the local three-copy demo
+    (`infra/k8s/components/hdfs-replicated`, #60, [failure-tests.md](failure-tests.md)), whose
+    three datanodes ran on OrbStack's one node. What one node costs on school, besides losing
+    everything with it, is the cold start: after a node restart every pod starts at once, HDFS is
+    in safe mode for a short while, and the recorders that start first fail and restart (#71).
+
 ## 3. Open decisions
 
 None on 3 Dec 2026. The three that were open here are decided: Spark on Kubernetes (item 18),
