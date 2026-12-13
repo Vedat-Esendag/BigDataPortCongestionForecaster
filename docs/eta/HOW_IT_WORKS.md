@@ -160,6 +160,11 @@ feed, and writes the answer to Cassandra for the API (`/forecast`, #79).
   Half of the validation snapshots in a band were off by less than that. It is a typical error,
   never a confidence interval. The band is picked by the predicted minutes, because the true
   ones are unknown.
+- **Live positions (#81).** The same run also writes, for the map, the last position of every ship
+  seen in the port box (`config/ports.yaml` bbox) in the last 30 minutes to
+  `live_positions_by_run`: harbour craft and ships in the harbour too, with the status
+  `in_port` for a position inside the harbour zone and the rule above for the others. They go in
+  with the ship rows, both are counted, and the run row comes last.
 
 The live feed sees ships only close to the coast (PR #65 measured how far, with
 `live_reach.py`), much closer than the history box the model learned from. So live, a ship gets

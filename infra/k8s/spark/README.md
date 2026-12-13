@@ -286,8 +286,9 @@ ships near port at the moment it starts. It writes the ships to `eta_ships_by_ru
 to `eta_runs_by_port` with the counts, the model folder, the commit the model was trained with
 and the image that scored. The driver's `[score-eta]` lines list every ship with its status
 (`heading_in`, `waiting_off_port`, `leaving`), and the ETA and typical error of the ships heading in.
-It writes nothing to HDFS. How the ships, status and typical error are chosen:
-`docs/eta/HOW_IT_WORKS.md`, "Live scoring".
+It also writes the last position of every ship seen in the port box in the last 30 minutes to
+`live_positions_by_run`, for the map (#81). It writes nothing to HDFS. How the ships, status and
+typical error are chosen: `docs/eta/HOW_IT_WORKS.md`, "Live scoring".
 
 #### Every 15 minutes: the score-eta CronJob
 
