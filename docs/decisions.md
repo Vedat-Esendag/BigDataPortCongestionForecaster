@@ -191,6 +191,20 @@ drift apart.
     days of August to November 2026 went in this way
     ([dma-august-to-november.md](dma-august-to-november.md)). The FilePulse route (item 2) is still
     in the repo; on school its two ksqlDB queries run, but no connector feeds them.
+
+    **The old Aug-Nov days in `source=dma_history`: kept, never read** (decided 13 Dec 2026, #96).
+    The history box has two sources in `/lake/standardized/ais_positions/`: `dma_history_main`
+    for 1 Aug to 27 Nov 2026, rebuilt from the landing CSVs (#77), and `dma_history` for 1 Dec
+    2025 to 31 Jul 2026, downloaded a day at a time (#84). `dma_history` also holds an earlier
+    extract of 1 Aug to 27 Nov, written on 7-9 Dec by PR #65's Jobs. Those days stay where they
+    are, untouched, and nothing reads them: `build_eta_dataset.py` takes each day from the one
+    source whose `--source-range` covers it, and the `eta-data` Job gives Aug-Nov to
+    `dma_history_main` (positions) and `dma` (visits) (#103). They are kept rather than deleted or
+    moved because they are what PR #65's models in `/models/eta` and `/models/history` were trained
+    on, because `scripts/dma_history.py` skips a day that has a load log, so a rerun over those
+    days downloads nothing again, and because on school existing HDFS paths stay untouched. They
+    sit on HDFS's `/data` disk, not the node's root disk. Recording which source and day range each
+    part of a training table came from is left to PR #106 (open).
 25. **On school, Kafka Connect runs only the three weather sources** (#42). `open-meteo-wind-dkebj`
     and `open-meteo-marine-dkebj` write `weather.forecast`, `dmi-wind-dkebj-06080` writes
     `weather.observation` (deployed with `make k8s-weather-connectors`), and two more recorders
