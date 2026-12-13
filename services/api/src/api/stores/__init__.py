@@ -4,7 +4,7 @@ the same interface:
     fixture    the sample files in api/fixtures/, shipped in the image. For development, tests and
                the dashboard before Cassandra is loaded.
     cassandra  the visits tables, loaded from /lake/curated by the Spark job of #21, and the
-               forecast tables, written by spark/jobs/score_eta.py (#78).
+               forecast and live position tables, written by spark/jobs/score_eta.py (#78, #81).
 
 A time range is [start, end) on the arrival time. None on either side means "no limit".
 """
@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from api.errors import parse_documents
-from api.models import FORECAST_STATUSES, ShipForecast, Visit
+from api.models import FORECAST_STATUSES, LIVE_STATUSES, LivePosition, ShipForecast, Visit
 from api.settings import Settings
 
 # The run's columns that each ship of /forecast carries (eta_runs_by_port).
@@ -46,6 +46,10 @@ class VisitStore(Protocol):
         """The ships of `port`'s newest scoring run (#78), coming in first. Empty if none yet."""
         ...
 
+    async def live(self, port: str) -> list[LivePosition]:
+        """The live positions of `port`'s newest scoring run (#81). Empty if none yet."""
+        ...
+
 
 def create_store(settings: Settings) -> VisitStore:
     if settings.visits_source == "fixture":
@@ -69,3 +73,10 @@ def ship_forecasts(
     rows = [{**ship, **{field: run.get(field) for field in RUN_FIELDS}} for ship in ships]
     parsed = parse_documents(ShipForecast, rows, store=store)
     return sorted(parsed, key=lambda s: (FORECAST_STATUSES.index(s.status), s.distance_nm))
+
+
+def live_positions(rows: list[dict[str, Any]], store: str) -> list[LivePosition]:
+    """The live positions of one run: the ships moving first, those in the harbour last, by MMSI
+    within each."""
+    parsed = parse_documents(LivePosition, rows, store=store)
+    return sorted(parsed, key=lambda p: (LIVE_STATUSES.index(p.status), p.mmsi))
