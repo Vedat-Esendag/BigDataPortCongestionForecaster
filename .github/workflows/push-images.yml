@@ -49,8 +49,8 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::sha must be 7 to 40 hex characters"; exit 1; }
           for image in $IMAGES; do
             case "$image" in
-              spark-jobs | pf/ais-producer | pf/api) ;;
-              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer, pf/api)"; exit 1 ;;
+              spark-jobs | pf/ais-producer | pf/api | pf/dashboard) ;;
+              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer, pf/api, pf/dashboard)"; exit 1 ;;
             esac
           done
 
