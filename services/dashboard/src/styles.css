@@ -138,3 +138,14 @@ td .mmsi {
     grid-template-columns: 1fr;
   }
 }
+
+.map-status {
+  margin: 0 0 0.5rem;
+  padding: 0.65rem 1rem;
+  border-radius: 6px;
+  background: white;
+}
+.map-status[role="alert"] {
+  background: #fff1cd;
+  color: #694000;
+}

@@ -93,8 +93,9 @@ export function PortMap({ port, ships = [] }: { port: PortInfo; ships?: LivePosi
       });
     };
 
-    if (instance.isStyleLoaded()) draw();
+    if (instance.getSource("zones") || instance.isStyleLoaded()) draw();
     else instance.once("load", draw);
+    return () => { instance.off("load", draw); };
   }, [port]);
 
   // The live ships: one dot each, coloured by status, redrawn when the positions change.
@@ -123,8 +124,9 @@ export function PortMap({ port, ships = [] }: { port: PortInfo; ships?: LivePosi
       });
     };
 
-    if (instance.isStyleLoaded()) draw();
+    if (instance.getSource("live") || instance.isStyleLoaded()) draw();
     else instance.once("load", draw);
+    return () => { instance.off("load", draw); };
   }, [ships]);
 
   return <div ref={container} className="map" role="region" aria-label={`Map of ${port.name}`} />;

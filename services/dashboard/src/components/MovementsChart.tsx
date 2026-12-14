@@ -20,12 +20,14 @@ function label(bucket: string, size: Bucket): string {
 }
 
 interface Props {
+  failed: boolean;
+  loading: boolean;
   movements: MovementBucket[];
   bucket: Bucket;
   onBucketChange: (bucket: Bucket) => void;
 }
 
-export function MovementsChart({ movements, bucket, onBucketChange }: Props) {
+export function MovementsChart({ failed, loading, movements, bucket, onBucketChange }: Props) {
   const data = movements.map((m) => ({
     label: label(m.bucket, bucket),
     Arrivals: total(m.arrivals),
@@ -43,7 +45,10 @@ export function MovementsChart({ movements, bucket, onBucketChange }: Props) {
           <option value="hour">per hour</option>
         </select>
       </div>
-      {data.length === 0 ? (
+      {failed && <p role="alert">Could not refresh movements. {!loading && "Showing previous results. "}Retrying in one minute.</p>}
+      {loading ? (
+        <p>{failed ? "Movements unavailable." : "Loading movements..."}</p>
+      ) : data.length === 0 ? (
         <p className="empty">No movements in this period.</p>
       ) : (
         <ResponsiveContainer width="100%" height={240}>

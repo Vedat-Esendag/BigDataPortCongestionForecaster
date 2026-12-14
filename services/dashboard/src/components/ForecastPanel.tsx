@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useRows } from "../useRows";
 import { arrivals, isStale, typicalRange, utc, type Forecast } from "../forecast";
 
 interface Props {
@@ -7,37 +7,7 @@ interface Props {
 }
 
 export function ForecastPanel({ port, merchantOnly }: Props) {
-  const [rows, setRows] = useState<Forecast[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number;
-    async function refresh() {
-      try {
-        const response = await fetch(`/api/forecast?port=${encodeURIComponent(port)}`, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-          cache: "no-store",
-        });
-        if (!response.ok) throw new Error(String(response.status));
-        const data: Forecast[] = await response.json();
-        if (!Array.isArray(data)) throw new Error("Invalid forecast");
-        if (controller.signal.aborted) return;
-        setRows(data);
-        setFailed(false);
-      } catch {
-        if (controller.signal.aborted) return;
-        setFailed(true);
-      }
-      timer = window.setTimeout(refresh, 60_000);
-    }
-    void refresh();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [port]);
-
+  const { rows, failed } = useRows<Forecast>("/forecast?port=" + encodeURIComponent(port));
   const run = rows?.[0];
   const ships = arrivals(rows ?? [], merchantOnly);
   return (
