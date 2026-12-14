@@ -64,6 +64,26 @@ def test_the_job_and_create_topics_sh_create_the_same_topics():
     assert "--entity-name _schemas --alter --add-config cleanup.policy=compact" in flat
 
 
+def test_the_job_waits_for_the_broker_and_fails_clearly():
+    job = yaml.safe_load(JOB.read_text())
+    script = job_script()
+
+    assert job["spec"]["backoffLimit"] >= 6
+    assert "seq 1 60" in script and "sleep 5" in script  # 5 minutes
+    assert "exit 1" in script.split("create_topic()")[0]  # gives up before creating anything
+
+
+def test_live_ais_topics_keep_14_days_in_the_job_and_the_script():
+    fourteen_days = "retention.ms=1209600000"
+    assert fourteen_days == f"retention.ms={14 * 24 * 3600 * 1000}"
+
+    for text in (job_script(), SCRIPT.read_text()):
+        flat = " ".join(text.replace("\\\n", " ").split())
+        (altered,) = re.findall(r"for topic in ([^;]*);", flat)
+        assert altered.split() == ["ais.position", "ais.static"]
+        assert f"--alter --add-config {fourteen_days}" in flat
+
+
 def kafka_env() -> dict[str, str]:
     path = REPO / "infra" / "k8s" / "base" / "kafka" / "statefulset.yaml"
     sts = yaml.safe_load(path.read_text())

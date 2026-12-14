@@ -5,7 +5,7 @@ kind: Job
 metadata:
   name: kafka-create-topics
 spec:
-  backoffLimit: 3 # retry the pod up to 3 times if the script fails
+  backoffLimit: 6 # retry the pod up to 6 times if the script fails (a broker restart can take a while)
   ttlSecondsAfterFinished: 3600 # delete the finished Job after an hour (lets you re-apply later)
   template:
     metadata:
@@ -35,15 +35,23 @@ spec:
               set -eu
               BOOTSTRAP=kafka:9092
 
+              # Up to 5 minutes: a restarting broker replays its log before it answers. If it
+              # never does, fail here with a clear message, and the Job retries the pod.
               echo "Waiting for the broker at ${BOOTSTRAP}..."
-              for i in $(seq 1 30); do
+              up=false
+              for i in $(seq 1 60); do
                 if kafka-topics --bootstrap-server "${BOOTSTRAP}" --list >/dev/null 2>&1; then
                   echo "Broker is up."
+                  up=true
                   break
                 fi
-                echo "  attempt ${i}/30 failed, retrying in 5s"
+                echo "  attempt ${i}/60 failed, retrying in 5s"
                 sleep 5
               done
+              if [ "${up}" != true ]; then
+                echo "The broker did not answer within 5 minutes." >&2
+                exit 1
+              fi
 
               # create_topic <name> <partitions> [extra kafka-topics options...]
               # Replication factor is fixed at 1 because there is only one broker.
@@ -82,6 +90,14 @@ spec:
               create_topic _schemas 1 --config cleanup.policy=compact
               kafka-configs --bootstrap-server "${BOOTSTRAP}" --entity-type topics \
                 --entity-name _schemas --alter --add-config cleanup.policy=compact
+
+              # The live AIS topics keep 14 days instead of the broker's 7, so a recorder that was
+              # down for a long weekend can still catch up from Kafka. Set with --alter, like
+              # _schemas, so topics that already exist get it too.
+              for topic in ais.position ais.static; do
+                kafka-configs --bootstrap-server "${BOOTSTRAP}" --entity-type topics \
+                  --entity-name "${topic}" --alter --add-config retention.ms=1209600000
+              done
 
               echo "Resulting topics:"
               kafka-topics --bootstrap-server "${BOOTSTRAP}" --list

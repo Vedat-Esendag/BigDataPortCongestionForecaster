@@ -57,5 +57,13 @@ done
   --entity-type topics --entity-name _schemas \
   --alter --add-config cleanup.policy=compact
 
+# The live AIS topics keep 14 days instead of the broker's 7. Same as in the topic Job.
+for topic in ais.position ais.static; do
+  "${KAFKA_RUN[@]}" kafka-configs \
+    --bootstrap-server "$BOOTSTRAP" \
+    --entity-type topics --entity-name "$topic" \
+    --alter --add-config retention.ms=1209600000
+done
+
 echo
 "${KAFKA_RUN[@]}" kafka-topics --bootstrap-server "$BOOTSTRAP" --list
