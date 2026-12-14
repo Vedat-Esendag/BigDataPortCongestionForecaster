@@ -21,21 +21,25 @@ const fullTime = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) : undefined;
 
 interface Props {
+  failed: boolean;
+  loading: boolean;
+  filterKey: string;
   visits: Visit[];
   mmsi: string;
   onMmsiChange: (mmsi: string) => void;
 }
 
-export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
+export function StaysTable({ failed, loading, filterKey, visits, mmsi, onMmsiChange }: Props) {
   const [page, setPage] = useState(0);
   // A new list (another filter, MMSI or the merchant toggle) starts again at the first page.
-  useEffect(() => setPage(0), [visits]);
+  useEffect(() => setPage(0), [filterKey]);
 
   const newestFirst = useMemo(
     () => [...visits].sort((a, b) => b.arrival.localeCompare(a.arrival)),
     [visits],
   );
   const pages = Math.max(1, Math.ceil(newestFirst.length / PAGE_SIZE));
+  useEffect(() => setPage((p) => Math.min(p, pages - 1)), [pages]);
   const shown = newestFirst.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const first = newestFirst.length === 0 ? 0 : page * PAGE_SIZE + 1;
   const last = page * PAGE_SIZE + shown.length;
@@ -53,6 +57,7 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
           onChange={(e) => onMmsiChange(e.target.value.replace(/\D/g, ""))}
         />
       </div>
+      {failed && <p role="alert">Could not refresh stays. {!loading && "Showing previous results. "}Retrying in one minute.</p>}
       <div className="table-scroll">
         <table>
           <thead>
@@ -66,7 +71,9 @@ export function StaysTable({ visits, mmsi, onMmsiChange }: Props) {
             </tr>
           </thead>
           <tbody>
-            {visits.length === 0 ? (
+            {loading ? (
+              <tr><td colSpan={6}>{failed ? "Stays unavailable." : "Loading stays..."}</td></tr>
+            ) : visits.length === 0 ? (
               <tr>
                 <td colSpan={6} className="empty">
                   No visits{mmsi ? ` for MMSI ${mmsi}` : ""}.

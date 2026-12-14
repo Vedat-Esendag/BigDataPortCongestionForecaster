@@ -21,13 +21,13 @@ function sizeMatches(v: Visit, large: string | null): boolean {
   return large === null || v.large === (large === "true");
 }
 
-// Keeps visits that arrive between `from` and `to`. Either may be missing.
-function inRange(v: Visit, from: string | null, to: string | null): boolean {
-  const t = Date.parse(v.arrival);
+// Count each event independently in the half-open UTC window.
+function inRange(time: string, from: string | null, to: string | null): boolean {
+  const t = Date.parse(time);
   return (!from || t >= Date.parse(from)) && (!to || t < Date.parse(to));
 }
 
-function movements(list: Visit[], bucket: string) {
+function movements(list: Visit[], bucket: string, from: string | null, to: string | null) {
   const rows = new Map<string, { bucket: string; arrivals: Counts; departures: Counts }>();
   const row = (key: string) => {
     if (!rows.has(key)) rows.set(key, { bucket: key, arrivals: zero(), departures: zero() });
@@ -35,8 +35,10 @@ function movements(list: Visit[], bucket: string) {
   };
   for (const v of list) {
     const quality = v.quality as Quality;
-    row(bucketOf(v.arrival, bucket)).arrivals[quality] += 1;
-    if (v.departure) row(bucketOf(v.departure, bucket)).departures[quality] += 1;
+    if (inRange(v.arrival, from, to)) row(bucketOf(v.arrival, bucket)).arrivals[quality] += 1;
+    if (v.departure && inRange(v.departure, from, to)) {
+      row(bucketOf(v.departure, bucket)).departures[quality] += 1;
+    }
   }
   return [...rows.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
 }
@@ -53,6 +55,8 @@ export function mockApi(): Plugin {
         const q = url.searchParams;
         const from = q.get("from");
         const to = q.get("to");
+        const port = q.get("port") || ports[0].id;
+        const local = visits.filter((v) => v.port === port);
         let body: unknown;
 
         if (url.pathname === "/ports") {
@@ -60,23 +64,23 @@ export function mockApi(): Plugin {
         } else if (url.pathname === "/forecast" || url.pathname === "/live") {
           body = [];
         } else if (url.pathname === "/visits") {
-          body = visits.filter(
+          body = local.filter(
             (v) =>
-              inRange(v, from, to) &&
+              inRange(v.arrival, from, to) &&
               sizeMatches(v, q.get("large")) &&
               (!q.get("quality") || v.quality === q.get("quality")) &&
               (!q.get("ship_type") || v.ship_type === q.get("ship_type")),
           );
         } else if (url.pathname === "/movements") {
           body = movements(
-            visits.filter((v) => inRange(v, from, to) && sizeMatches(v, q.get("large"))),
-            q.get("bucket") ?? "day",
+            local.filter((v) => sizeMatches(v, q.get("large"))),
+            q.get("bucket") ?? "day", from, to,
           );
         } else {
           const stays = url.pathname.match(/^\/vessels\/(\d+)\/stays$/);
           if (stays) {
-            body = visits
-              .filter((v) => v.mmsi === Number(stays[1]) && inRange(v, from, to))
+            body = local
+              .filter((v) => v.mmsi === Number(stays[1]) && inRange(v.arrival, from, to))
               .sort((a, b) => b.arrival.localeCompare(a.arrival));
           }
         }

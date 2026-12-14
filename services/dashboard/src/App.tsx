@@ -4,6 +4,7 @@ import { MovementsChart, type Bucket } from "./components/MovementsChart";
 import { PortMap } from "./components/PortMap";
 import { StaysTable } from "./components/StaysTable";
 import type { MovementBucket, PortInfo, Visit } from "./types";
+import { useRows } from "./useRows";
 import { useLive } from "./useLive";
 
 async function getJson<T>(path: string): Promise<T> {
@@ -28,10 +29,7 @@ export default function App() {
   const [bucket, setBucket] = useState<Bucket>("day");
   // On by default: the customer is a port planner, and most visits are harbour craft.
   const [merchantOnly, setMerchantOnly] = useState(true);
-  const [movements, setMovements] = useState<MovementBucket[]>([]);
-  const [visits, setVisits] = useState<Visit[]>([]);
   const [mmsi, setMmsi] = useState("");
-  const [stays, setStays] = useState<Visit[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // The first configured port is the default, so the map starts there.
@@ -44,46 +42,22 @@ export default function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  // Arrivals and departures for the chart, again whenever the bucket size or the filter changes.
-  useEffect(() => {
-    getJson<MovementBucket[]>(withLarge(`/movements?bucket=${bucket}`, merchantOnly))
-      .then(setMovements)
-      .catch((e: Error) => setError(e.message));
-  }, [bucket, merchantOnly]);
-
-  useEffect(() => {
-    getJson<Visit[]>(withLarge("/visits", merchantOnly))
-      .then((list) => {
-        setVisits(list);
-        setError(null);
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [merchantOnly]);
-
-  // A full MMSI asks the API for that vessel's stays, newest first.
-  useEffect(() => {
-    if (!FULL_MMSI.test(mmsi)) {
-      setStays(null);
-      return;
-    }
-    let current = true; // ignore a late answer for an MMSI that is no longer typed
-    getJson<Visit[]>(`/vessels/${mmsi}/stays`)
-      .then((list) => current && setStays(list))
-      .catch((e: Error) => setError(e.message));
-    return () => {
-      current = false;
-    };
-  }, [mmsi]);
-
-  const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
-  // The live ships near the port for the map (#81), refreshed every minute.
+  const port = ports.find((p) => p.id === portId);
   const live = useLive(portId);
-  // One vessel's stays come from their own endpoint, which has no large filter, so filter here.
+  const query = portId && "?port=" + encodeURIComponent(portId);
+  const movements = useRows<MovementBucket>(
+    query && withLarge("/movements" + query + "&bucket=" + bucket, merchantOnly),
+  );
+  const full = FULL_MMSI.test(mmsi);
+  const visits = useRows<Visit>(
+    query && (full ? "/vessels/" + mmsi + "/stays" + query : withLarge("/visits" + query, merchantOnly)),
+  );
+  // The vessel endpoint returns stays across all ports and ship sizes.
   const shown = useMemo(
-    () =>
-      stays?.filter((v) => !merchantOnly || v.large) ??
-      visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
-    [stays, visits, mmsi, merchantOnly],
+    () => visits.rows?.filter((v) =>
+      v.port === portId && (!merchantOnly || v.large) && String(v.mmsi).startsWith(mmsi)
+    ) ?? [],
+    [visits.rows, portId, merchantOnly, mmsi],
   );
 
   return (
@@ -114,12 +88,28 @@ export default function App() {
 
       <main>
         <div className="map-column">
+          {port && live.message && (
+            <p className="map-status" role={live.warning ? "alert" : "status"}>{live.message}</p>
+          )}
           {port ? <PortMap port={port} ships={live.positions} /> : <p>Loading ports...</p>}
         </div>
         <div className="side-column">
           {port && <ForecastPanel key={port.id} port={port.id} merchantOnly={merchantOnly} />}
-          <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
-          <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
+          <MovementsChart
+            movements={movements.rows ?? []}
+            failed={movements.failed}
+            loading={!movements.rows}
+            bucket={bucket}
+            onBucketChange={setBucket}
+          />
+          <StaysTable
+            visits={shown}
+            failed={visits.failed}
+            loading={!visits.rows}
+            filterKey={JSON.stringify([portId, mmsi, merchantOnly])}
+            mmsi={mmsi}
+            onMmsiChange={setMmsi}
+          />
         </div>
       </main>
     </div>
