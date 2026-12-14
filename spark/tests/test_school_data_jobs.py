@@ -7,7 +7,7 @@ import yaml
 from jobs.compact_ais import compact, same_rows
 from jobs.refresh_visits import next_day
 
-MANIFEST = "infra/k8s/spark/school/scheduled/cronjob-refresh-visits.yaml"
+MANIFEST = "infra/k8s/spark/school/maintenance/cronjob-refresh-visits.yaml"
 
 
 def test_next_day_stops_at_first_gap_and_never_ingests_today():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -12,10 +13,15 @@ from pyspark.sql import functions as F
 from common.config import lake_path
 
 TOPICS = ("ais_position", "ais_static")
+MAX_PILOT_ROWS = 100_000
 
 
 def same_rows(source: DataFrame, output: DataFrame) -> bool:
-    return not (source.exceptAll(output).take(1) or output.exceptAll(source).take(1))
+    def counts(rows: DataFrame) -> Counter[str]:
+        values = rows.select(F.to_json(F.struct(*rows.columns), {"ignoreNullFields": "false"}))
+        return Counter(row[0] for row in values.collect())
+
+    return counts(source) == counts(output)
 
 
 def compact(spark: SparkSession, topic: str, day: date, *, measure: bool = False) -> dict:
@@ -41,6 +47,8 @@ def compact(spark: SparkSession, topic: str, day: date, *, measure: bool = False
         }
         if measure or count == 0:
             return result
+        if count > MAX_PILOT_ROWS:
+            raise ValueError(f"Pilot row limit is {MAX_PILOT_ROWS:,}; found {count:,}")
         staging = path(destination.getParent(), f".pilot-{run}")
         try:
             rows.coalesce(1).write.mode("errorifexists").parquet(staging.toString())

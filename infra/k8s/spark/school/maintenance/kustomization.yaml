@@ -1,0 +1,8 @@
+# Visits refresh is opt-in. Applying the scoring layer never schedules DMA loads.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bd-gr-05
+resources:
+  - cronjob-refresh-visits.yaml
+components:
+  - ../image
