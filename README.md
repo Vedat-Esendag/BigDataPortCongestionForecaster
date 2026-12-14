@@ -18,8 +18,10 @@ One page, for the port picked at the top (Esbjerg):
   The typical range is the ETA plus or minus the median validation error for that lead
   time, not a confidence interval. The merchant checkbox applies here too. A failed
   refresh marks the previous result as stale. The panel also warns when the run or its
-  AIS data is over 30 minutes old. An empty run shows no forecast. The scorer runs once
-  per submission. See the [local replay and school checks](docs/eta/replay.md).
+  AIS data is over 30 minutes old. An empty run shows no forecast. On school the scorer runs
+  every 15 minutes (the `score-eta` CronJob). The panel is in main's dashboard code but not yet in
+  the dashboard image school runs (`pf/dashboard:a5096d6`, checked 14 Dec 2026). See the
+  [local replay and school checks](docs/eta/replay.md).
 - **Arrivals and departures per day or per hour (UTC).** The tooltip splits each bar by data
   quality.
 - **Stays per vessel:** MMSI, name, ship type, arrival, departure, time in port and a quality
@@ -53,7 +55,8 @@ The screenshots are from the school cluster on 3 Dec 2026 ([docs/dashboard.md](d
 ## How it is built
 
 Two chains, both running in namespace `bd-gr-05` on the course cluster (one node). The history
-chain is the analysis. The live chain records what comes in, but nothing analyses it yet.
+chain is the analysis. The live chain records what comes in, and every 15 minutes the ETA scorer
+reads the newest live positions and writes an ETA for each ship near the port.
 
 ```mermaid
 flowchart LR
@@ -69,7 +72,7 @@ flowchart LR
     CAS --> API["FastAPI API<br/>(2 replicas)"]
     API --> DASH["React dashboard<br/>(nginx)"]
   end
-  subgraph live["Live chain: recorded, not analysed yet"]
+  subgraph live["Live chain: recorded, and scored every 15 minutes"]
     AIS["aisstream.io<br/>WebSocket"] --> PROD["ais-producer"]
     OM["Open-Meteo<br/>wind and marine"] --> CONNECT["Kafka Connect<br/>3 HTTP sources"]
     DMI["DMI wind<br/>station 06080"] --> CONNECT
@@ -77,7 +80,10 @@ flowchart LR
     CONNECT --> KAFKA
     KAFKA --> REC["4 recorders<br/>(Spark Structured Streaming)"]
     REC --> RAW[("HDFS<br/>/lake/raw")]
+    RAW --> SCORE["score-eta<br/>(Spark + MLlib model,<br/>CronJob every 15 min)"]
+    SCORE --> ETA[("Cassandra<br/>eta_runs_by_port, eta_ships_by_run<br/>live_positions_by_run")]
   end
+  ETA --> API
 ```
 
 **History.** `scripts/load_dma.py` streams each DMA day file into `/lake/landing/dma`.
@@ -93,7 +99,10 @@ a make target ([docs/runbook.md](docs/runbook.md), steps 8 to 10).
 and writes `ais.position` and `ais.static`. Kafka Connect polls Open-Meteo (hourly) and DMI (every
 10 minutes) into `weather.forecast` and `weather.observation`. Each of the four topics has a
 recorder (`spark/streaming/kafka_to_lake.py`) that writes it as Parquet to `/lake/raw`, one folder
-per topic and day (for example `/lake/raw/ais_position/day=2026-12-02/`), every minute.
+per topic and day (for example `/lake/raw/ais_position/day=2026-12-02/`), every minute. Every 15
+minutes the `score-eta` CronJob (`spark/jobs/score_eta.py`, Spark in local mode in its own pod)
+takes each ship's newest position from the raw zone, applies the ETA model and writes the run to
+Cassandra; the API serves it as `/forecast` (the ETAs) and `/live` (the ships seen near the port).
 
 ### Spark frameworks
 
@@ -113,15 +122,18 @@ Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 | Kafka (KRaft, 1 broker), Schema Registry, ksqlDB | StatefulSet, Deployments | Confluent 8.4.0 |
 | HDFS namenode and datanode | StatefulSets | Hadoop 3.5.0 |
 | Cassandra | StatefulSet, 1 node | 5.0.9 |
-| AIS producer | Deployment | `pf/ais-producer:issue14-fixes-8aef8a9` |
+| AIS producer | Deployment | `pf/ais-producer:e953311` |
 | Kafka Connect (3 weather sources) | Deployment | `pf/kafka-connect:dede587` |
-| Recorders | 4 StatefulSets, a driver and an executor pod each | `spark-jobs:e02b0e0` |
-| One-off Spark Jobs | Jobs | `spark-jobs:1d621a9` for the next run (`infra/k8s/spark/school/image`); the visits and load-cassandra runs of 3 Dec used it, the DMA load and clean ran on `e02b0e0` and `91da1bd` ([docs/dma-august-to-november.md](docs/dma-august-to-november.md)) |
-| API | Deployment, 2 replicas | `pf/api:87d8276` |
-| Dashboard | Deployment, nginx with 2 workers | `pf/dashboard:65a2f02` |
+| Recorders | 4 StatefulSets, a driver and an executor pod each | `spark-jobs:abef6b0` (applied 12 Dec, #68) |
+| ETA scorer | CronJob `score-eta`, every 15 minutes, running | `spark-jobs:7147ae7` |
+| One-off Spark Jobs | Jobs | `spark-jobs:7147ae7`, the tag pinned in `infra/k8s/spark/school/image` (the recorders take it when they are next applied) |
+| API | Deployment, 2 replicas | `pf/api:1652c70` (`/visits`, `/movements`, `/vessels/{mmsi}/stays`, `/forecast`, `/live`) |
+| Dashboard | Deployment, nginx with 2 workers | `pf/dashboard:a5096d6` |
 
 Our images are public on `ghcr.io/vedat-esendag`, tagged with the git commit they were built
-from. Redis also still runs there, unused (see Known limitations). Checked read-only on 3 Dec 2026.
+from. Redis also still runs there, unused (see Known limitations). Checked read-only on 14 Dec 2026
+at 09:55 UTC (`kubectl -n bd-gr-05 get deploy,sts,cronjob,pods`); `/forecast` and `/live` answered
+from the 09:45 scoring run.
 
 ## Run it locally
 
@@ -257,7 +269,7 @@ config/            ports.yaml (everything port-specific), thresholds.yaml
 schemas/avro/      one .avsc per Kafka topic: the contract between all components
 services/
   ais-producer/    aisstream WebSocket to Kafka (Python, uv)
-  api/             FastAPI: the visits, movements and stays endpoints (Python, uv)
+  api/             FastAPI: the visits, movements, stays, forecast and live endpoints (Python, uv)
   dashboard/       React + TypeScript + Vite, MapLibre map, Recharts, served by nginx
 spark/
   jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, build_eta_dataset,

@@ -13,7 +13,8 @@ kind: Component
 # To move to a new build, push it, check it with
 # `make spark-image-check TAG=<sha>` and change newTag here; the replacements copy it to the
 # executors. Applying ../ after a change restarts all four recorders (they resume from their
-# checkpoints): make k8s-diff-spark, then make k8s-apply-spark.
+# checkpoints): make k8s-diff-spark, then make k8s-apply-spark. On 14 Dec 2026 the recorders still
+# ran abef6b0 (applied 12 Dec, #68); the score-eta CronJob and the one-off Jobs ran 7147ae7.
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
