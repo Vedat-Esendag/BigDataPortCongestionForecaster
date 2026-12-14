@@ -16,20 +16,37 @@ def page(at, event="exp", age=3):
     vessel = "North<br><small>Cargo ship &#183; 118 m &#183; IMO 1234567</small>"
     return f"""
     Updated: <time datetime="{at.isoformat()}"></time>
+    <table class="table ais-table ais-agenda"><tbody>
     <tr class="ais-k-{event}"><td><time datetime="{time.isoformat()}"></time></td>
     <td>{vessel}</td><td>Event</td><td>Esbjerg</td></tr>
-    <h2>In port now (1)</h2><tbody><tr><td>{vessel}</td>
-    <td>Moored</td><td>Esbjerg</td><td>{age} min ago</td></tr></tbody>
+    </tbody></table>
+    <h2>In port now (1)</h2><table class="table ais-table"><tbody><tr><td>{vessel}</td>
+    <td>Moored</td><td>Esbjerg</td><td>{age} min ago</td></tr></tbody></table>
     """
 
 
-def test_reject_stale_pages_missing_dates_and_expired_fleet():
+def test_reject_stale_pages_and_missing_tables():
     with pytest.raises(ValueError):
         parse(page(AT), AT + timedelta(minutes=11))
     with pytest.raises(ValueError):
-        parse(page(AT, age=35), AT)
+        parse(page(AT).replace("ais-agenda", "other"), AT)
     with pytest.raises(ValueError):
         parse("maintenance", AT)
+    with pytest.raises(ValueError):
+        parse(page(AT).split("<h2>")[0] + "<h2>In port now (1)</h2>", AT)
+
+
+@pytest.mark.parametrize("with_reported_vessel", [False, True])
+def test_current_empty_schedule_is_available(tmp_path, with_reported_vessel):
+    quiet = page(AT, age=35)
+    first, rest = quiet.split('<tr class="ais-k-exp">')
+    _, after = rest.split("</tr>", 1)
+    quiet = first + after
+    if not with_reported_vessel:
+        quiet = quiet.split("<h2>")[0] + "<h2>In port now (0)</h2>"
+    report = update(tmp_path / "events.db", quiet, AT)
+    assert report["at"] == AT.isoformat()
+    assert report["fleet"] == report["calls"] == report["expected"] == []
 
 
 def test_remember_crew_eta_and_count_call_once(tmp_path):

@@ -52,9 +52,14 @@ def parse(page: str, now: datetime) -> tuple[datetime, list, list]:
     at = datetime.fromisoformat(stamp[1]).astimezone(UTC)
     if not -60 <= (now - at).total_seconds() <= 600:
         raise ValueError("expired schedule")
+    agenda = re.search(r'<table class="[^"]*\bais-agenda\b[^"]*"[^>]*>(.*?)</table>', page, re.S)
+    if not agenda:
+        raise ValueError("schedule table missing")
     events, fleet = [], []
-    for kind, body in re.findall(r'<tr class="ais-k-(arr|dep|exp)">(.*?)</tr>', page, re.S):
+    for kind, body in re.findall(r'<tr class="ais-k-(arr|dep|exp)">(.*?)</tr>', agenda[1], re.S):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", body, re.S)
+        if len(cells) != 4:
+            raise ValueError("invalid event row")
         moment = re.search(r'datetime="([^"]+)"', cells[0])
         if not moment:
             raise ValueError("missing event time")
@@ -62,11 +67,22 @@ def parse(page: str, now: datetime) -> tuple[datetime, list, list]:
         if kind != "exp" and time > at:
             raise ValueError("future observation")
         events.append({**vessel(cells[1]), "event": kind, "time": time.isoformat()})
-    table = page[count.end() :].split("</tbody>", 1)[0]
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", table, re.S):
+    reported = int(count[1])
+    table = re.search(
+        r'<table class="[^"]*\bais-table\b[^"]*"[^>]*>(.*?)</table>', page[count.end() :], re.S
+    )
+    if not table and reported:
+        raise ValueError("in-port table missing")
+    vessel_rows = 0
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", table[1] if table else "", re.S):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         if not cells:
             continue
+        if len(cells) != 4:
+            if reported == 0 and len(cells) == 1:
+                continue
+            raise ValueError("invalid in-port row")
+        vessel_rows += 1
         age = plain(cells[3])
         minutes = re.fullmatch(r"(\d+) min ago", age)
         seen = int(minutes[1]) if minutes else 0 if age == "just now" else None
@@ -78,8 +94,8 @@ def parse(page: str, now: datetime) -> tuple[datetime, list, list]:
                     "seen": (at - timedelta(minutes=seen)).isoformat(),
                 }
             )
-    if not fleet or not events or len(fleet) > int(count[1]):
-        raise ValueError("no recent observations or invalid table")
+    if vessel_rows > reported or (reported and not vessel_rows):
+        raise ValueError("in-port rows do not match the reported count")
     return at, events, fleet
 
 
