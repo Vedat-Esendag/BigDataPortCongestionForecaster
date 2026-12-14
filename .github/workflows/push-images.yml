@@ -4,7 +4,7 @@
 # and on 13 Dec one pf/api layer did the same.
 #
 # Run it by hand: Actions > Push images > Run workflow, with a commit SHA on main. The tag is the
-# short SHA, exactly as make images-push sets it. A commit that is not on main is refused.
+# short SHA, exactly as make images-push sets it. A commit that does not match the reviewed school candidate is refused.
 #
 # GITHUB_TOKEN may only write a package that grants this repository access: once per package
 # (spark-jobs, pf/ais-producer, pf/api), on GitHub: Package settings > Manage Actions access > add
@@ -62,12 +62,12 @@ jobs:
           ref: main
           fetch-depth: 0 # the whole history, to find the commit and check it is on main
 
-      - name: Check out the commit, refuse one that is not on main
+      - name: Check out the commit, refuse one that does not match the reviewed school candidate
         run: |
           commit="$(git rev-parse --verify --quiet "$SHA^{commit}")" ||
             { echo "::error::$SHA is not a commit in this repository"; exit 1; }
-          git merge-base --is-ancestor "$commit" origin/main ||
-            { echo "::error::$SHA is not on main"; exit 1; }
+          [[ "$commit" == "56940a532115b2efe830dbcd6ef8e751f6926129" ]] ||
+            { echo "::error::$SHA does not match the reviewed school candidate"; exit 1; }
           git checkout --quiet --detach "$commit"
           echo "TAG=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           git log -1 --format='Building %H (%s)'
