@@ -84,8 +84,8 @@ flowchart LR
 `spark/jobs/clean_dma.py` keeps the rows inside the Esbjerg box and puts bad ones (invalid MMSI,
 impossible position, duplicates) in quarantine with their reason. `spark/jobs/esbjerg_visits.py`
 turns the cleaned positions into one row per visit of a ship to the harbour, with arrival,
-departure, time in port and quality. `spark/jobs/load_cassandra.py` reloads the two Cassandra
-tables from that. The API (`services/api`) reads only Cassandra, and the dashboard
+departure, time in port and quality. `spark/jobs/load_cassandra.py` writes those visits into the
+two Cassandra tables, over their old rows, without emptying them first (#82). The API (`services/api`) reads only Cassandra, and the dashboard
 (`services/dashboard`) reads only the API. Each batch step is a one-off Kubernetes Job started with
 a make target ([docs/runbook.md](docs/runbook.md), steps 8 to 10).
 
@@ -95,12 +95,13 @@ and writes `ais.position` and `ais.static`. Kafka Connect polls Open-Meteo (hour
 recorder (`spark/streaming/kafka_to_lake.py`) that writes it as Parquet to `/lake/raw`, one folder
 per topic and day (for example `/lake/raw/ais_position/day=2026-12-02/`), every minute.
 
-### Two Spark frameworks
+### Spark frameworks
 
 | Framework | Where | What it does |
 |---|---|---|
 | Spark Structured Streaming | `spark/streaming/kafka_to_lake.py`, run as 4 StatefulSets (the recorders) | one streaming query per topic: Avro from Kafka to Parquet in the raw zone, a micro-batch every minute, with a checkpoint in HDFS so a restart neither loses nor repeats a record |
-| Spark SQL (DataFrame API), batch | `spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, run as one-off Jobs in cluster mode | cleaning the DMA days, building the visits, loading Cassandra |
+| Spark SQL (DataFrame API), batch | `spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, `build_eta_dataset.py`, run as one-off Jobs in cluster mode | cleaning the DMA days, building the visits, loading Cassandra, building the ETA training table |
+| Spark MLlib | `spark/training/train_eta.py` and `evaluate_eta.py` (the `train-eta` and `eta-monthly` Jobs); `spark/jobs/score_eta.py` loads the model | the ETA model: a `Pipeline` of `StringIndexer`, `Imputer`, `VectorAssembler` and `GBTRegressor`, trained and scored by arrival time ([docs/eta/HOW_IT_WORKS.md](docs/eta/HOW_IT_WORKS.md)); `score_eta.py` applies it to the ships near the port |
 
 Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 [docs/decisions.md](docs/decisions.md) (section 2, item 18).
@@ -208,20 +209,29 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   file on average), and `/lake/raw/ais_static/day=2026-12-02` 2,211 files with 10,690,666 bytes.
 - **The map tiles come from the internet** (OpenFreeMap,
   `services/dashboard/src/components/PortMap.tsx:15`), so the demo browser needs a connection.
-- **The zones on the map are rough.** The polygons in `config/ports.yaml` are marked as
-  placeholders. The visits use their own harbour zone (`PORT_ZONE` in
-  `spark/common/esbjerg_r1.py`).
-- **Leftovers of the first design** are still in the repo, unused: Spark modules with
-  `TODO(F...)` stubs (the other modules in `spark/streaming/` besides `kafka_to_lake.py`,
-  `spark/batch/` and `spark/training/`), three sink connector configs and the ksqlDB alert
+- **The port zones are approximate.** The polygons in `config/ports.yaml` (and so the zones
+  on the map) are hand-drawn guesses, marked as placeholders in the file, not surveyed geometry.
+  The visits use their own harbour zone, a rectangle of latitude and longitude (`PORT_ZONE` in
+  `spark/common/esbjerg_r1.py`), which is approximate too: a ship counts as in port when it is
+  inside that box.
+- **Leftovers of the first design** are still in the repo, unused: nothing on school runs them
+  and no job imports them. They are stubs marked `TODO(F...)`:
+  - `spark/streaming/predictor.py` (a placeholder that returns the crew's ETA), `live_job.py`,
+    `model_loader.py` and `outlook.py`;
+  - `spark/batch/analytics_weather_delay.py` and `evaluate_forecasts.py`;
+  - `spark/common/clean.py`, `features.py` (`parse_weather_forecast` raises
+    `NotImplementedError`, `build_features` returns placeholder columns) and `port_events.py`.
+
+  The live ETA is `spark/jobs/score_eta.py`, and the DMA cleaning is `spark/common/dma.py` with
+  `spark/jobs/clean_dma.py`. Also unused: three sink connector configs and the ksqlDB alert
   query. On the cluster, five of their Kafka topics, ksqlDB and Redis still run, unused: ksqlDB's
   two history queries read a topic nothing writes, and Redis holds no keys. They stay until after
   the course ([docs/decisions.md](docs/decisions.md), items 2 and 5, #86). The alert
   query is in the repo only and does not run on school, which is why `make k8s-check` reports
   one FAIL there ([docs/runbook.md](docs/runbook.md)).
-- **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
-  "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
-  at 1,920 px the chart's bars are 0.17 px wide.
+- **Dashboard details seen on 3 Dec** (#26), fixed in `pf/dashboard:a5096d6` (#62) and deployed
+  on school on 12 Dec (#69): times in port are whole minutes, the stays table shows the Quality
+  column, and the chart's bars span the four months.
 
 ## Documentation
 
@@ -250,11 +260,15 @@ services/
   api/             FastAPI: the visits, movements and stays endpoints (Python, uv)
   dashboard/       React + TypeScript + Vite, MapLibre map, Recharts, served by nginx
 spark/
-  jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, checks
-  streaming/       kafka_to_lake.py, the recorders (the other modules are first-design stubs)
-  common/          shared code: Avro decoding, DMA cleaning rules, visit rules, lake paths
+  jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, build_eta_dataset,
+                   score_eta (the live ETA), checks
+  streaming/       kafka_to_lake.py, the recorders (the other modules are first-design stubs, unused)
+  training/        the ETA model with MLlib: train_eta, evaluate_eta (select, test, monthly);
+                   train_congestion (the congestion forecast, not deployed)
+  common/          shared code: Avro decoding, DMA cleaning rules, visit rules, ETA features,
+                   lake paths (clean.py, features.py, port_events.py are first-design stubs, unused)
   tests/           pytest with a local SparkSession
-  batch/, training/  first-design stubs, unused
+  batch/           first-design stubs, unused
 connect/           one JSON per Kafka Connect connector, and the Connect image
 ksql/              the split of raw DMA rows into the history topics
 cassandra/         schema.cql: the two visits tables
