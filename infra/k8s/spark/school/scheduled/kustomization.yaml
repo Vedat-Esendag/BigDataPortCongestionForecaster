@@ -17,6 +17,7 @@ labels:
 
 resources:
   - cronjob-score-eta.yaml
+  - cronjob-refresh-visits.yaml
 
 components:
   - ../image # the IMAGE setting, shared with ../ and ../one-off
