@@ -106,7 +106,7 @@ function Board({ port, plan, accuracy }: {
           "+" + h.hours + " h (" + h.no_departures + ")").join(", ")}.</p>
       </details>
     </> : <p className="pressure" role="status">Occupancy and alerts paused. No usable position and forecast snapshot.</p>}
-    {snapshot && !snapshot.sample && <p className="late">No completed stays available. Future load alerts are paused.</p>}
+    {snapshot && !snapshot.sample && <p className="late">No stay history available. Future load alerts are paused.</p>}
     {port.school && <p className="caption">School AIS runs every 15 minutes. Counts can fall as signals expire. {plan.schedule ? "Crew ETAs supplement model arrivals by vessel name." : "Crew schedule unavailable."}</p>}
     <h3>Data freshness <small>UTC</small></h3>
     <dl className="checks">
