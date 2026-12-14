@@ -9,7 +9,7 @@ import pytest
 
 from api.pipeline import pipeline_status
 from api.ports import in_polygon, zone_checks
-from api.routes.planning import accuracy, projection
+from api.routes.planning import Survival, accuracy, projection, stay_samples
 
 AT = datetime(2026, 12, 12, 8, tzinfo=UTC)
 
@@ -43,7 +43,8 @@ def test_projection_deduplicates_and_expires(client):
     ship = asyncio.run(store.forecast("dkebj"))[0]
     inside = next(p for p in asyncio.run(store.live("dkebj")) if p.status == "in_port")
     expired = inside.model_copy(update={"mmsi": 1, "position_ts": AT - timedelta(minutes=31)})
-    stats = projection([inside, inside, expired], [ship, ship], AT, [120])
+    stays = [(inside.ship_type, 120.0, True)]
+    stats = projection([inside, inside, expired], [ship, ship], AT, stays)
     assert stats["in_port"] == 1
     assert stats["horizons"][0]["arrivals"] == 1
     assert stats["horizons"][0]["expected"] == 1.5
@@ -61,7 +62,7 @@ def test_accuracy_matches_vessel_and_prearrival_run_only(client):
     stats = asyncio.run(accuracy(store, "dkebj", [actual, too_early, other]))
     delta = (ship.eta - actual.arrival).total_seconds() / 60
     assert stats["matched"] == 1
-    assert stats["evaluated"] == 3
+    assert stats["evaluated"] == stats["considered"] == 3
     assert stats["mae"] == round(abs(delta), 1)
     assert stats["bias"] == round(delta, 1)
 
@@ -159,10 +160,52 @@ def test_crew_eta_only_suppressed_by_usable_observations(client, reason):
         positions,
         forecasts,
         AT,
-        [120],
+        [(inside.ship_type, 120.0, True)],
         [
             (ship.name.lower(), AT + timedelta(minutes=45)),
         ],
     )
     assert stats["horizons"][0]["arrivals"] == 1
     assert stats["crew"] == (0 if reason == "current" else 1)
+
+
+def test_open_stays_count_as_at_least_that_long():
+    # three stays of 1, 2 and 10 h, and one still open after 10 h
+    ended = Survival([(60, True), (120, True), (600, True)])
+    with_open = Survival([(60, True), (120, True), (600, True), (600, False)])
+    assert ended(90) == pytest.approx(2 / 3)
+    assert with_open(90) == pytest.approx(3 / 4)
+    assert with_open(600) == pytest.approx(1 / 4)  # the open stay is still at risk at 600
+    # complete stays only: the area rule is sum(max(d - h, 0)) / sum(d)
+    assert ended.staying(60) == pytest.approx((0 + 60 + 540) / (60 + 120 + 600))
+    assert with_open.staying(180) > ended.staying(180)
+
+
+def test_stay_samples_keep_open_stays_and_drop_unknown_arrivals(client):
+    visit = next(v for v in client.app.state.store._visits if v.quality == "complete")
+    start = AT - timedelta(days=2)
+
+    def stay(hours, **update):
+        return visit.model_copy(
+            update={"arrival": start, "departure": start + timedelta(hours=hours), **update}
+        )
+
+    visits = [
+        stay(3),
+        stay(1, departure=None, quality="incomplete", quality_reason="no exit before window end"),
+        stay(5, quality="incomplete", quality_reason="already inside at window start"),
+        stay(2, quality="ambiguous", quality_reason="stay under 10 min"),
+    ]
+    samples = stay_samples(visits, AT)
+    # the data's last event is the 5 h departure: the open stay is censored there
+    assert samples == [(visit.ship_type, 180.0, True), (visit.ship_type, 300.0, False)]
+
+
+def test_ship_types_without_stays_are_assumed_to_stay(client):
+    store = client.app.state.store
+    inside = next(p for p in asyncio.run(store.live("dkebj")) if p.status == "in_port")
+    leisure = inside.model_copy(update={"mmsi": 7, "ship_type": "Pleasure"})
+    stays = [("Cargo", 30.0, True)] * 25
+    stats = projection([inside.model_copy(update={"ship_type": "Cargo"}), leisure], [], AT, stays)
+    assert stats["unmodelled"] == 1
+    assert stats["horizons"][0]["expected"] == 1.0  # the cargo ship has left, the leisure boat not

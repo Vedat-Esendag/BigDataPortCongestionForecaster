@@ -3,8 +3,11 @@ import { pressure, usable, type Accuracy, type Plan } from "../planning";
 import type { PortInfo } from "../types";
 import { useRecord } from "../useRows";
 
-const stamp = (value?: string | null) => value
-  ? new Date(value).toISOString().slice(0, 16).replace("T", " ") : "No data";
+// "No data" for a missing or unreadable time: one bad value must not take the page down.
+const stamp = (value?: string | null) => {
+  const ms = value ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "No data";
+};
 
 function Setting({ label, value, max, change }: {
   label: string; value: string; max: number; change: (value: string) => void;
@@ -88,12 +91,16 @@ function Board({ port, plan, accuracy }: {
           </tr>;
         })}</tbody>
       </table>
-      <p className="caption">Baseline from {snapshot.sample} complete stays and known arrivals only. Later arrivals may be missing.</p>
+      <p className="caption">Baseline from {snapshot.sample} stays ({snapshot.open ?? 0} still open) and known arrivals only. Later arrivals may be missing.</p>
+      {(snapshot.unmodelled ?? 0) > 0 && <p className="caption">{snapshot.unmodelled} in-port vessels are of types with
+        no stay history, such as leisure boats, and are assumed to stay.</p>}
       <details>
         <summary>How the estimate works</summary>
         <p>Counts include all observed vessels in the scoring area. Due counts are cumulative.
-          The baseline uses {snapshot.sample} completed stays from the preceding 120 days
-          to estimate departures, plus known inbound ETAs. Ships outside AIS coverage may be missing.
+          The baseline uses {snapshot.sample} stays that began in the preceding 120 days, per
+          vessel type where a type has enough of them. A stay still running when the data ends
+          counts as at least that long, so long stays are not lost. Known inbound ETAs add
+          arrivals. Ships outside AIS coverage may be missing.
           Longer horizons can undercount arrivals.</p>
         <p>With no departures, vessel counts would be {snapshot.horizons.map(h =>
           "+" + h.hours + " h (" + h.no_departures + ")").join(", ")}.</p>
@@ -126,11 +133,14 @@ function Board({ port, plan, accuracy }: {
     {!port.school && <>
     <h3>ETA accuracy</h3>
     {!accuracy ? <p>ETA comparison unavailable. Retrying automatically.</p> : <>
-      <p>{accuracy.matched} of {accuracy.evaluated} completed visits matched.
+      <p>{accuracy.evaluated
+        ? accuracy.matched + " of " + accuracy.evaluated + " completed visits since live scoring began matched."
+        : "No completed visits since live scoring began yet."}
         {accuracy.matched ? " Mean absolute error " + accuracy.mae + " min. Bias " +
-          accuracy.bias + " min (positive means late predictions)." : " No comparable ETAs yet."}</p>
+          accuracy.bias + " min (positive means late predictions)." : ""}</p>
       <details><summary>Comparison window</summary>
-        <p>Latest 20 complete calls within 120 days. Each uses the latest run 30 to 60 minutes
+        <p>Latest {accuracy.considered ?? 20} complete calls within 120 days; only those with a
+          scoring run before them count. Each uses the latest run 30 to 60 minutes
           before arrival for the same vessel and port. Last complete arrival {stamp(accuracy.last_arrival)} UTC.
           {accuracy.models.length > 0 && " Models " + accuracy.models.join(", ")}</p>
       </details>

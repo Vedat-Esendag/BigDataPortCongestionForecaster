@@ -10,6 +10,10 @@ export interface Snapshot {
   stationary: number;
   outside_berth: number;
   sample: number;
+  // stays still running when the data ends (counted as "at least this long")
+  open?: number;
+  // ships in port of a type with no stay history, assumed to stay
+  unmodelled?: number;
   horizons: Horizon[];
 }
 export interface Plan {
@@ -26,6 +30,8 @@ export interface Plan {
 }
 export interface Accuracy {
   checked: string;
+  // the latest complete calls looked at; evaluated: those that a scoring run came before
+  considered?: number;
   evaluated: number;
   matched: number;
   models: string[];

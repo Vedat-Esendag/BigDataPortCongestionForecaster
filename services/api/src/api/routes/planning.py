@@ -16,16 +16,110 @@ from api.stores import VisitStore
 router = APIRouter(tags=["planning"])
 MAX_AGE = timedelta(minutes=30)
 HORIZONS = (1, 3, 6, 12)
+# A ship type needs this many stays for its own curve; with fewer it uses the curve of all ships.
+MIN_TYPE_STAYS = 20
+# spark/common/visits.py REASON_INSIDE_AT_START: the arrival is only the first position seen.
+INSIDE_AT_START = "already inside at window start"
+
+# (ship type, minutes in port, ended): ended False means still in port when the data ends.
+Stay = tuple[str | None, float, bool]
+
+
+class Survival:
+    """Kaplan-Meier S(t), the share of stays longer than t minutes.
+
+    A stay still running when the data ends counts as "at least this long" instead of being
+    dropped. Dropping it loses mostly long stays, and the curve then falls too fast.
+    """
+
+    def __init__(self, stays: list[tuple[float, bool]]) -> None:
+        ordered = sorted(stays)
+        self.end = ordered[-1][0] if ordered else 0.0
+        self.steps: list[tuple[float, float]] = []  # (t, S just after t)
+        at_risk, s, i = len(ordered), 1.0, 0
+        while i < len(ordered):
+            t, ended, total = ordered[i][0], 0, 0
+            while i < len(ordered) and ordered[i][0] == t:
+                ended += ordered[i][1]
+                total += 1
+                i += 1
+            if ended:
+                s *= 1 - ended / at_risk
+                self.steps.append((t, s))
+            at_risk -= total
+
+    def __call__(self, t: float) -> float:
+        value = 1.0
+        for u, s in self.steps:
+            if u > t:
+                break
+            value = s
+        return value
+
+    def area(self, start: float = 0.0) -> float:
+        """The integral of S from start to the longest stay seen."""
+        total, prev_t, prev_s = 0.0, 0.0, 1.0
+        for u, s in [*self.steps, (self.end, None)]:
+            lo = max(prev_t, start)
+            if u > lo:
+                total += (u - lo) * prev_s
+            prev_t, prev_s = u, prev_s if s is None else s
+        return total
+
+    def staying(self, minutes: float) -> float:
+        """The chance a ship in port at a random moment is still there `minutes` later.
+
+        A random moment is more likely to fall in a long stay, so this is the area under S
+        beyond `minutes` over the whole area (for complete stays: sum(max(d - h, 0)) / sum(d)).
+        """
+        whole = self.area()
+        return self.area(minutes) / whole if whole > 0 else 0.0
+
+
+def stay_samples(visits: list[Visit], at: datetime) -> list[Stay]:
+    """Stays that started in the visits' window, ended or still open when the data ends.
+
+    Left out: ambiguous visits, and ships already inside when the data starts (their arrival is
+    unknown). A stay that has not ended by the data's last event or by `at` is open there.
+    """
+    events = [v.departure or v.arrival for v in visits]
+    end = min(at, max(events)) if events else at
+    out: list[Stay] = []
+    for v in visits:
+        if v.quality == "ambiguous" or INSIDE_AT_START in (v.quality_reason or ""):
+            continue
+        if v.arrival >= end:
+            continue
+        if v.departure is not None and v.departure <= end:
+            if v.quality == "complete" and v.departure > v.arrival:
+                out.append((v.ship_type, (v.departure - v.arrival).total_seconds() / 60, True))
+        else:
+            out.append((v.ship_type, (end - v.arrival).total_seconds() / 60, False))
+    return out
+
+
+def curves(stays: list[Stay]) -> dict[str | None, Survival]:
+    """One curve per ship type with enough stays, and "all" (key None) from every stay."""
+    by_type: dict[str | None, list[tuple[float, bool]]] = {}
+    for kind, minutes, ended in stays:
+        by_type.setdefault(kind, []).append((minutes, ended))
+    out = {k: Survival(v) for k, v in by_type.items() if k and len(v) >= MIN_TYPE_STAYS}
+    out[None] = Survival([(m, e) for _, m, e in stays])
+    return out
 
 
 def projection(
     positions: list[LivePosition],
     ships: list[ShipForecast],
     at: datetime,
-    stays: list[float],
+    stays: list[Stay],
     crew_etas: list[tuple[str, datetime]] | None = None,
 ) -> dict:
-    """Empirical residual stay for already-present ships, full stay for new arrivals."""
+    """Residual stay for ships already in port, full stay for new arrivals, per ship type.
+
+    The stays come from the visits (Class A ships). A ship in port of a type that never appears
+    in them, such as a Class B leisure boat, has no stay curve: it is assumed to stay.
+    """
     recent = {p.mmsi: p for p in positions if at - MAX_AGE <= p.position_ts <= at}
     inside = {m for m, p in recent.items() if p.status == "in_port"}
     inbound = {
@@ -45,18 +139,30 @@ def projection(
         if key not in known and eta > at:
             crew.append(eta)
             known.add(key)
-    inbound_etas = [ship.eta for ship in inbound.values()]
-    lead_times = [(eta - at).total_seconds() / 60 for eta in [*inbound_etas, *crew]]
+    # (lead in minutes, ship type); crew ETAs come without an AIS type
+    leads = [((s.eta - at).total_seconds() / 60, s.ship_type) for s in inbound.values()]
+    leads += [((eta - at).total_seconds() / 60, None) for eta in crew]
+    fits = curves(stays) if stays else {}
+    known_types = {kind for kind, _, _ in stays if kind}
+
+    def curve(kind: str | None) -> Survival | None:
+        """The type's curve; "all" for a type with few stays; None for a type with none."""
+        if kind in fits:
+            return fits[kind]
+        return fits.get(None) if kind in known_types else None
+
+    unmodelled = sum(curve(recent[m].ship_type) is None for m in inside) if fits else 0
     horizons = []
     for hours in HORIZONS:
         minutes = hours * 60
-        due = [t for t in lead_times if t <= minutes]
+        due = [(t, kind) for t, kind in leads if t <= minutes]
         expected = None
-        if stays:
-            # A random observation is more likely to see a long stay.
-            remaining = sum(max(0, d - minutes) for d in stays) / sum(stays)
-            new = sum(mean(d > minutes - t for d in stays) for t in due)
-            expected = round(len(inside) * remaining + new, 1)
+        if fits:
+            present = sum(
+                c.staying(minutes) if (c := curve(recent[m].ship_type)) else 1.0 for m in inside
+            )
+            new = sum((curve(kind) or fits[None])(minutes - t) for t, kind in due)
+            expected = round(present + new, 1)
         horizons.append(
             {
                 "hours": hours,
@@ -71,6 +177,8 @@ def projection(
         "observed": len(recent),
         "horizons": horizons,
         "sample": len(stays),
+        "open": sum(not ended for _, _, ended in stays),
+        "unmodelled": unmodelled,
     }
 
 
@@ -119,15 +227,7 @@ async def planning(request: Request, port: str | None = None) -> dict:
     if not data or not at - MAX_AGE <= data <= at or scored < at - MAX_AGE:
         return {**result, "state": "stale"}
     positions, ships = await asyncio.gather(store.positions(key, run), store.predictions(key, run))
-    stays = [
-        v.stay_min
-        for v in visits
-        if v.quality == "complete"
-        and v.stay_min
-        and v.stay_min > 0
-        and v.departure
-        and v.departure <= at
-    ]
+    stays = stay_samples(visits, at)
     crew_etas = (
         [(item["name"], datetime.fromisoformat(item["time"])) for item in report["expected"]]
         if report and school
@@ -148,18 +248,24 @@ async def planning(request: Request, port: str | None = None) -> dict:
 
 
 async def accuracy(store: VisitStore, port: str, visits: list[Visit]) -> dict:
-    """One forecast per complete call, sampled at least 30 minutes ahead of arrival."""
+    """One forecast per complete call, sampled at least 30 minutes ahead of arrival.
+
+    `evaluated` counts only the calls that some scoring run came before: a call from before
+    live scoring began could never match, and counting it would read as a matching failure.
+    """
     actuals = sorted(
         (v for v in visits if v.quality == "complete"), key=lambda v: v.arrival, reverse=True
     )[:20]
     errors = []
     models = set()
-    cache = {}
+    cache: dict[datetime, list[ShipForecast]] = {}
+    scored_before: dict[datetime, bool] = {}
     used = set()
     for visit in reversed(actuals):
         cutoff = visit.arrival - MAX_AGE
         if cutoff not in cache:
             run = await store.run_before(port, cutoff)
+            scored_before[cutoff] = run is not None
             rows = []
             if (
                 run
@@ -185,7 +291,8 @@ async def accuracy(store: VisitStore, port: str, visits: list[Visit]) -> dict:
                 models.add(ship.model_version)
                 break
     return {
-        "evaluated": len(actuals),
+        "considered": len(actuals),
+        "evaluated": sum(scored_before[v.arrival - MAX_AGE] for v in actuals),
         "matched": len(errors),
         "models": sorted(models),
         "mae": round(mean(abs(e) for e in errors), 1) if errors else None,
