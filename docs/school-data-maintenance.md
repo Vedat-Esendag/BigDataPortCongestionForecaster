@@ -8,6 +8,13 @@ Before the first school run, publish and pin a Spark image that includes these j
 
 Apply only the new schedule with `kubectl apply -k infra/k8s/spark/school/maintenance -l scheduled=refresh-visits` using the school context. The manifest is suspended. Start a trial with `kubectl create job --from=cronjob/refresh-visits refresh-visits-check`. Read the Job log and check the API for an arrival on a day after 27 November. Compare the count for the selected arrival day with the matching curated rows and confirm the API stays available through another refresh before resuming the schedule. Record the observed delay from DMA publication to API availability. The provider publishes with a delay, so these visits describe historical activity.
 
+### School rollout on 14 December 2026
+
+The pinned `56940a5` Spark image ran the first automatic refresh. The initial school trial
+published 2,240 visits in both Cassandra tables. The API and curated Parquet each returned eight
+arrivals on 28 November. The initial data backlog was 16 days. The six-hour schedule processes
+one available DMA day per run until it catches up.
+
 ## AIS small files (#85)
 
 A read-only school HDFS count on 14 December 2026 showed:
@@ -25,3 +32,17 @@ The recorder change coalesces each AIS micro-batch to one writer. It targets one
 The separate compaction pilot measures what a closed-day rewrite can save. Submit `spark/jobs/compact_ais.py --topic ais_position --day YYYY-MM-DD --measure` using Spark local mode and the school HDFS settings. Use a day that ended at least 24 hours earlier. The job reports HDFS files and bytes and counts committed rows. Repeat without `--measure` to write a verified copy under `/lake/curated/ais-compaction-pilot`. Do the same for `ais_static`. Results include output file count and bytes. The row comparison accounts for duplicate AIS messages. The pilot caps comparisons at 100,000 rows per day. The pilot leaves source files, streaming metadata, checkpoints and live readers in place.
 
 One Parquet file per topic per day is the pilot target. Check the actual reduction and record runtime before choosing a retention and reader migration policy. The trial does not reduce the raw-zone file count by itself. Any transition needs a defined strategy for late arrivals and the existing Spark file sink metadata. Repeat the same measurements after a week to verify the result once a production approach has been selected.
+
+
+### School rollout on 14 December 2026
+
+The position and static recorders are running `56940a5` and resumed their existing checkpoints.
+Position batches 24281 through 24283 and static batches 21556 and 21557 each added one file.
+The 12 December pilot preserved 11,141 position rows and 3,443 static rows. The compacted copies
+were one Parquet file each, 534,111 bytes for positions and 146,188 bytes for static data.
+The raw files stayed in place. The week-after count remains pending.
+
+The school rollout set the image and `SPARK_IMAGE` together for the two AIS StatefulSets.
+Keep them aligned if reapplying the deployment. The visits CronJob was pinned to the same image
+and enabled at its normal six-hour cadence. Reapplying the opt-in manifests without checking
+the image and suspension settings can revert the live rollout.
