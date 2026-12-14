@@ -51,17 +51,33 @@ class FixtureStore:
         mine = [v for v in self._visits if v.mmsi == mmsi and in_range(v.arrival, start, end)]
         return sorted(mine, key=lambda v: v.arrival, reverse=True)
 
+    async def run_before(self, port: str, end: datetime) -> dict | None:
+        eligible = [r for r in self._runs if r["port"] == port and _moment(r["scored_at"]) <= end]
+        if not eligible:
+            return None
+        run = dict(max(eligible, key=lambda r: _moment(r["scored_at"])))
+        for key in ("scored_at", "data_until"):
+            if run.get(key):
+                run[key] = _moment(run[key])
+        return run
+
+    async def predictions(self, port: str, run: dict) -> list[ShipForecast]:
+        return ship_forecasts(run, self._of_run(self._ships, run), store=self.name)
+
+    async def positions(self, port: str, run: dict) -> list[LivePosition]:
+        return live_positions(self._of_run(self._live, run), store=self.name)
+
     async def forecast(self, port: str) -> list[ShipForecast]:
         newest = self._newest_run(port)
         if newest is None:
             return []
-        return ship_forecasts(newest, self._of_run(self._ships, newest), store="fixture")
+        return await self.predictions(port, newest)
 
     async def live(self, port: str) -> list[LivePosition]:
         newest = self._newest_run(port)
         if newest is None:
             return []
-        return live_positions(self._of_run(self._live, newest), store="fixture")
+        return await self.positions(port, newest)
 
     def _newest_run(self, port: str) -> dict | None:
         runs = [r for r in self._runs if r["port"] == port]
@@ -73,5 +89,5 @@ class FixtureStore:
         return [r for r in rows if r["port"] == run["port"] and _moment(r["scored_at"]) == at]
 
 
-def _moment(value: str) -> datetime:
-    return datetime.fromisoformat(value)
+def _moment(value: str | datetime) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromisoformat(value)

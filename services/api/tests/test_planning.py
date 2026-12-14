@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from api.pipeline import pipeline_status
+from api.ports import in_polygon, zone_checks
+from api.routes.planning import accuracy, projection
+
+AT = datetime(2026, 12, 12, 8, tzinfo=UTC)
+
+
+def test_replay_is_never_live(client):
+    response = client.get("/planning?port=dkebj").json()
+    assert response["state"] == "replay"
+    assert response["source"] == "fixture"
+    snapshot = response["projection"]
+    assert snapshot["in_port"] == 51
+    assert snapshot["outside_berth"] == 5
+    assert [h["hours"] for h in snapshot["horizons"]] == [1, 3, 6, 12]
+    assert snapshot["horizons"][0]["arrivals"] == 2
+    assert client.get("/planning?port=unknown").status_code == 404
+    assert client.get("/planning/accuracy").json()["mae"] is None
+
+
+def test_stale_live_and_incomplete_data_suppress_projections(client, monkeypatch):
+    store = client.app.state.store
+    monkeypatch.setattr(store, "name", "cassandra")
+    monkeypatch.setitem(store._runs[0], "data_until", None)
+    assert client.get("/planning").json()["state"] == "stale"
+    monkeypatch.setattr(store, "name", "fixture")
+    monkeypatch.setitem(store._runs[0], "data_until", AT.isoformat())
+    monkeypatch.setitem(store._runs[0], "ships", 99)
+    assert client.get("/planning").json()["state"] == "incomplete"
+
+
+def test_projection_deduplicates_and_expires(client):
+    store = client.app.state.store
+    ship = asyncio.run(store.forecast("dkebj"))[0]
+    inside = next(p for p in asyncio.run(store.live("dkebj")) if p.status == "in_port")
+    expired = inside.model_copy(update={"mmsi": 1, "position_ts": AT - timedelta(minutes=31)})
+    stats = projection([inside, inside, expired], [ship, ship], AT, [120])
+    assert stats["in_port"] == 1
+    assert stats["horizons"][0]["arrivals"] == 1
+    assert stats["horizons"][0]["expected"] == 1.5
+    assert stats["horizons"][1]["expected"] == 0
+    assert projection([inside], [], AT, [])["horizons"][0]["expected"] is None
+
+
+def test_accuracy_matches_vessel_and_prearrival_run_only(client):
+    store = client.app.state.store
+    ship = asyncio.run(store.forecast("dkebj"))[0]
+    visit = next(v for v in store._visits if v.quality == "complete")
+    actual = visit.model_copy(update={"mmsi": ship.mmsi, "arrival": AT + timedelta(minutes=40)})
+    too_early = actual.model_copy(update={"arrival": AT + timedelta(minutes=5)})
+    other = actual.model_copy(update={"mmsi": 123})
+    stats = asyncio.run(accuracy(store, "dkebj", [actual, too_early, other]))
+    delta = (ship.eta - actual.arrival).total_seconds() / 60
+    assert stats["matched"] == 1
+    assert stats["evaluated"] == 3
+    assert stats["mae"] == round(abs(delta), 1)
+    assert stats["bias"] == round(delta, 1)
+
+
+def test_zone_reference_and_invalid_polygons(client):
+    port = client.app.state.ports[0]
+    assert len(port.sea_limit) == 8
+    assert port.sea_limit[0] != port.sea_limit[-1]
+    assert port.zone_issues[0].startswith("2 of 8")
+    assert in_polygon(8.43, 55.47, port.berth_area)
+    assert not in_polygon(8.47, 55.47, port.berth_area)
+    for ring in (port.berth_area[:-1], [[0, 0]] * 4):
+        with pytest.raises(ValueError):
+            zone_checks(port.model_copy(update={"berth_area": ring}))
+
+
+def test_pipeline_health_expires(monkeypatch, tmp_path):
+    path = tmp_path / "report"
+    monkeypatch.setenv("PIPELINE_HEALTH_REPORT", str(path))
+    assert pipeline_status(AT)["state"] == "unavailable"
+    path.write_text(
+        "Round 1 at 2026-12-12 07:59:00Z, round 2 at 2026-12-12 08:00:00Z (60 s apart).\n"
+        "producer: messages | 1 | 2 | OK | ok\n"
+        "recorder: ais_position newest batch | 1 | 1 | FAIL | stopped\n"
+        "1 OK, 0 WARN, 1 FAIL.\n"
+    )
+    status = pipeline_status(AT)
+    assert status["stages"]["producer"] == "OK"
+    assert status["stages"]["recorder"] == "FAIL"
+    assert pipeline_status(AT + timedelta(minutes=16))["state"] == "stale"
+
+
+def test_scoring_overlay_tracks_spark(client):
+    source = Path(__file__).resolve().parents[3] / "spark/common/esbjerg_r1.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    box = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "PORT_ZONE"
+    )
+    low, left, high, right = box
+    assert client.app.state.ports[0].scoring_zone == [
+        [left, low],
+        [right, low],
+        [right, high],
+        [left, high],
+        [left, low],
+    ]
+
+
+def test_fresh_live_run_and_missing_feed(client, monkeypatch):
+    from api.routes import planning
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return AT
+
+    monkeypatch.setattr(planning, "datetime", Clock)
+    monkeypatch.delenv("PIPELINE_HEALTH_REPORT", raising=False)
+    store = client.app.state.store
+    monkeypatch.setattr(store, "name", "cassandra")
+    response = client.get("/planning").json()
+    assert response["state"] == "live"
+    assert response["pipeline"]["state"] == "unmonitored"
+    assert response["projection"]["in_port"] == 51
+    monkeypatch.setattr(store, "_runs", [])
+    assert client.get("/planning").json()["state"] == "missing"

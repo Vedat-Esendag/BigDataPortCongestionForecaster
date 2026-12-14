@@ -22,6 +22,7 @@ export function currentPositions(rows: LivePosition[], now: number, maxAgeMin = 
     const ms = Date.parse(row.position_ts);
     return (
       Number.isFinite(ms) &&
+      ms <= now &&
       now - ms <= maxAgeMin * 60_000 &&
       Number.isFinite(row.lat) &&
       Number.isFinite(row.lon)

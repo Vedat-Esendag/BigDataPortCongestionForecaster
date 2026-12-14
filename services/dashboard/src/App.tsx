@@ -5,13 +5,9 @@ import { PortMap } from "./components/PortMap";
 import { StaysTable } from "./components/StaysTable";
 import type { MovementBucket, PortInfo, Visit } from "./types";
 import { useRows } from "./useRows";
+import { Planner } from "./components/Planner";
+import { Traffic } from "./components/Traffic";
 import { useLive } from "./useLive";
-
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`/api${path}`);
-  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-  return (await response.json()) as T;
-}
 
 // `large=true` asks the API for merchant calls only (Cargo, Tanker, or 90 m and up); most visits
 // are harbour craft such as pilots, tugs and ferries.
@@ -24,27 +20,25 @@ function withLarge(path: string, merchantOnly: boolean): string {
 const FULL_MMSI = /^\d{9}$/;
 
 export default function App() {
-  const [ports, setPorts] = useState<PortInfo[]>([]);
+  const directory = useRows<PortInfo>("/ports");
+  const ports = directory.rows ?? [];
   const [portId, setPortId] = useState<string | null>(null);
   const [bucket, setBucket] = useState<Bucket>("day");
   // On by default: the customer is a port planner, and most visits are harbour craft.
   const [merchantOnly, setMerchantOnly] = useState(true);
   const [mmsi, setMmsi] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
-  // The first configured port is the default, so the map starts there.
+  // Retry an unavailable directory without resetting active filters on each poll.
   useEffect(() => {
-    getJson<PortInfo[]>("/ports")
-      .then((list) => {
-        setPorts(list);
-        setPortId(list[0]?.id ?? null);
-      })
-      .catch((e: Error) => setError(e.message));
-  }, []);
+    const list = directory.rows;
+    if (!list?.length || list.some(p => p.id === portId)) return;
+    setPortId(list[0].id);
+    setMerchantOnly(!list[0].school);
+  }, [directory.rows, portId]);
 
   const port = ports.find((p) => p.id === portId);
   const live = useLive(portId);
-  const query = portId && "?port=" + encodeURIComponent(portId);
+  const query = port?.school ? null : portId && "?port=" + encodeURIComponent(portId);
   const movements = useRows<MovementBucket>(
     query && withLarge("/movements" + query + "&bucket=" + bucket, merchantOnly),
   );
@@ -63,7 +57,7 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>Port Analysis Tool</h1>
+        <h1>Harbour planner</h1>
         <label>
           Port{" "}
           <select value={portId ?? ""} onChange={(e) => setPortId(e.target.value)}>
@@ -80,21 +74,24 @@ export default function App() {
             checked={merchantOnly}
             onChange={(e) => setMerchantOnly(e.target.checked)}
           />{" "}
-          Merchant ships only
+          Merchant ships only (arrivals and movements)
         </label>
       </header>
 
-      {error && <p role="alert">Could not reach the API: {error}</p>}
+      {directory.failed && <p role="alert">Port directory unavailable. Retrying automatically.</p>}
 
       <main>
         <div className="map-column">
+          {port && <Planner key={port.id} port={port} />}
           {port && live.message && (
             <p className="map-status" role={live.warning ? "alert" : "status"}>{live.message}</p>
           )}
-          {port ? <PortMap port={port} ships={live.positions} /> : <p>Loading ports...</p>}
+          {port ? <PortMap key={"map-" + port.id} port={port} ships={live.positions} /> : <p>Loading ports...</p>}
         </div>
         <div className="side-column">
+          {port?.school ? <Traffic positions={live.positions} merchant={merchantOnly} /> : <>
           {port && <ForecastPanel key={port.id} port={port.id} merchantOnly={merchantOnly} />}
+          <h2 className="history-title">Historical visits</h2>
           <MovementsChart
             movements={movements.rows ?? []}
             failed={movements.failed}
@@ -110,6 +107,7 @@ export default function App() {
             mmsi={mmsi}
             onMmsiChange={setMmsi}
           />
+          </>}
         </div>
       </main>
     </div>

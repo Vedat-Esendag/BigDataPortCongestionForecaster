@@ -109,3 +109,75 @@ test("port, vessel, delayed filters, map status and minute refresh", async (t) =
   assert.equal(await table.getByText("LATE RESULT").count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test("planner separates demo limits, warns on future load and stops stale alerts", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.route("https://tiles.openfreemap.org/**", r =>
+    r.fulfill({ json: { version: 8, sources: {}, layers: [] } }));
+  let state = "replay";
+  await page.route("**/api/planning?*", r => {
+    const time = new Date().toISOString();
+    return r.fulfill({ json: {
+      source: state === "replay" ? "fixture" : "cassandra",
+      state, scored: time, as_of: time, checked: time, ais: time,
+      pipeline: { state: "measured", at: time, stages: { recorder: "FAIL" } },
+      projection: {
+        in_port: 6, observed: 10, sample: 50, stationary: 4, outside_berth: 1,
+        horizons: [{ hours: 3, expected: 9, arrivals: 4, no_departures: 10 }],
+      },
+    } });
+  });
+  await page.goto(origin);
+  const limit = page.getByLabel("Vessel limit");
+  await limit.fill("10");
+  await page.getByText(/Demo alert.*forecast/).waitFor();
+  state = "live";
+  await page.reload();
+  await page.getByText("Live", { exact: true }).waitFor();
+  assert.equal(await limit.inputValue(), "");
+  await limit.fill("10");
+  await page.getByText(/Capacity alert.*forecast/).waitFor();
+  await page.getByText("FAIL", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await page.reload();
+  await page.getByText(/Capacity alert/).waitFor();
+  state = "stale";
+  await page.reload();
+  await page.getByText(/Occupancy and alerts paused/).waitFor();
+  assert.equal(await page.locator(".planner [role=alert]").count(), 0);
+});
+
+test("school dashboard uses live inputs only and expires the crew schedule", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.route("https://tiles.openfreemap.org/**", r =>
+    r.fulfill({ json: { version: 8, sources: {}, layers: [] } }));
+  const time = new Date().toISOString();
+  const due = new Date(Date.now() + 3600000).toISOString();
+  const requested = new Set();
+  await page.route("**/api/**", r => {
+    const path = new URL(r.request().url()).pathname;
+    requested.add(path);
+    if (path === "/api/ports") return r.fulfill({ json: [{ ...ports[0], school: true }] });
+    if (path === "/api/traffic") return r.fulfill({ json: {
+      at: time, calls: [], matches: 0,
+      expected: [{ name: "TEST CREW", kind: "Cargo ship", time: due, event: "exp" }],
+    } });
+    if (path === "/api/observations") return r.fulfill({ json: { scored: null } });
+    if (path === "/api/planning") return r.fulfill({ json: { source: "cassandra", state: "offline", checked: time } });
+    return r.continue();
+  });
+  await page.goto(origin);
+  await page.getByText("TEST CREW").waitFor();
+  assert.ok(!requested.has("/api/visits") && !requested.has("/api/movements"));
+  await page.clock.fastForward(11 * 60000);
+  await page.getByText(/No recent schedule available/).waitFor();
+  assert.equal(await page.getByText("TEST CREW").count(), 0);
+  assert.equal(await page.getByText("Demo", { exact: true }).count(), 0);
+});

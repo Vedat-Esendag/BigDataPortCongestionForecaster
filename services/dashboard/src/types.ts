@@ -48,5 +48,11 @@ export interface PortInfo {
   approach_zone: number[][];
   anchorage: number[][];
   berth_area: number[][];
+  school?: boolean;
+  placeholder?: boolean;
+  sea_limit?: number[][];
+  scoring_zone?: number[][];
+  vessel_limit?: number | null;
+  zone_issues?: string[];
 }
 

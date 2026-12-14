@@ -11,6 +11,8 @@ course's Kubernetes cluster. Live AIS and weather are recorded next to it in the
 
 ## What the analyst sees
 
+The [harbour planner](docs/harbour-planning.md) estimates occupancy at 1, 3, 6 and 12 hours, checks historical ETAs and shows data freshness. Sample runs are labelled Demo. The vessel limit is a planning input and cannot establish actual berth availability.
+
 One page, for the port picked at the top (Esbjerg):
 
 - **Expected arrivals** refreshes every minute from `/forecast` for the selected port.
