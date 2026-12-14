@@ -130,3 +130,39 @@ def test_fresh_live_run_and_missing_feed(client, monkeypatch):
     assert response["projection"]["in_port"] == 51
     monkeypatch.setattr(store, "_runs", [])
     assert client.get("/planning").json()["state"] == "missing"
+
+
+@pytest.mark.parametrize(
+    "reason", ["expired_position", "expired_forecast", "overdue_eta", "current"]
+)
+def test_crew_eta_only_suppressed_by_usable_observations(client, reason):
+    store = client.app.state.store
+    ship = asyncio.run(store.forecast("dkebj"))[0]
+    inside = next(p for p in asyncio.run(store.live("dkebj")) if p.status == "in_port")
+    positions, forecasts = [inside], [ship]
+    if reason == "expired_position":
+        positions.append(
+            inside.model_copy(
+                update={
+                    "mmsi": ship.mmsi,
+                    "name": ship.name,
+                    "position_ts": AT - timedelta(minutes=31),
+                }
+            )
+        )
+        forecasts = []
+    elif reason == "expired_forecast":
+        forecasts = [ship.model_copy(update={"position_ts": AT - timedelta(minutes=31)})]
+    elif reason == "overdue_eta":
+        forecasts = [ship.model_copy(update={"eta": AT})]
+    stats = projection(
+        positions,
+        forecasts,
+        AT,
+        [120],
+        [
+            (ship.name.lower(), AT + timedelta(minutes=45)),
+        ],
+    )
+    assert stats["horizons"][0]["arrivals"] == 1
+    assert stats["crew"] == (0 if reason == "current" else 1)

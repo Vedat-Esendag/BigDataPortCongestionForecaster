@@ -23,13 +23,13 @@ def projection(
     ships: list[ShipForecast],
     at: datetime,
     stays: list[float],
-    extra: list[float] | None = None,
+    crew_etas: list[tuple[str, datetime]] | None = None,
 ) -> dict:
     """Empirical residual stay for already-present ships, full stay for new arrivals."""
     recent = {p.mmsi: p for p in positions if at - MAX_AGE <= p.position_ts <= at}
     inside = {m for m, p in recent.items() if p.status == "in_port"}
     inbound = {
-        s.mmsi: (s.eta - at).total_seconds() / 60
+        s.mmsi: s
         for s in ships
         if s.status == "heading_in"
         and s.eta
@@ -37,10 +37,20 @@ def projection(
         and s.mmsi not in inside
         and at - MAX_AGE <= s.position_ts <= at
     }
+    known = {(recent[m].name or "").strip().casefold() for m in inside}
+    known.update((ship.name or "").strip().casefold() for ship in inbound.values())
+    crew = []
+    for name, eta in crew_etas or ():
+        key = name.strip().casefold()
+        if key not in known and eta > at:
+            crew.append(eta)
+            known.add(key)
+    inbound_etas = [ship.eta for ship in inbound.values()]
+    lead_times = [(eta - at).total_seconds() / 60 for eta in [*inbound_etas, *crew]]
     horizons = []
     for hours in HORIZONS:
         minutes = hours * 60
-        due = [t for t in [*inbound.values(), *(extra or [])] if t <= minutes]
+        due = [t for t in lead_times if t <= minutes]
         expected = None
         if stays:
             # A random observation is more likely to see a long stay.
@@ -57,6 +67,7 @@ def projection(
         )
     return {
         "in_port": len(inside),
+        "crew": len(crew),
         "observed": len(recent),
         "horizons": horizons,
         "sample": len(stays),
@@ -117,18 +128,12 @@ async def planning(request: Request, port: str | None = None) -> dict:
         and v.departure
         and v.departure <= at
     ]
-    extra = []
-    if report and school:
-        known = {(p.name or "").strip().casefold() for p in positions if p.status == "in_port"}
-        known.update((s.name or "").strip().casefold() for s in ships if s.status == "heading_in")
-        for item in report["expected"]:
-            name = item["name"].strip().casefold()
-            eta = datetime.fromisoformat(item["time"])
-            if name not in known and eta > at:
-                extra.append((eta - at).total_seconds() / 60)
-                known.add(name)
-    snapshot = projection(positions, ships, at, stays, extra)
-    snapshot["crew"] = len(extra)
+    crew_etas = (
+        [(item["name"], datetime.fromisoformat(item["time"])) for item in report["expected"]]
+        if report and school
+        else []
+    )
+    snapshot = projection(positions, ships, at, stays, crew_etas)
     ring = require_port(request.app.state.ports, key).berth_area
     stopped = [
         p

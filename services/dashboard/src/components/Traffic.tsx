@@ -52,7 +52,9 @@ export function Traffic({ positions, merchant }: { positions: LivePosition[]; me
   const crew = valid ? data.expected.filter(c => matches(c) && Date.parse(c.time) > now) : [];
   const scored = !model.failed && model.rows?.[0] && !isStale(model.rows[0], now);
   const predicted = scored ? arrivals(model.rows ?? [], merchant).filter(s =>
-    Date.parse(s.eta) > now && positions.some(p => p.mmsi === s.mmsi)) : [];
+    Date.parse(s.eta) > now && positions.some(p =>
+      p.mmsi === s.mmsi && p.status === "heading_in" &&
+      Date.parse(p.scored_at) === Date.parse(s.scored_at))) : [];
   const fleet = positions.filter(p => [p.name, String(p.mmsi)].some(
     v => v?.toLowerCase().includes(search.trim().toLowerCase())));
   const due = [

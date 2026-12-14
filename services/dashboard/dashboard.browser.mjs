@@ -161,10 +161,18 @@ test("school dashboard uses live inputs only and expires the crew schedule", asy
   const time = new Date().toISOString();
   const due = new Date(Date.now() + 3600000).toISOString();
   const requested = new Set();
+  const forecast = { mmsi: 1, name: "TEST MODEL", status: "heading_in", eta: due,
+    large: true, scored_at: time, data_until: time, model_version: "test",
+    typical_error_min: null };
+  const position = { mmsi: 1, name: "TEST MODEL", status: "heading_in",
+    scored_at: time.replace("Z", "+00:00"), position_ts: time, lat: 55.47, lon: 8.43 };
+  let positions = [position];
   await page.route("**/api/**", r => {
     const path = new URL(r.request().url()).pathname;
     requested.add(path);
     if (path === "/api/ports") return r.fulfill({ json: [{ ...ports[0], school: true }] });
+    if (path === "/api/forecast") return r.fulfill({ json: [forecast] });
+    if (path === "/api/live") return r.fulfill({ json: positions });
     if (path === "/api/traffic") return r.fulfill({ json: {
       at: time, calls: [], matches: 0,
       expected: [{ name: "TEST CREW", kind: "Cargo ship", time: due, event: "exp" }],
@@ -174,7 +182,19 @@ test("school dashboard uses live inputs only and expires the crew schedule", asy
     return r.continue();
   });
   await page.goto(origin);
+  const modelArrival = page.getByRole("region", { name: "Expected arrivals" }).getByText("TEST MODEL");
+  await modelArrival.waitFor();
   await page.getByText("TEST CREW").waitFor();
+  for (const mismatch of [{ status: "in_port" }, { scored_at: new Date(Date.parse(time) + 60000).toISOString() }]) {
+    positions = [{ ...position, ...mismatch }];
+    const response = page.waitForResponse(r => r.url().includes("/api/live?"));
+    await page.clock.fastForward(61000);
+    await response;
+    await modelArrival.waitFor({ state: "hidden" });
+    positions = [position];
+    await page.clock.fastForward(61000);
+    await modelArrival.waitFor();
+  }
   assert.ok(!requested.has("/api/visits") && !requested.has("/api/movements"));
   await page.clock.fastForward(11 * 60000);
   await page.getByText(/No recent schedule available/).waitFor();
