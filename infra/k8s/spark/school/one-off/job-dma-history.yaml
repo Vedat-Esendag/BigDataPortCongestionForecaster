@@ -76,6 +76,7 @@ spec:
             requests:
               cpu: "2"
               memory: 8Gi
+              ephemeral-storage: 500Mi
             limits:
               cpu: "4"
               memory: 8Gi

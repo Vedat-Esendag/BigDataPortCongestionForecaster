@@ -34,6 +34,7 @@ spec:
             requests:
               cpu: 10m
               memory: 32Mi
+              ephemeral-storage: 100Mi
             limits:
               cpu: 100m
               memory: 64Mi
@@ -82,6 +83,7 @@ spec:
             requests:
               cpu: 300m
               memory: 1Gi
+              ephemeral-storage: 500Mi
             limits:
               cpu: "1" # shared node: cap us so we cannot starve other groups
               memory: 2Gi
