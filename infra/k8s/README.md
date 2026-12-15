@@ -155,9 +155,8 @@ kubectl exec -n bd-gr-05 hdfs-namenode-0 -- hdfs dfs -du -s -h \
   /lake/raw/weather_forecast /lake/raw/weather_observation
 ```
 
-This enables weather ingestion and archival. It does **not** yet make the live predictor
-weather-aware: `spark/streaming/live_job.py` currently passes `weather=None`, and the feature
-builder still needs a timestamp-aware weather join before predictions consume these records.
+This enables weather ingestion and archival. The Kafka-to-lake recorders write the weather
+topics into the lake. The ETA scorer does not read those records.
 
 ## Secrets
 
