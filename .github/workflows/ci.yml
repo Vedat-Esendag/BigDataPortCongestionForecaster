@@ -65,3 +65,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker compose -f infra/docker-compose.yml --profile '*' config --quiet
+
+  kustomize:
+    name: Kubernetes manifests render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # A broken kustomization only shows up at deploy time on school otherwise. The runner
+      # image ships kubectl, which has kustomize built in.
+      - name: kubectl kustomize every folder we apply
+        run: |
+          kubectl version --client
+          failed=0
+          for folder in \
+            infra/k8s/base \
+            infra/k8s/overlays/school \
+            infra/k8s/overlays/local \
+            infra/k8s/apps \
+            infra/k8s/spark/school \
+            infra/k8s/spark/school/one-off \
+            infra/k8s/spark/school/scheduled \
+            infra/k8s/spark/rehearsal; do
+            if out="$(kubectl kustomize "$folder" 2>&1)"; then
+              echo "OK     $folder ($(grep -c '^kind:' <<<"$out") objects)"
+            else
+              echo "FAILED $folder"
+              echo "$out"
+              failed=1
+            fi
+          done
+          exit "$failed"
