@@ -47,7 +47,7 @@ COPY spark /opt/app/spark
 COPY config /opt/app/config
 COPY schemas/avro /opt/app/schemas/avro
 # The test sender; it finds the fixtures and schemas above relative to /opt/app.
-COPY scripts/send_ais_fixtures.py /opt/app/scripts/send_ais_fixtures.py
+COPY scripts/send_ais_fixtures.py scripts/load_dma.py /opt/app/scripts/
 # The ETA choices made on validation (#76), which the school training Job applies unchanged
 # (#77, training/evaluate_eta.py test --selection). The only file of docs/ in the image.
 COPY docs/eta/results/selection.json /opt/app/docs/eta/results/selection.json

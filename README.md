@@ -39,6 +39,10 @@ One page, for the port picked at the top (Esbjerg):
 
 The screenshots are from the school cluster on 3 Dec 2026 ([docs/dashboard.md](docs/dashboard.md)).
 
+School visit history refreshes every six hours, one published DMA day per run. DMA publishes
+historical files a few days after the vessel movements. The API can lag further during a
+backfill. See [school data maintenance](docs/school-data-maintenance.md) for the rollout and checks.
+
 ### The numbers behind it
 
 | What | Number | Source |

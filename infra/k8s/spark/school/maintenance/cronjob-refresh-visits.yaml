@@ -1,0 +1,107 @@
+# Opt-in DMA visits refresh. Apply only this CronJob by its scheduled label.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: refresh-visits
+  labels:
+    scheduled: refresh-visits
+spec:
+  schedule: "10 */6 * * *"
+  timeZone: Etc/UTC
+  suspend: true
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        scheduled: refresh-visits
+    spec:
+      backoffLimit: 0 # the next scheduled run retries the same day
+      activeDeadlineSeconds: 14400
+      template:
+        metadata:
+          labels:
+            scheduled: refresh-visits
+            spark-job: refresh-visits-cron
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+          enableServiceLinks: false # else the cassandra Service sets CASSANDRA_PORT=tcp://<ip>:9042
+          securityContext: # the image says USER spark by name; Kubernetes needs the number
+            runAsNonRoot: true
+            runAsUser: 185
+            runAsGroup: 185
+          containers:
+            - name: refresh
+              image: spark-jobs
+              command: [/opt/spark/bin/spark-submit]
+              args:
+                - --master
+                - local[2]
+                - --deploy-mode
+                - client # spark-defaults.conf says cluster
+                - --name
+                - refresh-visits-cron
+                - --driver-memory
+                - 4g
+                - --conf
+                - spark.ui.enabled=false
+                - --py-files
+                - /opt/app/spark/dist/common.zip
+                - /opt/app/spark/jobs/refresh_visits.py
+                - --first-day
+                - "2026-11-28"
+              env:
+                - name: PYTHONPATH
+                  value: /opt/app:/opt/app/spark
+                - name: HDFS_URI
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: HDFS_URI
+                - name: CASSANDRA_CONTACT_POINTS
+                  value: cassandra
+                - name: CASSANDRA_PORT
+                  value: "9042"
+                - name: CASSANDRA_KEYSPACE
+                  value: portcongestion
+                - name: SPARK_CONF_DIR # HDFS replication 1 and the session time zone
+                  value: /opt/spark/conf-school
+                - name: SPARK_LOCAL_DIRS # Spark's temp and shuffle files go to the scratch volume
+                  value: /spark-local
+                - name: TMPDIR
+                  value: /spark-local
+                - name: JAVA_TOOL_OPTIONS
+                  value: -Djava.io.tmpdir=/spark-local -Duser.timezone=UTC
+              volumeMounts:
+                - name: spark-conf
+                  mountPath: /opt/spark/conf-school
+                  readOnly: true
+                - name: spark-local
+                  mountPath: /spark-local
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 6Gi
+                limits:
+                  cpu: "2"
+                  memory: 6Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: spark-conf
+              configMap:
+                name: spark-school-conf
+            - name: spark-local # scratch on the /data disk (#22), removed with the pod
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: hostpath-custom
+                    resources:
+                      requests:
+                        storage: 20Gi
