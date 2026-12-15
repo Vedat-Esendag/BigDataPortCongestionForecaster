@@ -15,7 +15,7 @@ an empty namespace, do them after step 7.
 | What | State on 3 Dec | Checked with |
 |---|---|---|
 | Pods | 20 Running with 0 restarts, 5 Completed (finished Jobs) | `kubectl -n bd-gr-05 get pods` |
-| Images | `pf/api:87d8276` (2 replicas), `pf/dashboard:65a2f02`, `pf/kafka-connect:dede587`, `pf/ais-producer:issue14-fixes-8aef8a9`, recorders on `spark-jobs:e02b0e0` | `kubectl -n bd-gr-05 get deploy,sts -o wide` |
+| Images | On 14 Dec: `pf/api:1652c70` (2 replicas), `pf/dashboard:a5096d6`, `pf/kafka-connect:dede587`, `pf/ais-producer:e953311`, recorders on `spark-jobs:abef6b0`, the `score-eta` CronJob on `spark-jobs:7147ae7`. On 3 Dec: `pf/api:87d8276`, `pf/dashboard:65a2f02`, `pf/ais-producer:issue14-fixes-8aef8a9`, recorders on `spark-jobs:e02b0e0` | `kubectl -n bd-gr-05 get deploy,sts,cronjob -o wide` |
 | Kafka | the 12 topics of the topic Job, `_schemas` and the tools' own topics (19 in all), each with replication factor 1; `auto.create.topics.enable=false` | step 6 |
 | Schema Registry | 12 subjects | step 3 |
 | Kafka Connect | `open-meteo-wind-dkebj`, `open-meteo-marine-dkebj`, `dmi-wind-dkebj-06080`, all RUNNING | step 7 |
@@ -145,19 +145,16 @@ DOCKER_CONFIG=$(mktemp -d) docker pull --platform linux/amd64 ghcr.io/vedat-esen
 ```
 
 Then set the tags in one PR: `images:` in `infra/k8s/overlays/school/kustomization.yaml`, and
-`newTag` in `infra/k8s/spark/school/image/kustomization.yaml` for `spark-jobs`. On main on 11 Dec
-(the school column is from 3 Dec, before #68 applies the new tags):
+`newTag` in `infra/k8s/spark/school/image/kustomization.yaml` for `spark-jobs`. On main and on
+school on 14 Dec 2026 (`kubectl -n bd-gr-05 get deploy,sts,cronjob -o wide`, 09:55 UTC):
 
 | Image | Tag on main | Running on school |
 |---|---|---|
-| `pf/api` | `1652c70` (#120, /live, 13 Dec; before it `813deb4`, #105, and `87d8276`) | `87d8276` |
-| `pf/dashboard` | `65a2f02` | `65a2f02` |
+| `pf/api` | `1652c70` (#120, /live; before it `813deb4`, #105, and `87d8276`) | `1652c70` |
+| `pf/dashboard` | `a5096d6` (#69) | `a5096d6` |
 | `pf/kafka-connect` | `dede587` | `dede587` |
-| `pf/ais-producer` | `e953311` (#70) | `issue14-fixes-8aef8a9` |
-| `spark-jobs` | `7147ae7` (#116, #121, 13 Dec; before it `c465788`, #106, `4e3a91b`, #99–#101, `abef6b0`, #94, and `e953311`, #66) | `e02b0e0` (recorders). Of the one-off Jobs, `visits` and `load-cassandra` ran on `1d621a9` (3 Dec), the DMA load and clean on `e02b0e0` and `91da1bd` ([dma-august-to-november.md](dma-august-to-november.md)), `lake-check` and `send-fixtures` on `dede587` (`kubectl get jobs`, 3 Dec) |
-
-The recorder code is the same in `e02b0e0` and `1d621a9` (`git diff e02b0e0 1d621a9` changes only
-`spark/Dockerfile` among the recorder's files), so the next apply of step 7 only restarts them.
+| `pf/ais-producer` | `e953311` (#70) | `e953311` |
+| `spark-jobs` | `7147ae7` (#116, #121; before it `c465788`, #106, `4e3a91b`, #99–#101, `abef6b0`, #94, and `e953311`, #66) | the `score-eta` CronJob and the one-off Jobs on `7147ae7`; the four recorders still on `abef6b0` (applied 12 Dec, #68) until step 7 is applied again |
 
 ## 2. Secrets
 
