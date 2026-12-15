@@ -23,7 +23,7 @@ from prometheus_client import make_asgi_app
 
 from api.errors import StoreUnavailable
 from api.ports import load_ports
-from api.routes import forecast, health, live, ports, visits
+from api.routes import forecast, health, live, planning, ports, visits
 from api.settings import Settings, load_settings
 from api.stores import create_store
 
@@ -45,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Esbjerg port visits API", version="0.5.0", lifespan=lifespan)
     # State is set here (not in lifespan) so the objects exist for tests that skip lifespan,
     # and so tests can swap in fakes before the app starts.
+    app.state.accuracy_cache = {}
     app.state.settings = settings
     app.state.ports = load_ports(settings.ports_config)
     app.state.store = create_store(settings)
@@ -64,7 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["GET"],
         allow_headers=["*"],
     )
-    for router_module in (health, ports, visits, forecast, live):
+    for router_module in (health, ports, visits, forecast, live, planning):
         app.include_router(router_module.router)
     app.mount("/metrics", make_asgi_app())
     return app

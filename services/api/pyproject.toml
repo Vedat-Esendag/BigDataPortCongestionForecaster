@@ -9,6 +9,7 @@ dependencies = [
     "cassandra-driver>=3.30",
     "pyyaml>=6.0",
     "prometheus-client>=0.26",
+    "pyasyncore>=1.0.4 ; sys_platform == 'win32'",
 ]
 
 [dependency-groups]

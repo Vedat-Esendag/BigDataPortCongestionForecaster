@@ -20,6 +20,7 @@ function label(bucket: string, size: Bucket): string {
 }
 
 interface Props {
+  eventsOnly?: boolean;
   failed: boolean;
   loading: boolean;
   movements: MovementBucket[];
@@ -27,7 +28,7 @@ interface Props {
   onBucketChange: (bucket: Bucket) => void;
 }
 
-export function MovementsChart({ failed, loading, movements, bucket, onBucketChange }: Props) {
+export function MovementsChart({ eventsOnly, failed, loading, movements, bucket, onBucketChange }: Props) {
   const data = movements.map((m) => ({
     label: label(m.bucket, bucket),
     Arrivals: total(m.arrivals),
@@ -60,14 +61,15 @@ export function MovementsChart({ failed, loading, movements, bucket, onBucketCha
             {/* A label per bar only while they fit; with more, Recharts shows a spaced-out few. */}
             <XAxis
               dataKey="label"
-              interval={data.length <= 14 ? 0 : "preserveStartEnd"}
+              tickFormatter={eventsOnly && bucket === "hour" ? (label: string) => label.split(", ").at(-1) ?? label : undefined}
+              interval={!eventsOnly && data.length <= 14 ? 0 : "preserveStartEnd"}
               minTickGap={24}
             />
             <YAxis allowDecimals={false} />
             {/* The tooltip shows the quality behind each bar, e.g. "4 (3 complete, 1 incomplete)". */}
             <Tooltip
               formatter={(_value, name, item) => [
-                name === "Arrivals" ? item.payload.arrivalsSplit : item.payload.departuresSplit,
+                eventsOnly ? _value : name === "Arrivals" ? item.payload.arrivalsSplit : item.payload.departuresSplit,
                 name,
               ]}
             />

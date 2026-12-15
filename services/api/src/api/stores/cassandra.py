@@ -160,19 +160,34 @@ class CassandraStore:
     async def _months(self) -> list[tuple[str, str]]:
         return [(row["port"], row["month"]) for row in await self._query(MONTHS_CQL)]
 
+    async def run_before(self, port: str, end: datetime) -> dict | None:
+        rows = await self._query(
+            "SELECT scored_at, data_until, model_version, model_git_sha, ships "
+            "FROM eta_runs_by_port WHERE port = ? AND scored_at <= ? LIMIT 1",
+            port,
+            end,
+        )
+        return rows[0] if rows else None
+
+    async def predictions(self, port: str, run: dict) -> list[ShipForecast]:
+        ships = await self._query(RUN_SHIPS_CQL, port, run["scored_at"])
+        return ship_forecasts(run, ships, store=self.name)
+
+    async def positions(self, port: str, run: dict) -> list[LivePosition]:
+        rows = await self._query(RUN_LIVE_CQL, port, run["scored_at"])
+        return live_positions(rows, store=self.name)
+
     async def forecast(self, port: str) -> list[ShipForecast]:
         runs = await self._query(NEWEST_RUN_CQL, port)
         if not runs:
             return []
-        ships = await self._query(RUN_SHIPS_CQL, port, runs[0]["scored_at"])
-        return ship_forecasts(runs[0], ships, store="cassandra")
+        return await self.predictions(port, runs[0])
 
     async def live(self, port: str) -> list[LivePosition]:
         runs = await self._query(NEWEST_RUN_CQL, port)
         if not runs:
             return []
-        rows = await self._query(RUN_LIVE_CQL, port, runs[0]["scored_at"])
-        return live_positions(rows, store="cassandra")
+        return await self.positions(port, runs[0])
 
 
 def _month_overlaps(month: str, start: datetime | None, end: datetime | None) -> bool:

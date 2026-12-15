@@ -61,6 +61,12 @@ export function mockApi(): Plugin {
 
         if (url.pathname === "/ports") {
           body = ports;
+        } else if (url.pathname === "/planning") {
+          body = { source: "mock", state: "missing", checked: new Date().toISOString(),
+            history: local.map(v => v.arrival).sort().at(-1) };
+        } else if (url.pathname === "/planning/accuracy") {
+          body = { checked: new Date().toISOString(), matched: 0, evaluated: 0, models: [],
+            mae: null, bias: null, last_arrival: null };
         } else if (url.pathname === "/forecast" || url.pathname === "/live") {
           body = [];
         } else if (url.pathname === "/visits") {

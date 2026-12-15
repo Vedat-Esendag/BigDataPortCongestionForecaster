@@ -29,6 +29,12 @@ class PortInfo(BaseModel):
     approach_zone: list[list[float]]
     anchorage: list[list[float]]
     berth_area: list[list[float]]
+    zone_issues: list[str] = []
+    school: bool = False
+    placeholder: bool = True
+    sea_limit: list[list[float]] = []
+    scoring_zone: list[list[float]] = []
+    vessel_limit: int | None = None
 
 
 class Visit(BaseModel):

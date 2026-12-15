@@ -24,6 +24,19 @@ ports:
     country: "DK"
     unlocode: DKEBJ
     placeholder: true
+    # Optional planning limit for all vessels in the scoring zone. No certified count supplied.
+    vessel_limit: null
+    # Open seaward limit, WGS84 decimal degrees, not a closed harbour polygon.
+    # https://portesbjerg.dk/downloads/Ordensreglement-for-Esbjerg-Havn_2023-03-28-113717_mlac.pdf
+    sea_limit:
+      - [8.40955000, 55.47870000]
+      - [8.40896667, 55.47853333]
+      - [8.40233333, 55.47716667]
+      - [8.40983333, 55.47150000]
+      - [8.41533333, 55.46433333]
+      - [8.42700000, 55.45266667]
+      - [8.47483333, 55.44035000]
+      - [8.50306667, 55.45300000]
     center: {lat: 55.47, lon: 8.43}
     bbox: {min_lat: 55.20, min_lon: 8.00, max_lat: 55.70, max_lon: 8.60}
     # Danish west coast and the German Bight: Elbe mouth to Hanstholm, about 140 nm out to sea

@@ -15,88 +15,112 @@ maplibregl.setWorkerUrl(workerUrl);
 // Attribution is shown by the map itself, keep it. See docs/decisions.md.
 const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 
-const ZONES = [
-  { key: "approach_zone", color: "#1d6fb8" },
-  { key: "anchorage", color: "#d98200" },
-  { key: "berth_area", color: "#b3261e" },
+const boundaries = [
+  {
+    key: "scoring_zone", color: "#7042ae", dashed: false,
+    label: "Vessel counting area",
+    description: "Ships reporting inside this rectangle count toward harbour occupancy, even if they are moving or waiting.",
+  },
+  {
+    key: "sea_limit", color: "#004559", dashed: true,
+    label: "Published sea limit",
+    description: "The port authority defines this seaward boundary. It differs from the rectangle used to count ships.",
+  },
 ] as const;
 
-function zoneCollection(port: PortInfo) {
-  return {
-    type: "FeatureCollection" as const,
-    features: ZONES.map(({ key, color }) => ({
-      type: "Feature" as const,
-      properties: { zone: key, color },
-      geometry: { type: "Polygon" as const, coordinates: [port[key]] },
-    })),
-  };
-}
+const statuses = {
+  in_port: { color: "#364c61", label: "In port" },
+  heading_in: { color: "#087735", label: "Inbound" },
+  waiting_off_port: { color: "#c16b00", label: "Waiting offshore" },
+  leaving: { color: "#ad3548", label: "Outbound" },
+} satisfies Record<LivePosition["status"], { color: string; label: string }>;
 
-// One colour per live status (#81); the look is not final.
-const STATUS_COLOR = [
-  "match",
-  ["get", "status"],
-  "heading_in", "#1a7f37",
-  "waiting_off_port", "#d98200",
-  "leaving", "#6e40c9",
-  "in_port", "#57606a",
-  "#000000",
-] as unknown as maplibregl.ExpressionSpecification;
+const STATUS_COLOR: maplibregl.ExpressionSpecification = [
+  "match", ["get", "status"],
+  "heading_in", statuses.heading_in.color,
+  "waiting_off_port", statuses.waiting_off_port.color,
+  "leaving", statuses.leaving.color,
+  statuses.in_port.color,
+];
+
+function Legend({ port }: { port: PortInfo }) {
+  return <section className="zones" aria-label="Map legend">
+    <h2>Map legend</h2>
+    {boundaries.map(({ key, color, dashed, label, description }) =>
+      (port[key]?.length ?? 0) >= 2 && (
+        <div className="boundary-key" key={key}>
+          <span aria-hidden="true" style={{ borderColor: color, borderTopStyle: dashed ? "dashed" : "solid" }} />
+          <div>
+            <strong>{label}</strong>
+            <p>{description}</p>
+          </div>
+        </div>
+      ))}
+    <ul className="ship-key" aria-label="Vessel positions">
+      {Object.values(statuses).map(({ label, color }) =>
+        <li key={label}><span aria-hidden="true" style={{ backgroundColor: color }} />{label}</li>)}
+    </ul>
+    <details>
+      <summary>Sources and limits</summary>
+      {port.zone_issues?.map(issue => <p key={issue}>{issue}</p>)}
+      <p>Dots show the last reported positions from the past 30 minutes. Use the quay plan to check berth locations.</p>
+      {port.id === "dkebj" && <p>
+        <a href="https://portesbjerg.dk/downloads/Ordensreglement-for-Esbjerg-Havn_2023-03-28-113717_mlac.pdf#page=2" target="_blank" rel="noreferrer">Port regulations</a>
+        {" / "}<a href="https://portesbjerg.dk/downloads/Pullertplan-2026-UTM-Oversigt-Pullertplan.pdf" target="_blank" rel="noreferrer">2026 quay plan</a>
+      </p>}
+    </details>
+  </section>;
+}
 
 // The map shows the port and its zones, and a dot per live ship near the port (#81).
 export function PortMap({ port, ships = [] }: { port: PortInfo; ships?: LivePosition[] }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
 
-  // Create the map once, centered on the first port it is given.
+  // A new port remounts this component. Polling should never reset the user's zoom.
   useEffect(() => {
     if (!container.current) return;
     const instance = new maplibregl.Map({
       container: container.current,
       style: STYLE_URL,
       center: [port.center.lon, port.center.lat],
-      zoom: 9,
+      zoom: 11,
     });
-    instance.addControl(new maplibregl.NavigationControl(), "top-right");
+    instance.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.current = instance;
+    const points = boundaries.flatMap(({ key }) => port[key] ?? []);
+    if (points.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const [lon, lat] of points) bounds.extend([lon, lat]);
+      instance.fitBounds(bounds, { padding: 48, maxZoom: 12, duration: 0 });
+    }
+    instance.once("load", () => {
+      for (const layer of instance.getStyle().layers) {
+        if (layer.type === "symbol" && /poi|road|highway|transit|airport|housenumber/i.test(layer.id)) {
+          instance.setLayoutProperty(layer.id, "visibility", "none");
+        }
+      }
+      for (const { key, color, dashed } of boundaries) {
+        const coordinates = port[key];
+        if (!coordinates || coordinates.length < 2) continue;
+        instance.addSource(key, {
+          type: "geojson",
+          data: { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates } },
+        });
+        instance.addLayer({
+          id: key, type: "line", source: key,
+          paint: {
+            "line-color": color, "line-width": dashed ? 3 : 2,
+            ...(dashed ? { "line-dasharray": [3, 2] } : {}),
+          },
+        });
+      }
+    });
     return () => {
       instance.remove();
       map.current = null;
     };
-    // The map is created once; the port is read only for the initial center.
   }, []);
-
-  // Move to the selected port and draw its zones.
-  useEffect(() => {
-    const instance = map.current;
-    if (!instance) return;
-
-    const draw = () => {
-      instance.flyTo({ center: [port.center.lon, port.center.lat], zoom: 9 });
-      const source = instance.getSource("zones") as maplibregl.GeoJSONSource | undefined;
-      if (source) {
-        source.setData(zoneCollection(port));
-        return;
-      }
-      instance.addSource("zones", { type: "geojson", data: zoneCollection(port) });
-      instance.addLayer({
-        id: "zones-fill",
-        type: "fill",
-        source: "zones",
-        paint: { "fill-color": ["get", "color"], "fill-opacity": 0.15 },
-      });
-      instance.addLayer({
-        id: "zones-line",
-        type: "line",
-        source: "zones",
-        paint: { "line-color": ["get", "color"], "line-width": 2 },
-      });
-    };
-
-    if (instance.getSource("zones") || instance.isStyleLoaded()) draw();
-    else instance.once("load", draw);
-    return () => { instance.off("load", draw); };
-  }, [port]);
 
   // The live ships: one dot each, coloured by status, redrawn when the positions change.
   useEffect(() => {
@@ -129,5 +153,8 @@ export function PortMap({ port, ships = [] }: { port: PortInfo; ships?: LivePosi
     return () => { instance.off("load", draw); };
   }, [ships]);
 
-  return <div ref={container} className="map" role="region" aria-label={`Map of ${port.name}`} />;
+  return <div className="harbour-map">
+    <div ref={container} className="map" role="region" aria-label={`Map of ${port.name}`} />
+    <Legend port={port} />
+  </div>;
 }
