@@ -8,7 +8,7 @@ The project's services on Kubernetes, in namespace `bd-gr-05`, in two places:
 - **The school cluster:** the rest of this page. To get access first, follow
   [cluster/cluster_setup.md](cluster/cluster_setup.md).
 
-Kafka, HDFS, Cassandra and Redis keep their data on persistent volumes. The HDFS folders and the
+Kafka, HDFS and Cassandra keep their data on persistent volumes. The HDFS folders and the
 Cassandra keyspace and tables are created by init Jobs on every deploy (see
 [docs/storage.md](../../docs/storage.md)). The AIS producer (`apps/ais-producer`) is part of
 the school overlay; it needs the `aisstream-secret` Secret (`make k8s-secrets`). Kafka Connect
@@ -82,8 +82,6 @@ then run `kubectl kustomize infra/k8s/overlays/school` to see the result.
 |---|---|---|
 | `kafka` | StatefulSet, 1 broker (KRaft) | `kafka:9092` |
 | `schema-registry` | Deployment | `http://schema-registry:8081` |
-| `ksqldb` | Deployment | `http://ksqldb:8088` |
-| `redis` | Deployment, volume `data-redis`, AOF and keyspace events on | `redis:6379` |
 | `hdfs-namenode`, `hdfs-datanode` | StatefulSets, headless Services | `hdfs://hdfs-namenode:8020`, web UI on 9870 |
 | `cassandra` | StatefulSet, 1 node, volume `data-cassandra-0` | `cassandra:9042` |
 | `kafka-connect` | Deployment, Connect REST API | `http://kafka-connect:8083` |
@@ -97,13 +95,13 @@ the Job again, then restart Schema Registry (`kubectl rollout restart deployment
 and register the schemas again: a Schema Registry that kept running still has the old schemas in
 memory, but not in the new `_schemas` topic.
 
-Schema Registry and ksqlDB wait for Kafka before starting, and the datanode waits for the
+Schema Registry waits for Kafka before starting, and the datanode waits for the
 namenode, so a cold start doesn't crash-loop. Every container runs as a non-root user, has CPU
 and memory limits, and has health checks.
 
 Only pods in `bd-gr-05` can use these: Kafka hands out the short name `kafka:9092`, which other
 namespaces can't resolve. From a laptop, `kubectl port-forward svc/<name> <port>` works for the
-REST APIs, Redis, Cassandra and the HDFS web UI, but not for Kafka or HDFS file reads and writes.
+REST APIs, Cassandra and the HDFS web UI, but not for Kafka or HDFS file reads and writes.
 
 Image tags repeat `versions.env`; change both together.
 
@@ -157,9 +155,8 @@ kubectl exec -n bd-gr-05 hdfs-namenode-0 -- hdfs dfs -du -s -h \
   /lake/raw/weather_forecast /lake/raw/weather_observation
 ```
 
-This enables weather ingestion and archival. It does **not** yet make the live predictor
-weather-aware: `spark/streaming/live_job.py` currently passes `weather=None`, and the feature
-builder still needs a timestamp-aware weather join before predictions consume these records.
+This enables weather ingestion and archival. The Kafka-to-lake recorders write the weather
+topics into the lake. The ETA scorer does not read those records.
 
 ## Secrets
 
@@ -178,10 +175,9 @@ skips any key that's empty in `.env`. Run it again after changing a key.
 kubectl delete -k infra/k8s/overlays/school
 ```
 
-This also deletes the Redis volume claim, so Redis starts empty next time. Cassandra's claim
-(`data-cassandra-0`) is kept: Kubernetes never deletes claims that a StatefulSet created. To
-restart one service without losing its data, delete only its pod
-(`kubectl delete pod cassandra-0`, `kubectl rollout restart deploy/redis`).
+Cassandra's claim (`data-cassandra-0`) is kept: Kubernetes never deletes claims that a
+StatefulSet created. To restart one service without losing its data, delete only its pod
+(`kubectl delete pod cassandra-0`).
 
 ## Moving from the first version (once)
 

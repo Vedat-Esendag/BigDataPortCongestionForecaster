@@ -6,7 +6,7 @@
 # port event. Polygons use GeoJSON order [lon, lat] and must be closed (first point == last point).
 #
 # Fields
-#   id             short stable key used in Kafka keys, Redis keys and Cassandra partitions
+#   id             short stable key used in Kafka keys and Cassandra partitions
 #   country        ISO code. Keep it QUOTED: YAML reads some codes (NO, for one) as false.
 #   center         map center and weather lookup point
 #   bbox           aisstream subscription box (the producer converts it to its [lat, lon] corner format)

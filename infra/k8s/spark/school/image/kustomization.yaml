@@ -1,15 +1,14 @@
-# The Spark image for everything in ../, ../one-off and ../scheduled, in one place. All three list
+# The Spark image for ../, ../one-off, ../scheduled and ../maintenance, in one place. All four list
 # this component.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 # >>> IMAGE: public on ghcr.io (no pull secret), linux/amd64, pushed with `make images-push`
 # (or the Push images workflow, .github/workflows/push-images.yml, which runs it on GitHub).
-# The tag is the git commit it was built from (7147ae7, main after #116, #120 and #121: the
-# scorer also writes live_positions_by_run, and the monthly stage of evaluate_eta.py; pushed by
-# the Push images workflow, digest
-# sha256:8226e031a447ae662da1db23ba4de42b4ef79b009226660c3ecde1bb4c726206). Before it: c465788
-# (#106, #114), 4e3a91b (#99-#101, the first live scorer), abef6b0 (#94), e953311.
+# The tag is the git commit it was built from (8fd3855, main after #126 and #131: refresh-visits
+# and the AIS writer change are in this image; pushed by the Push images workflow, digest
+# sha256:0484b4565d06df71fc22eeb0f5ace3d94f63494932ad3b04ca4278d0d20911a0). Before it:
+# 7147ae7 (#116, #120, #121), c465788 (#106, #114), 4e3a91b (#99-#101), abef6b0 (#94), e953311.
 # To move to a new build, push it, check it with
 # `make spark-image-check TAG=<sha>` and change newTag here; the replacements copy it to the
 # executors. Applying ../ after a change restarts all four recorders (they resume from their
@@ -17,5 +16,5 @@ kind: Component
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
-    newTag: 7147ae7
+    newTag: 8fd3855
 # <<< IMAGE

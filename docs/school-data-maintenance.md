@@ -2,11 +2,11 @@
 
 ## Visits refresh (#82)
 
-The suspended `refresh-visits` CronJob checks for one day every six hours, beginning on 28 November 2026 after the existing school history. It stops at the first unpublished day. It reuses any atomically landed DMA file, cleans and balances the rows, rebuilds visits from the full standardized history, and loads Cassandra with the existing upsert-before-delete logic. Rebuilding the full history allows a vessel that arrived in an earlier month to receive its eventual departure. A marker under `/lake/curated/_operations/visit-refresh` records a successful day after the Cassandra counts agree. A failed attempt leaves the day pending.
+The `refresh-visits` CronJob checks for one day every six hours, beginning on 28 November 2026 after the existing school history. It is not suspended. It stops at the first unpublished day. It reuses any atomically landed DMA file, cleans and balances the rows, rebuilds visits from the full standardized history, and loads Cassandra with the existing upsert-before-delete logic. Rebuilding the full history allows a vessel that arrived in an earlier month to receive its eventual departure. A marker under `/lake/curated/_operations/visit-refresh` records a successful day after the Cassandra counts agree. A failed attempt leaves the day pending.
 
-Before the first school run, publish and pin a Spark image that includes these jobs. Check HDFS and scratch disk headroom using the existing school runbook. Pause the schedule if anyone needs to run the one-off visits or Cassandra loaders. They write the same datasets.
+Check HDFS and scratch disk headroom using the existing school runbook before applying it. Pause the schedule if anyone needs to run the one-off visits or Cassandra loaders. They write the same datasets.
 
-Apply only the new schedule with `kubectl apply -k infra/k8s/spark/school/maintenance -l scheduled=refresh-visits` using the school context. The manifest is suspended. Start a trial with `kubectl create job --from=cronjob/refresh-visits refresh-visits-check`. Read the Job log and check the API for an arrival on a day after 27 November. Compare the count for the selected arrival day with the matching curated rows and confirm the API stays available through another refresh before resuming the schedule. Record the observed delay from DMA publication to API availability. The provider publishes with a delay, so these visits describe historical activity.
+Apply it with `kubectl apply -k infra/k8s/spark/school/maintenance` using the school context. The image comes from `infra/k8s/spark/school/image`. The provider publishes with a delay, so these visits describe historical activity.
 
 ### School rollout on 14 December 2026
 

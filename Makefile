@@ -17,11 +17,11 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer eta-check-frozen eta-select eta-test eta-monthly spark-package spark-live spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
-	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-test-ksqldb k8s-hdfs-report \
+	compose-config run-producer eta-check-frozen eta-select eta-test eta-monthly spark-package spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
 	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-monthly k8s-eta-schema k8s-score-eta k8s-score-eta-cron \
-        local-up local-down local-check local-load-sample local-test-ksqldb \
+        local-up local-down local-check local-load-sample \
         r1-package r1-up r1-ingest r1-order r1-arrivals r1-compare
 
 help: ## Show this help
@@ -68,9 +68,6 @@ k8s-up: k8s-apply k8s-check ## Deploy to the school cluster and wait until every
 
 k8s-test-hdfs: ## Restart the HDFS pods and check a test file survives (HDFS down 1-2 min)
 	infra/k8s/test-hdfs-restart.sh
-
-k8s-test-ksqldb: ## Restart the ksqlDB pod and check its queries come back (ksqlDB down ~30 s)
-	infra/k8s/test-ksqldb-restart.sh
 
 k8s-hdfs-report: ## HDFS health: datanodes, free space, block problems, size per lake zone (read-only)
 	infra/k8s/hdfs-report.sh
@@ -145,9 +142,6 @@ local-check: ## Smoke test of the local kind cluster (read-only)
 local-load-sample: ## Load the 16 sample visits into the local cluster's Cassandra, for the dashboard
 	infra/k8s/load-sample-visits.sh
 
-local-test-ksqldb: ## Restart test of ksqlDB on the local kind cluster
-	PF_CLUSTER=local infra/k8s/test-ksqldb-restart.sh
-
 local-down: ## Delete the local kind cluster and all its data
 	infra/k8s/local-up.sh down
 
@@ -217,11 +211,6 @@ spark-package: ## Zip spark/common and spark/streaming for spark-submit --py-fil
 # Settings for Spark jobs on the compose stack. Its HDFS has one datanode, so write one copy of
 # each block (the client default is 3, which leaves every block under-replicated).
 SPARK_COMPOSE_CONF := --conf spark.hadoop.dfs.replication=1
-
-spark-live: spark-package ## Submit the live streaming job inside the spark container
-	$(COMPOSE) --profile apps exec spark /opt/spark/bin/spark-submit $(SPARK_COMPOSE_CONF) \
-		--py-files /opt/app/spark/dist/common.zip,/opt/app/spark/dist/streaming.zip \
-		/opt/app/spark/streaming/live_job.py
 
 TOPIC ?= ais.position
 LAKE_ARGS ?=
@@ -315,7 +304,6 @@ CONNECT_BUILD_ARGS = \
 		--build-arg CAMEL_HTTP_SOURCE_VERSION=$(CAMEL_HTTP_SOURCE_VERSION) \
 		--build-arg HDFS_SINK_VERSION=$(HDFS_SINK_VERSION) \
 		--build-arg CASSANDRA_SINK_VERSION=$(CASSANDRA_SINK_VERSION) \
-		--build-arg REDIS_SINK_VERSION=$(REDIS_SINK_VERSION) \
 		--build-arg LENSES_HTTP_SINK_VERSION=$(LENSES_HTTP_SINK_VERSION)
 API_BUILD_ARGS = \
 		--build-arg PYTHON_VERSION=$(PYTHON_VERSION) \

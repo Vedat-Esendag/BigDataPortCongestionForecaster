@@ -80,6 +80,8 @@ drift apart.
    `redis` from `infra/k8s/base/kustomization.yaml` and those checks, and the two Deployments,
    Services and the `data-redis` claim are deleted on school by label; compose can keep them for
    the first-design demo.
+   M1 (15 Dec 2026) removed Redis, ksqlDB, and the eight unused topics from the running system.
+   The notes above stay as the record.
 6. **Keys are plain strings** (MMSI or port id), values are Avro. No key schemas.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler

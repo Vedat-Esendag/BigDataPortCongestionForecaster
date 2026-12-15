@@ -19,11 +19,11 @@ def test_next_day_stops_at_first_gap_and_never_ingests_today():
     assert next_day(first, today, {first, gap, later}.__contains__) is None
 
 
-def test_refresh_is_suspended_and_runs_the_visits_job():
+def test_refresh_is_scheduled_and_runs_the_visits_job():
     from pathlib import Path
 
     spec = yaml.safe_load((Path(__file__).resolve().parents[2] / MANIFEST).read_text())["spec"]
-    assert spec["suspend"] is True
+    assert spec["suspend"] is False
     assert spec["concurrencyPolicy"] == "Forbid"
     pod = spec["jobTemplate"]["spec"]["template"]["spec"]
     assert not pod["automountServiceAccountToken"]

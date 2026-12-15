@@ -87,27 +87,19 @@ Read-only. On 3 Dec at 19:39 it printed:
 ```
   OK    kafka            broker answers
   OK    schema-registry  REST API answers
-  OK    ksqldb           REST API answers
-  OK    redis            PING
-  OK    redis            AOF on, keyspace events on
   OK    hdfs             datanode registered with namenode
   OK    hdfs             lake folders exist (hdfs-init job)
   OK    cassandra        CQL answers
   OK    cassandra        keyspace portcongestion exists
   OK    kafka            project topics exist
-  FAIL  ksqldb           alert query running
-        command terminated with exit code 1
   OK    kafka-connect    REST API answers
   OK    kafka-connect    every connector RUNNING
 
 Some services failed. Look closer with: kubectl get pods, kubectl describe pod <name>, kubectl logs <name>
 ```
 
-The one FAIL is expected on school today: `infra/k8s/check.sh` looks for the alert query whenever
-Kafka Connect runs, but the alerts were parked with the rest of the first design (#15). ksqlDB
-runs only its two history queries (`CSAS_HISTORY_POSITION_1` and `CSAS_HISTORY_STATIC_3`, both
-RUNNING). Anything else that says FAIL is a real problem. Because of this line, `make k8s-check`
-and `make k8s-up` exit with an error even when everything works.
+Anything that says FAIL is a real problem. `make k8s-check` and `make k8s-up` exit with an
+error when a check fails.
 
 ## 1. Images and tags
 
@@ -196,7 +188,6 @@ In short:
 | `cassandra-0` restart | `kubectl -n bd-gr-05 delete pod cassandra-0` | back on claim `data-cassandra-0`; the API serves the same visits | 5 Dec: Cassandra 41 s without an endpoint, the API about 60 s without data; the same 2,232 visits |
 | HDFS namenode restart | `kubectl -n bd-gr-05 delete pod hdfs-namenode-0`, with the checks in [failure-tests.md](failure-tests.md#hdfs-namenode-not-run-on-purpose) | the lake zones unchanged, the recorders' batches back to back | not run, on purpose: the highest risk to the lake and to all 4 recorders |
 | HDFS restart script | `make k8s-test-hdfs` (HDFS down 1 to 2 min) | ends `HDFS keeps its data across pod restarts.` | not run on school ([failure-tests.md](failure-tests.md#make-k8s-test-hdfs-not-run-on-school)) |
-| ksqlDB restart | `make k8s-test-ksqldb` (ksqlDB down about 30 s). It writes: it sends two test rows to `ais.history.raw` (`infra/k8s/test-ksqldb-restart.sh`, `send_row`), which ksqlDB copies to `ais.history.position`; the analysis does not read either topic | ends `ksqlDB keeps its queries across a pod restart, with no row lost or repeated.` | passed locally (#19) |
 
 The lake check. The old `lake-check` Job has no TTL and is still on school, so applying it again
 without the delete runs nothing (#24):
@@ -300,10 +291,9 @@ kubectl -n bd-gr-05 exec kafka-0 -c kafka -- kafka-configs --bootstrap-server lo
 ```
 
 The Job must show `1/1` completions (within the hour before it deletes itself). The topic list
-must hold the 12 topics of the Job: `ais.position`, `ais.static`, `ais.history.raw`,
-`ais.history.position`, `ais.history.static`, `weather.forecast`, `weather.observation`, and five
-left over from the first design (#15), plus `_schemas`, Connect's and ksqlDB's own topics, and
-Kafka's own `__consumer_offsets` and `__transaction_state`. On 3 Dec at 19:40:
+must hold the topics the Job creates: `ais.position`, `ais.static`, `weather.forecast`,
+`weather.observation`, and `_schemas`, plus Connect's own topics and Kafka's own
+`__consumer_offsets` and `__transaction_state`. On 3 Dec at 19:40:
 
 ```
 Dynamic configs for topic _schemas are:

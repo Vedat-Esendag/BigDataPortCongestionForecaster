@@ -12,16 +12,8 @@ SCHEMA_DIR = Path(__file__).resolve().parents[3] / "schemas" / "avro"
 TOPICS = [
     "ais.position",
     "ais.static",
-    "ais.history.raw",
-    "ais.history.position",
-    "ais.history.static",
     "weather.forecast",
     "weather.observation",
-    "ship.prediction",
-    "port.outlook",
-    "alerts",
-    "analytics.weather_delay",
-    "eval.metrics",
 ]
 
 
@@ -35,11 +27,3 @@ def test_schema_is_valid_avro(topic):
 
     fastavro.parse_schema(schema)
     assert schema["namespace"] == "com.sdu.portcongestion"
-
-
-@pytest.mark.parametrize("kind", ["position", "static"])
-def test_history_schemas_are_identical_to_the_live_ones(kind):
-    live = json.loads((SCHEMA_DIR / f"ais.{kind}.avsc").read_text())
-    history = json.loads((SCHEMA_DIR / f"ais.history.{kind}.avsc").read_text())
-
-    assert live == history

@@ -21,7 +21,7 @@ labels:
 
 resources:
   - namespace.yaml # a local cluster is ours, so we create the namespace (never on school)
-  - ../../base # Kafka, Schema Registry, ksqlDB, Redis, HDFS, Cassandra, Spark RBAC
+  - ../../base # Kafka, Schema Registry, HDFS, Cassandra, Spark RBAC
   - ../../apps # Kafka Connect, the AIS producer, the API and the dashboard (our own images)
   # Spark test jobs (spark-job label). local-up.sh leaves them out; run one by hand, see README.md.
   - job-spark-pi.yaml
@@ -61,11 +61,6 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests
         value: { cpu: 200m, memory: 1280Mi }
-  - target: { kind: Deployment, name: ksqldb }
-    patch: |-
-      - op: replace
-        path: /spec/template/spec/containers/0/resources/requests
-        value: { cpu: 100m, memory: 640Mi }
   - target: { kind: Deployment, name: schema-registry }
     patch: |-
       - op: replace
