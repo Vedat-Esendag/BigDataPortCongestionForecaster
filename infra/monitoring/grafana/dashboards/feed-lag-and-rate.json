@@ -12,7 +12,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Consumer group lag (messages behind)",
-      "description": "Data freshness. Covers Kafka Connect sinks and ksqlDB. Spark is not included, see panel 6.",
+      "description": "Data freshness. Covers Kafka Connect sinks. Spark is not included, see panel 6.",
       "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [

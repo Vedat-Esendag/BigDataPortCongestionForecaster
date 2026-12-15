@@ -113,7 +113,7 @@ Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 
 | Component | Kind | Image or version |
 |---|---|---|
-| Kafka (KRaft, 1 broker), Schema Registry, ksqlDB | StatefulSet, Deployments | Confluent 8.4.0 |
+| Kafka (KRaft, 1 broker), Schema Registry | StatefulSet, Deployment | Confluent 8.4.0 |
 | HDFS namenode and datanode | StatefulSets | Hadoop 3.5.0 |
 | Cassandra | StatefulSet, 1 node | 5.0.9 |
 | AIS producer | Deployment | `pf/ais-producer:issue14-fixes-8aef8a9` |
@@ -124,7 +124,7 @@ Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 | Dashboard | Deployment, nginx with 2 workers | `pf/dashboard:65a2f02` |
 
 Our images are public on `ghcr.io/vedat-esendag`, tagged with the git commit they were built
-from. Redis also still runs there, unused (see Known limitations). Checked read-only on 3 Dec 2026.
+from. Checked read-only on 3 Dec 2026.
 
 ## Run it locally
 
@@ -215,14 +215,8 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 - **The zones on the map are rough.** The polygons in `config/ports.yaml` are marked as
   placeholders. The visits use their own harbour zone (`PORT_ZONE` in
   `spark/common/esbjerg_r1.py`).
-- **Leftovers of the first design** are still in the repo, unused: Spark modules with
-  `TODO(F...)` stubs (the other modules in `spark/streaming/` besides `kafka_to_lake.py`,
-  `spark/batch/` and `spark/training/`), three sink connector configs and the ksqlDB alert
-  query. On the cluster, five of their Kafka topics, ksqlDB and Redis still run, unused: ksqlDB's
-  two history queries read a topic nothing writes, and Redis holds no keys. They stay until after
-  the course ([docs/decisions.md](docs/decisions.md), items 2 and 5, #86). The alert
-  query is in the repo only and does not run on school, which is why `make k8s-check` reports
-  one FAIL there ([docs/runbook.md](docs/runbook.md)).
+- **Leftovers of the first design** were removed from the running system in M1
+  ([docs/decisions.md](docs/decisions.md)). The old notes in that file still describe them.
 - **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
   "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
   at 1,920 px the chart's bars are 0.17 px wide.
@@ -255,12 +249,11 @@ services/
   dashboard/       React + TypeScript + Vite, MapLibre map, Recharts, served by nginx
 spark/
   jobs/            the batch jobs: clean_dma, esbjerg_visits, load_cassandra, checks
-  streaming/       kafka_to_lake.py, the recorders (the other modules are first-design stubs)
+  streaming/       kafka_to_lake.py, the recorders
   common/          shared code: Avro decoding, DMA cleaning rules, visit rules, lake paths
   tests/           pytest with a local SparkSession
-  batch/, training/  first-design stubs, unused
+  batch/, training/  forecast and ETA training code
 connect/           one JSON per Kafka Connect connector, and the Connect image
-ksql/              the split of raw DMA rows into the history topics
 cassandra/         schema.cql: the two visits tables
 infra/             docker compose, Kubernetes (k8s/: base, apps, overlays, spark), monitoring
 scripts/           load_dma.py, check_visits.py, create_topics.sh, register_schemas.py and more

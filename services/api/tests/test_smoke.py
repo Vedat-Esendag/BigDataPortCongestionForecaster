@@ -58,7 +58,7 @@ def test_visits_source_picks_the_store(monkeypatch):
     # Created without connecting: the API starts while Cassandra is still down.
     assert isinstance(create_store(load_settings()), CassandraStore)
 
-    monkeypatch.setenv("VISITS_SOURCE", "redis")
+    monkeypatch.setenv("VISITS_SOURCE", "missing")
     with pytest.raises(ValueError, match="VISITS_SOURCE"):
         load_settings()
 

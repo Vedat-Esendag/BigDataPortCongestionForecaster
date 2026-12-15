@@ -42,7 +42,7 @@ DEFAULT_POLL_SECONDS = {"weather.forecast": 3600, "weather.observation": 600}
 # DMI station 06080; the tests keep this in step). A missing one is a FAIL.
 EXPECTED_CONNECTORS = ("dmi-wind-dkebj-06080", "open-meteo-marine-dkebj", "open-meteo-wind-dkebj")
 # The pods the analysis and the live chain need, as (what, pod name pattern, how many). Each must
-# have that many Running and ready pods. Redis and ksqlDB run too, but nothing of ours needs them.
+# have that many Running and ready pods.
 _RS = r"-[a-z0-9]{5,10}-[a-z0-9]{5}"  # a Deployment's pod: <name>-<replicaset hash>-<suffix>
 EXPECTED_PODS = (
     ("ais-producer", r"ais-producer" + _RS, 1),

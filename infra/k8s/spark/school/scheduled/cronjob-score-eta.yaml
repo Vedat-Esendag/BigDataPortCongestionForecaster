@@ -2,13 +2,13 @@
 # with #77's model into eta_runs_by_port and eta_ships_by_run, so /forecast (#79) stays current.
 # The same model folder and Cassandra settings as one-off/job-score-eta.yaml, which runs it once.
 #
-# It ships suspended: applying it schedules nothing. Apply, resume and suspend it with
-#   make k8s-score-eta-cron                  (ACTION=apply: create or update it, still suspended)
+# It ships with suspend: false, so applying it lets runs start at the next quarter hour.
+# Apply, resume and suspend it with
+#   make k8s-score-eta-cron                  (ACTION=apply: create or update it, not suspended)
 #   make k8s-score-eta-cron ACTION=resume    (runs start at the next quarter hour)
 #   make k8s-score-eta-cron ACTION=suspend
 #   make k8s-score-eta-cron ACTION=status
-# Apply and resume check the node's root disk first (scheduled/score-eta-cron.sh). Applying it
-# again suspends it again, so an apply never starts runs by itself.
+# Apply and resume check the node's root disk first (scheduled/score-eta-cron.sh).
 #
 # Spark runs in local mode in the Job's own pod, unlike the cluster-mode one-off: no driver or
 # executor pods, no executor claims or spark-exec ConfigMaps, nothing left behind by a run (#67),
@@ -29,7 +29,7 @@ metadata:
 spec:
   schedule: "*/15 * * * *"
   timeZone: Etc/UTC
-  suspend: true
+  suspend: false
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 300
   successfulJobsHistoryLimit: 3

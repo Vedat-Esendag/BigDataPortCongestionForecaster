@@ -152,7 +152,7 @@ def test_decode_keeps_kafka_partition_and_offset_when_asked(spark):
 
 
 def test_paths_follow_the_topic_name():
-    assert lake_dataset("ais.history.position") == "ais_history_position"
+    assert lake_dataset("ais.position") == "ais_position"
     assert default_checkpoint("ais.position").endswith("/checkpoints/kafka_to_lake/ais.position")
 
 

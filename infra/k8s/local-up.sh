@@ -14,7 +14,7 @@
 #   4. Create namespace bd-gr-05 and the Secrets from .env (if there is one).
 #   5. Apply infra/k8s/overlays/local (everything except the Spark test Jobs).
 #   6. Wait until every service is ready and the HDFS and Cassandra init Jobs are done.
-#   7. Wire the services together: Kafka topics, Avro schemas, ksqlDB queries, connectors.
+#   7. Wire the services together: Kafka topics, Avro schemas, connectors.
 #   8. Run the smoke test (check.sh).
 #
 # It only ever talks to the kind cluster: kubectl runs with a kubeconfig that holds nothing else
@@ -25,10 +25,9 @@ cd "$(dirname "$0")/../.."
 CLUSTER=pf
 NAMESPACE=bd-gr-05
 OVERLAY=infra/k8s/overlays/local
-# Local ports for talking to the REST APIs during setup. Not 8081/8083/8088, so the compose stack
+# Local ports for talking to the REST APIs during setup. Not 8081/8083, so the compose stack
 # can keep running alongside.
 PORT_REGISTRY=18081
-PORT_KSQLDB=18088
 PORT_CONNECT=18083
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -95,7 +94,7 @@ source versions.env
 set +a
 docker build -q -t "pf/kafka-connect:$TAG" \
   --build-arg CP_VERSION --build-arg FILEPULSE_VERSION --build-arg CAMEL_HTTP_SOURCE_VERSION \
-  --build-arg HDFS_SINK_VERSION --build-arg CASSANDRA_SINK_VERSION --build-arg REDIS_SINK_VERSION \
+  --build-arg HDFS_SINK_VERSION --build-arg CASSANDRA_SINK_VERSION \
   --build-arg LENSES_HTTP_SINK_VERSION \
   connect >/dev/null
 note "built pf/kafka-connect:$TAG"
@@ -162,8 +161,8 @@ fi
 # ----------------------------------------------------------------------------- 6. wait
 
 step "6/8 Waiting for the services (the first start downloads about 5 GB of images)"
-for workload in statefulset/kafka deploy/schema-registry deploy/ksqldb deploy/kafka-connect \
-  deploy/redis statefulset/hdfs-namenode statefulset/hdfs-datanode statefulset/cassandra; do
+for workload in statefulset/kafka deploy/schema-registry deploy/kafka-connect \
+  statefulset/hdfs-namenode statefulset/hdfs-datanode statefulset/cassandra; do
   kubectl rollout status "$workload" --timeout=900s >/dev/null || {
     kubectl get pods
     die "$workload did not become ready. Look at: kubectl describe ${workload/statefulset/sts}"
@@ -178,7 +177,7 @@ done
 
 # ----------------------------------------------------------------------------- 7. wiring
 
-step "7/8 Wiring: topics, schemas, ksqlDB queries, connectors"
+step "7/8 Wiring: topics, schemas, connectors"
 # kubectl port-forward runs in the background for the REST calls and is stopped at exit.
 forward() { # service, local port, remote port
   kubectl port-forward "svc/$1" "$2:$3" >/dev/null 2>&1 &
@@ -190,7 +189,6 @@ forward() { # service, local port, remote port
   die "port-forward to $1 did not come up"
 }
 forward schema-registry "$PORT_REGISTRY" 8081
-forward ksqldb "$PORT_KSQLDB" 8088
 forward kafka-connect "$PORT_CONNECT" 8083
 
 note "Kafka topics:"
@@ -198,8 +196,6 @@ KAFKA_EXEC="kubectl exec -i kafka-0 -c kafka --" KAFKA_INTERNAL_BOOTSTRAP=localh
   scripts/create_topics.sh 2>&1 | grep -v -E '^(Created topic|$)' | sed 's/^/     /' || true
 note "Avro schemas:"
 python3 scripts/register_schemas.py --url "http://127.0.0.1:$PORT_REGISTRY" | sed 's/^/     /'
-note "ksqlDB queries:"
-python3 scripts/run_ksql.py --url "http://127.0.0.1:$PORT_KSQLDB" | sed 's/^/     /'
 note "Kafka Connect connectors:"
 connectors_ok=1
 CONNECT_URL="http://127.0.0.1:$PORT_CONNECT" scripts/deploy_connectors.sh 2>&1 | sed 's/^/     /' ||
