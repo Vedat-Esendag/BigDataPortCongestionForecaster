@@ -17,7 +17,7 @@ endif
 JAVA_MAJOR := $(call java_major,$(JAVA_HOME))
 
 .PHONY: help up up-core down down-volumes topics schemas connectors test lint fmt \
-	compose-config run-producer eta-check-frozen eta-select eta-test eta-monthly spark-package spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
+	compose-config run-producer eta-check-frozen eta-select eta-test eta-monthly eta-weather weather-delay spark-package spark-lake spark-image spark-push spark-image-check images-push images-build dashboard-build clean \
 	k8s-diff k8s-apply k8s-diff-spark k8s-apply-spark k8s-check k8s-health k8s-up k8s-secrets k8s-weather-connectors k8s-test-hdfs k8s-hdfs-report \
 	k8s-dma-load k8s-dma-clean k8s-dma-history k8s-dma-cleanup k8s-week-count k8s-visits k8s-load-cassandra k8s-spark-result \
 	k8s-dma-clean-history k8s-eta-data k8s-eta-train k8s-eta-check k8s-eta-monthly k8s-eta-schema k8s-score-eta k8s-score-eta-cron \
@@ -198,6 +198,17 @@ eta-test: ## Score the chosen ETA setting on the test split (once) and run the b
 eta-monthly: ## Full-year monthly backtest (once) and final model: make eta-monthly ETA_INPUT=<year table> ETA_MONTHLY_OUT=<dir>
 	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.evaluate_eta monthly --input "$(ETA_INPUT)" --out-dir "$(ETA_MONTHLY_OUT)" $(if $(ETA_INPUT_LABEL),--input-label "$(ETA_INPUT_LABEL)") $(if $(ETA_MODEL_ROOT),--model-root "$(ETA_MODEL_ROOT)")
 
+# Weather (M3). ETA_INPUT is an ETA table with the weather columns (build_eta_dataset.py
+# --weather-dir), ETA_WEATHER_DIR the folder with the wind.json and waves.json it was built from.
+ETA_WEATHER_DIR ?=
+ETA_WEATHER_OUT ?=
+WEATHER_DELAY_OUT ?=
+
+eta-weather: ## ETA model without, with and with placebo weather on the frozen splits: make eta-weather ETA_INPUT=<wx table> ETA_WEATHER_DIR=<dir> ETA_WEATHER_OUT=<dir>
+	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m training.weather_experiment --input "$(ETA_INPUT)" --weather-dir "$(ETA_WEATHER_DIR)" --out-dir "$(ETA_WEATHER_OUT)" $(if $(ETA_INPUT_LABEL),--input-label "$(ETA_INPUT_LABEL)")
+
+weather-delay: ## Lateness against the crew ETA per wind and wave bucket, as JSON: make weather-delay ETA_INPUT=<wx table> [WEATHER_DELAY_OUT=<folder>]
+	cd spark && $(if $(JAVA_HOME),JAVA_HOME="$(JAVA_HOME)") $(ETA_SPARK) uv run python -m jobs.weather_delay --input "$(ETA_INPUT)" $(if $(WEATHER_DELAY_OUT),--output "$(WEATHER_DELAY_OUT)",--dry-run)
 
 run-producer: ## Run the AIS producer on the host (needs AISSTREAM_API_KEY in .env)
 	cd services/ais-producer && uv run --env-file ../../.env python -m ais_producer

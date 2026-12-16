@@ -46,6 +46,7 @@ import argparse
 import csv
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -420,6 +421,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    os.environ["TZ"] = "UTC"  # as evaluate_eta: no local time zone in anything collected
     logging.basicConfig(level=logging.INFO)
     spark = SparkSession.builder.appName("weather-experiment").getOrCreate()
     spark.sparkContext.setLogLevel("ERROR")
