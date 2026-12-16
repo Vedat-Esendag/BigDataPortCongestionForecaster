@@ -7,37 +7,34 @@ when they arrived and left, how long each stay lasted, and how far each visit ca
 is built from the AIS history the Danish Maritime Authority (DMA) publishes, and it runs on the
 course's Kubernetes cluster. Live AIS and weather are recorded next to it in the data lake.
 
-![The dashboard, merchant ships only](docs/images/dashboard-merchant.png)
+![The Now page, replaying a run with a vessel heading in](docs/images/dashboard-now.png)
 
-## What the analyst sees
+## What the duty planner sees
 
-One page, for the port picked at the top (Esbjerg):
+Four pages, for the harbour duty planner: who is here, who is coming in the next hour, and is
+that normal ([docs/dashboard.md](docs/dashboard.md)).
 
-- **Expected arrivals** refreshes every minute from `/forecast` for the selected port.
-  It shows inbound ships in ETA order, the scoring time (UTC), and the model version.
-  The typical range is the ETA plus or minus the median validation error for that lead
-  time, not a confidence interval. The merchant checkbox applies here too. A failed
-  refresh marks the previous result as stale. The panel also warns when the run or its
-  AIS data is over 30 minutes old. An empty run shows no forecast. The scorer runs once
-  per submission. See the [local replay and school checks](docs/eta/replay.md).
-- **Arrivals and departures per day or per hour (UTC).** The tooltip splits each bar by data
-  quality.
-- **Stays per vessel:** MMSI, name, ship type, arrival, departure, time in port and a quality
-  badge. Type a full MMSI to get that ship's stays, newest first.
-- **Merchant ships only:** a checkbox that keeps Cargo and Tanker ships, and other ships of 90 m
-  and longer that are not passenger, fishing, leisure, military or service craft (the rule is
-  `large_ship` in `spark/common/esbjerg_r1.py`). Most visits are harbour craft, such as pilot boats.
+- **Now:** a map of the harbour with every vessel seen in the last 30 minutes, coloured by group
+  (merchant in blue, vessels heading in amber), the list with search and filters, and "Coming in":
+  our ETA with its range (±13 min for distance and speed), and the crew's own ETA. A red banner
+  says when the feed or the ETA job is more than 30 minutes behind. When nobody is heading in, a
+  stored run can be replayed, clearly labelled as not live.
+- **History:** arrivals per day, by weekday and time of day, stay lengths and visits by group,
+  for a period and a group (merchant by default). Every figure lists the visits behind it, and a
+  day shows who was in port as a timeline.
+- **Vessels:** every vessel that visited, sortable, or as tiles by group.
+- **Data and accuracy:** the pipeline's numbers, the ETA's test accuracy by lead with 95 % ranges,
+  the live check of our ETAs, the crew ETA against the real arrival, and data quality.
+- **Merchant** means Cargo, Tanker or Passenger and 50 m long or more (`config/dashboard.yaml`).
+  The API serves each vessel's group; the pages never work it out themselves.
 - **Data quality per visit:** `complete`, `incomplete` (the ship was already inside when the data
   starts, or no exit is seen before it ends) or `ambiguous` (a silence over 6 h inside the harbour,
   or a stay under 10 min). The rules are in [docs/spark-milestones.md](docs/spark-milestones.md)
   (V1).
-- **A map** of Esbjerg with the port's zones from `config/ports.yaml`.
 
-| All ships | One ship's stays (WIND PEAK, 219032994) |
-|---|---|
-| ![All ships](docs/images/dashboard-all.png) | ![WIND PEAK's stays](docs/images/dashboard-stays.png) |
+![The History page, merchant vessels since 1 Aug](docs/images/dashboard-history.png)
 
-The screenshots are from the school cluster on 3 Dec 2026 ([docs/dashboard.md](docs/dashboard.md)).
+The screenshots are of the API in fixture mode on data cut from the school cluster on 16 Dec 2026.
 
 School visit history refreshes every six hours, one published DMA day per run. DMA publishes
 historical files a few days after the vessel movements. The API can lag further during a
@@ -133,13 +130,15 @@ the Spark tests, and Node 24 for the dashboard. The steps per system (macOS, Ubu
 through WSL2), with checks and fixes for common problems, are in [docs/setup.md](docs/setup.md).
 Versions of every component are in [versions.env](versions.env).
 
-**The dashboard alone, with a mock API** (no Docker): the 16 sample visits in
-`services/dashboard/mock/`.
+**The dashboard on the API's sample data** (no Docker): the API in fixture mode and the Vite dev
+server, in two terminals ([docs/dashboard.md](docs/dashboard.md) has the full-size fixtures).
 
 ```bash
-cd services/dashboard
-npm ci
-npm run dev:mock                # http://localhost:5173
+cd services/api && VISITS_SOURCE=fixture uv run uvicorn api.main:app --port 8000
+```
+
+```bash
+cd services/dashboard && npm ci && npm run dev    # http://localhost:5173
 ```
 
 **The API and the dashboard in Docker**, on the same 16 sample visits, which ship inside the API
@@ -211,15 +210,12 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   `/lake/raw/ais_position/day=2026-12-02` held 3,967 files with 18,233,079 bytes (4,596 bytes per
   file on average), and `/lake/raw/ais_static/day=2026-12-02` 2,211 files with 10,690,666 bytes.
 - **The map tiles come from the internet** (OpenFreeMap,
-  `services/dashboard/src/components/PortMap.tsx:15`), so the demo browser needs a connection.
-- **The zones on the map are rough.** The polygons in `config/ports.yaml` are marked as
-  placeholders. The visits use their own harbour zone (`PORT_ZONE` in
-  `spark/common/esbjerg_r1.py`).
+  `services/dashboard/src/components/HarbourMap.tsx`), so the demo browser needs a connection.
+- **The zones in `config/ports.yaml` are rough** and marked as placeholders. The map does not draw
+  them: it draws the harbour zone the visits use (`PORT_ZONE` in `spark/common/esbjerg_r1.py`) and
+  the Nordby ferry zone.
 - **Leftovers of the first design** were removed from the running system in M1
   ([docs/decisions.md](docs/decisions.md)). The old notes in that file still describe them.
-- **Dashboard details seen on 3 Dec, not fixed yet** (#26): a time in port can read
-  "112 h 60 min", the stays table cuts off the Quality column below about 1,900 px of width, and
-  at 1,920 px the chart's bars are 0.17 px wide.
 
 ## Documentation
 
