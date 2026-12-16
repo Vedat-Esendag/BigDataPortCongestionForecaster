@@ -10,3 +10,24 @@ eta_range:
   method: distance_speed
   # No range beyond this lead (minutes to arrival): only one ship was seen that far out.
   max_lead_min: 120
+
+vessel_groups:
+  # The dashboard's vessel groups, read by spark/common/vessel_groups.py (vessel_profiles) and,
+  # for a vessel without a profile yet, by the API. Merchant: one of these AIS types and at least
+  # this long. An unknown length is never merchant.
+  merchant_types: [Cargo, Tanker, Passenger]
+  merchant_min_length_m: 50
+  # The other groups by AIS type (DMA's text). A type not listed is offshore_service.
+  by_type:
+    HSC: wind_crew
+    SAR: rescue_standby
+    Tug: tugs_pilots
+    Pilot: tugs_pilots
+    Towing: tugs_pilots
+    Towing long/wide: tugs_pilots
+    Port tender: tugs_pilots
+    Dredging: dredging
+    Fishing: fishing
+    Passenger: passenger
+  # Every group, in the order the dashboard lists them
+  order: [merchant, offshore_service, wind_crew, tugs_pilots, rescue_standby, dredging, fishing, passenger]

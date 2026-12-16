@@ -1,4 +1,4 @@
-"""The vessel group rule of the dashboard (M2): the one place it is defined.
+"""The vessel group rule of the dashboard (M2).
 
 A vessel's group comes from its AIS ship type (DMA's text, as in the standardized rows) and its
 length in metres:
@@ -16,6 +16,8 @@ A length that is unknown never makes a vessel merchant. The rule replaces, for t
 the older `large` flag (esbjerg_r1.large_ship: Cargo or Tanker, or 90 m or more), which the
 visits and ETA tables keep for their own use.
 
+The types, the length and the group names are defined once, in config/dashboard.yaml
+(vessel_groups); the API reads the same file for a vessel that has no profile yet.
 jobs/build_vessel_profiles.py writes the group of every vessel to vessel_profiles, and the API
 serves it from there. `group_of` (plain Python) and `group_column` (Spark) are the same rule; a
 test checks that they agree on every type.
@@ -26,36 +28,17 @@ from __future__ import annotations
 from pyspark.sql import Column
 from pyspark.sql import functions as F
 
-MERCHANT_MIN_LENGTH_M = 50.0
-MERCHANT_TYPES = ("Cargo", "Tanker", "Passenger")
+from common.dashboard_config import load_vessel_groups
 
+_RULE = load_vessel_groups()
+MERCHANT_MIN_LENGTH_M = _RULE.merchant_min_length_m
+MERCHANT_TYPES = _RULE.merchant_types
 MERCHANT = "merchant"
-PASSENGER = "passenger"
 OTHER = "offshore_service"
 # AIS ship type -> group, for every type that is not decided by length
-BY_TYPE = {
-    "HSC": "wind_crew",
-    "SAR": "rescue_standby",
-    "Tug": "tugs_pilots",
-    "Pilot": "tugs_pilots",
-    "Towing": "tugs_pilots",
-    "Towing long/wide": "tugs_pilots",
-    "Port tender": "tugs_pilots",
-    "Dredging": "dredging",
-    "Fishing": "fishing",
-    "Passenger": PASSENGER,
-}
+BY_TYPE = _RULE.by_type
 # Every group, in the order the dashboard lists them.
-GROUPS = (
-    MERCHANT,
-    OTHER,
-    "wind_crew",
-    "tugs_pilots",
-    "rescue_standby",
-    "dredging",
-    "fishing",
-    PASSENGER,
-)
+GROUPS = _RULE.order
 
 
 def group_of(ship_type: str | None, length: float | None) -> str:
