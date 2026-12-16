@@ -1,0 +1,12 @@
+# Fixed choices of the dashboard (M2), in one place. The API (services/api) and
+# spark/jobs/build_dashboard_stats.py both read this file.
+
+eta_range:
+  # The range shown around a distance/speed ETA is ETA plus or minus this many minutes. Chosen
+  # on 16 Dec 2026 from the live check of 14 to 16 Dec: 71 % of 70 predictions were inside.
+  # build_dashboard_stats re-measures how many are inside every day (stats eta_live).
+  minutes: 13
+  # The method the range is for. Model ETAs get no range: the model has not answered live yet.
+  method: distance_speed
+  # No range beyond this lead (minutes to arrival): only one ship was seen that far out.
+  max_lead_min: 120
