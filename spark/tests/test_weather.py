@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -72,6 +72,24 @@ def test_wave_buckets(spark):
     got = [r.b for r in df.select(wx.wave_bucket(F.col("h")).alias("b")).collect()]
 
     assert got == ["0-1 m", "1-1.5 m", "1.5-2 m", "2-3 m", "3+ m", None]
+
+
+def test_wind_buckets_follow_the_beaufort_steps(spark):
+    df = spark.createDataFrame(
+        [(v,) for v in (0.0, 10.9, 11.0, 21.9, 33.9, 34.0, None)], "v double"
+    )
+
+    got = [r.b for r in df.select(wx.wind_bucket(F.col("v")).alias("b")).collect()]
+
+    assert got == ["0-11 kn", "0-11 kn", "11-17 kn", "17-22 kn", "28-34 kn", "34+ kn", None]
+    assert wx.bucket_labels(wx.WIND_EDGES, "kn") == [
+        "0-11 kn",
+        "11-17 kn",
+        "17-22 kn",
+        "22-28 kn",
+        "28-34 kn",
+        "34+ kn",
+    ]
 
 
 def test_delay_by_waves_medians_per_bucket(spark):
@@ -144,3 +162,130 @@ def test_with_weather_only_drops_rows_missing_any_feature(spark, missing):
 
     assert train_eta.with_weather_only(full).count() == 1
     assert train_eta.with_weather_only(partial).count() == 0
+
+
+# ------------------------------------------------------------------ lateness by weather (M3)
+_SNAPSHOT = (
+    "mmsi string, arrival timestamp, snapshot_ts timestamp, minutes_to_arrival double, "
+    "broadcast_minutes_to_arrival double, delay_minutes double, type string, length double, "
+    "wind_speed_kn double, wind_gust_kn double, wave_height_m double, wave_period_s double"
+)
+
+
+def _snapshot(mmsi, lead, delay, *, wind=5.0, wave=0.5, ship_type="Cargo", length=120.0, eta=True):
+    """A snapshot `lead` min before an arrival that came `delay` min after the crew ETA."""
+    arrival = datetime(2026, 10, 3, 12) + timedelta(days=int(mmsi))
+    return (
+        str(mmsi),
+        arrival,
+        arrival - timedelta(minutes=lead),
+        float(lead),
+        float(lead - delay) if eta else None,  # crew ETA minus snapshot time
+        float(delay) if eta else None,
+        ship_type,
+        length,
+        wind,
+        wind + 5,
+        wave,
+        4.0,
+    )
+
+
+def test_one_row_per_arrival_the_snapshot_nearest_the_arrival_with_a_crew_eta(spark):
+    rows = [
+        _snapshot(1, 5, 20, eta=False),  # nearest, but the crew sent no ETA: skipped
+        _snapshot(1, 35, 20, wind=12.0),  # the nearest with a crew ETA: taken
+        _snapshot(1, 65, 20, wind=30.0),  # further out
+        _snapshot(2, 10, -40),
+        _snapshot(3, 90, 15),  # only seen 90 min out: outside the 60 min window
+        _snapshot(4, 10, 6000),  # crew ETA 100 h before the arrival: left over, not lateness
+        _snapshot(5, 10, 300),  # crew ETA passed 290 min ago: late, stays in
+    ]
+    df = spark.createDataFrame(rows, _SNAPSHOT)
+
+    out = {r.mmsi: r for r in wx.delay_per_arrival(df).collect()}
+
+    assert set(out) == {"1", "2", "5"}
+    assert out["1"].minutes_to_arrival == 35.0 and out["1"].wind_speed_kn == 12.0
+    assert out["5"].delay_minutes == 300.0 and out["5"].broadcast_minutes_to_arrival == -290.0
+
+
+def test_a_lead_reads_the_crew_eta_that_long_before_the_arrival(spark):
+    rows = [_snapshot(1, 20, 5), _snapshot(1, 185, 40, wave=2.5), _snapshot(1, 215, 70)]
+    df = spark.createDataFrame(rows, _SNAPSHOT)
+
+    out = wx.delay_per_arrival(df, lead_min=180).collect()
+
+    assert [(r.minutes_to_arrival, r.delay_minutes, r.wave_height_m) for r in out] == [
+        (185.0, 40.0, 2.5)
+    ]
+
+
+def test_delay_by_bucket_gives_n_mean_median_and_p90_and_lists_empty_buckets(spark):
+    calm = [_snapshot(n, 10, d, wave=0.5) for n, d in enumerate([-30, -10, 0, 10, 130], start=1)]
+    rough = [_snapshot(9, 10, 50, wave=2.4)]
+    arrivals = wx.delay_per_arrival(spark.createDataFrame(calm + rough, _SNAPSHOT))
+
+    rows = wx.delay_by_bucket(arrivals, "wave_height_m", wx.WAVE_EDGES, "m")
+
+    assert [r["bucket"] for r in rows] == ["0-1 m", "1-1.5 m", "1.5-2 m", "2-3 m", "3+ m"]
+    assert rows[0] == {
+        "bucket": "0-1 m",
+        "n": 5,
+        "ships": 5,
+        "mean_delay_min": 20.0,
+        "median_delay_min": 0.0,
+        "p90_delay_min": 82.0,  # between 10 and 130, linear: 10 + 0.6 * 120
+        "small_n": True,
+    }
+    assert rows[1]["n"] == 0 and rows[1]["median_delay_min"] is None
+    assert rows[3]["n"] == 1 and rows[3]["mean_delay_min"] == 50.0
+
+
+def test_weather_delay_document_has_all_vessels_and_merchant_only(spark):
+    from common.config import get_port, load_ports
+    from jobs import weather_delay as job
+
+    rows = [
+        _snapshot(1, 10, 20, wind=5.0, ship_type="Cargo", length=120.0),
+        _snapshot(2, 10, 60, wind=25.0, ship_type="Tanker", length=50.0),
+        _snapshot(3, 10, -90, wind=25.0, ship_type="Cargo", length=49.0),  # too short
+        _snapshot(4, 10, -120, wind=5.0, ship_type="HSC", length=25.0),
+        _snapshot(5, 10, 5, wind=5.0, ship_type="Passenger", length=None),  # length unknown
+    ]
+    port = get_port(load_ports(), "dkebj")
+
+    doc = job.document(
+        spark.createDataFrame(rows, _SNAPSHOT),
+        port,
+        source="test",
+        lead_min=0.0,
+        within_min=60.0,
+        eta_window_min=4320.0,
+        now=datetime(2026, 12, 17, 12, 0),
+    )
+
+    assert json.loads(json.dumps(doc)) == doc  # plain JSON
+    assert set(doc["groups"]) == set(job.GROUPS)
+    assert doc["groups"]["all"]["arrivals"] == 5
+    assert doc["groups"]["merchant"]["arrivals"] == 2
+    assert doc["groups"]["merchant"]["median_delay_min"] == 40.0
+    wind = {r["bucket"]: r for r in doc["groups"]["merchant"]["wind"]}
+    assert wind["0-11 kn"]["n"] == 1 and wind["22-28 kn"]["median_delay_min"] == 60.0
+    assert [r["bucket"] for r in doc["groups"]["all"]["waves"]] == wx.bucket_labels(
+        wx.WAVE_EDGES, "m"
+    )
+    assert doc["weather"]["point"] == {"lat": port.open_meteo_lat, "lon": port.open_meteo_lon}
+    assert "one Open-Meteo lookup point" in doc["weather"]["note"]
+    assert doc["arrivals_in_table"] == 5
+
+
+def test_weather_delay_writes_one_json_line(spark, tmp_path: Path):
+    from jobs import weather_delay as job
+
+    doc = {"name": job.NAME, "groups": {"all": {"arrivals": 3}}}
+    job.write(spark, doc, str(tmp_path / "out"))
+
+    parts = list((tmp_path / "out").glob("part-*"))
+    assert len(parts) == 1
+    assert json.loads(parts[0].read_text()) == doc
