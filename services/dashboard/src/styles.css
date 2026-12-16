@@ -798,10 +798,13 @@ tr.clickable:hover {
 
 .heat button {
   border: 0;
-  min-height: 34px;
+  min-height: 36px;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
-  font-size: 14px;
+  /* large bold text: the mid-blue cells then meet the 3:1 contrast for large text */
+  font-family: var(--cond);
+  font-size: 19px;
+  font-weight: 700;
 }
 
 .heat .head {
@@ -1294,8 +1297,7 @@ tr.clickable:hover {
   }
 
   .heat button {
-    font-size: 13px;
-    min-height: 30px;
+    min-height: 32px;
   }
 }
 
@@ -1310,4 +1312,23 @@ tr.clickable:hover {
   position: absolute;
   transform: translateX(-50%);
   white-space: nowrap;
+}
+
+.crew-row {
+  grid-template-columns: minmax(110px, 170px) minmax(60px, 1fr) minmax(120px, 190px);
+  align-items: center;
+}
+
+@media (max-width: 999px) {
+  .two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* MapLibre's own controls show focus with a faint glow; use the page's focus outline */
+.maplibregl-ctrl button:focus-visible,
+.maplibregl-ctrl-attrib-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+  box-shadow: none;
 }

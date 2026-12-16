@@ -149,7 +149,7 @@ function List({ rows, q, setQ, span }: {
                 <td className="num" data-label="Usual stay">{v.usual_stay_min === null ? "" : duration(v.usual_stay_min)}</td>
                 <td className="num" data-label="Time in port">{v.time_in_port_min === null ? "" : duration(v.time_in_port_min)}</td>
                 <td className="num" data-label="Last arrival">{v.last_arrival ? day(v.last_arrival) : ""}</td>
-                <td data-label="Visits">{span && <Strip items={v.strip} span={span} />}</td>
+                <td data-label="Visit strip">{span && <Strip items={v.strip} span={span} />}</td>
               </tr>
             ))}
           </tbody>

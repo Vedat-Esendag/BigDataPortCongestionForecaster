@@ -119,6 +119,8 @@ export function HarbourMap(props: Props) {
       pitchWithRotate: false,
     });
     m.touchZoomRotate.disableRotation();
+    // The canvas is what takes keyboard focus (arrow keys pan, + and - zoom): name it
+    m.getCanvas().setAttribute("aria-label", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.");
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("error", (e) => {
       // A tile or style that will not load: say so instead of a blank grey box
@@ -291,7 +293,7 @@ export function HarbourMap(props: Props) {
         ref={box}
         className="map"
         role="region"
-        aria-label="Map of Esbjerg harbour with the vessels. Every vessel is also in the list."
+        aria-label="Harbour map"
       />
       {failed && (
         <div className="float" style={{ left: 12, top: 12, padding: 12, maxWidth: 360 }} role="status">

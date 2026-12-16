@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { RunInfo } from "./api.ts";
 import { VesselPanel } from "./components/VesselPanel.tsx";
 import { clock, now, weekdayDay } from "./time.ts";
@@ -39,10 +39,13 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // On a page change (not the first load), move focus to the page, as a full page load would
+  const shownPage = useRef(page);
   useEffect(() => {
     const title = PAGES.find((p) => p.path === page)?.title ?? "Now";
     document.title = `${title}, Port Analysis Tool`;
-    document.getElementById("main")?.focus();
+    if (shownPage.current !== page) document.getElementById("main")?.focus();
+    shownPage.current = page;
   }, [page]);
 
   const open = useCallback((mmsi: number) => {

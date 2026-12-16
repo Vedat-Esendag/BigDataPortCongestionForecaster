@@ -42,7 +42,13 @@ export default function History() {
   if (visits.error && !visits.data) return <Failed title="The visits could not be loaded" error={visits.error} retry={visits.retry} />;
   if (!all.length || !period) return <Empty title="No visits yet">The visits job has not written any visit.</Empty>;
 
-  const pick = (s: Selection) => setSelection(s);
+  const pick = (s: Selection) => {
+    setSelection(s);
+    // Below 1100 px the details column is under the charts: bring it into view
+    if (window.innerWidth < 1100) {
+      requestAnimationFrame(() => document.querySelector(".details")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  };
   return (
     <>
       <div className="page-head">
@@ -186,11 +192,11 @@ function Heat({ rows, selected, onPick, label }: {
                   type="button"
                   role="gridcell"
                   aria-label={`${WEEKDAYS[wd]} ${BLOCKS[b]}: ${n} arrivals`}
-                  aria-pressed={on}
+                  aria-selected={on}
                   onClick={() => onPick({ kind: "cell", wd, block: b })}
                   style={{
-                    background: n ? `rgba(43, 106, 147, ${0.08 + 0.92 * t})` : "#F1F4F6",
-                    color: t > 0.5 ? "#FFFFFF" : "#1C2A35",
+                    background: n ? heatColor(t) : "#F1F4F6",
+                    color: n ? heatText(t) : "#1C2A35",
                     outline: on ? "3px solid #1C2A35" : undefined,
                   }}
                 >
@@ -203,6 +209,30 @@ function Heat({ rows, selected, onPick, label }: {
       </div>
     </section>
   );
+}
+
+// Solid colours from pale blue to depth blue, so contrast can be measured; the text is ink or
+// white, whichever contrasts more with the cell.
+const PALE = [234, 241, 246];
+const DEEP = [30, 78, 110];
+function mix(t: number): number[] {
+  return PALE.map((p, i) => Math.round(p + (DEEP[i] - p) * (0.1 + 0.9 * t)));
+}
+function heatColor(t: number): string {
+  return `rgb(${mix(t).join(", ")})`;
+}
+function luminance(rgb: number[]): number {
+  const [r, g, b] = rgb.map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function heatText(t: number): string {
+  const l = luminance(mix(t));
+  const onWhite = 1.05 / (l + 0.05);
+  const onInk = (l + 0.05) / (luminance([28, 42, 53]) + 0.05);
+  return onWhite > onInk ? "#FFFFFF" : "#1C2A35";
 }
 
 function Stays({ rows, selected, onPick }: { rows: Visit[]; selected: Selection | null; onPick: (s: Selection) => void }) {
@@ -218,7 +248,7 @@ function Stays({ rows, selected, onPick }: { rows: Visit[]; selected: Selection 
         bars={bins.map((b, i) => ({
           label: b.label,
           value: b.visits.length,
-          tick: b.label.replace(" or more", "+").replace("Under ", "<"),
+          tick: ["<2 h", "2–6 h", "6–12 h", "12–24 h", "1–2 d", "2–4 d", "4 d+"][i],
           selected: selected?.kind === "stayBin" ? selected.index === i : undefined,
         }))}
         summary={`Complete stays by length: ${bins.map((b) => `${b.label} ${b.visits.length}`).join(", ")}.`}

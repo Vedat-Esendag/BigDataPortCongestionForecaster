@@ -275,7 +275,7 @@ export default function Now() {
             />
           ))}
           {forecast.data && !coming.length && (
-            <NobodyComing lastRun={lastRun} runs={runs.data ?? []} replay={replay} onReplay={setReplay} />
+            <NobodyComing lastRun={lastRun} runs={runs.data ?? []} replay={replay} stale={fresh.stale} onReplay={setReplay} />
           )}
         </section>
 
@@ -384,8 +384,8 @@ function ComingRow({ f, share, onPick }: { f: ForecastVessel; share: { inside: n
   );
 }
 
-function NobodyComing({ lastRun, runs, replay, onReplay }: {
-  lastRun: RunInfo | null; runs: RunInfo[]; replay: string | null; onReplay: (run: string) => void;
+function NobodyComing({ lastRun, runs, replay, stale, onReplay }: {
+  lastRun: RunInfo | null; runs: RunInfo[]; replay: string | null; stale: boolean; onReplay: (run: string) => void;
 }) {
   const earlier = replayRuns(runs).filter((r) => r.scored_at !== replay);
   const [pick, setPick] = useState<string>("");
@@ -395,7 +395,9 @@ function NobodyComing({ lastRun, runs, replay, onReplay }: {
       <strong>No vessels heading in</strong>
       {replay
         ? "No vessel was heading in in this run."
-        : `The feed and the ETA job are running${lastRun ? `; the last run was at ${clock(lastRun.scored_at)}` : ""}. Esbjerg is often quiet for hours, even in daytime.`}
+        : stale
+          ? `None in the last run${lastRun ? ` (${clock(lastRun.scored_at)})` : ""}, which is out of date: see the warning above.`
+          : `The feed and the ETA job are running${lastRun ? `; the last run was at ${clock(lastRun.scored_at)}` : ""}. Esbjerg is often quiet for hours, even in daytime.`}
       {earlier.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end", marginTop: 10 }}>
           <label className="field">

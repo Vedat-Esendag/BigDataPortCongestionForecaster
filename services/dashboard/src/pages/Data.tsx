@@ -371,7 +371,7 @@ function CrewBar({ f, label }: { f: CrewFigures; label: string }) {
   ];
   const median = f.median_min === null ? "" : f.median_min < 0 ? `${duration(-f.median_min)} before` : `${duration(f.median_min)} after`;
   return (
-    <div className="compare-row" style={{ gridTemplateColumns: "180px 1fr 190px", alignItems: "center" }}>
+    <div className="compare-row crew-row">
       <span>
         {label} <span className="small">({f.arrivals})</span>
       </span>
