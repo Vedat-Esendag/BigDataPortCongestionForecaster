@@ -5,6 +5,8 @@
     eta_runs_by_port      ((port), scored_at DESC)         one row per scoring run (#78)
     eta_ships_by_run      ((port, scored_at), mmsi)        the ships of one run
     live_positions_by_run ((port, scored_at), mmsi)        the live positions of one run (#81)
+    vessel_profiles       ((port), mmsi)                   one profile per vessel (M2)
+    dashboard_stats       ((name))                         one JSON document per name (M2)
 
 The visits tables, loaded by the Spark job of #21, hold every column of the visits contract, so a
 row reads straight into `Visit`. The forecast tables are written by spark/jobs/score_eta.py: the
@@ -31,13 +33,14 @@ Three things about the Python driver shape this file:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from api.errors import StoreUnavailable, parse_documents
-from api.models import LivePosition, ShipForecast, Visit
+from api.models import LivePosition, RunInfo, ShipForecast, StatDocument, VesselProfile, Visit
 from api.settings import Settings
 from api.stores import RUN_FIELDS, live_positions, ship_forecasts
 
@@ -53,6 +56,16 @@ STAYS_CQL = "SELECT * FROM stays_by_vessel WHERE mmsi = ? AND arrival >= ? AND a
 NEWEST_RUN_CQL = f"SELECT {', '.join(RUN_FIELDS)} FROM eta_runs_by_port WHERE port = ? LIMIT 1"
 RUN_SHIPS_CQL = "SELECT * FROM eta_ships_by_run WHERE port = ? AND scored_at = ?"
 RUN_LIVE_CQL = "SELECT * FROM live_positions_by_run WHERE port = ? AND scored_at = ?"
+RUN_INFO_FIELDS = (
+    "port", "scored_at", "data_until", "ships", "heading_in", "waiting_off_port", "leaving",
+    "model_version", "model_git_sha",
+)  # fmt: skip
+RUNS_CQL = f"SELECT {', '.join(RUN_INFO_FIELDS)} FROM eta_runs_by_port WHERE port = ? LIMIT ?"
+RUN_AT_CQL = (
+    f"SELECT {', '.join(RUN_INFO_FIELDS)} FROM eta_runs_by_port WHERE port = ? AND scored_at = ?"
+)
+PROFILES_CQL = "SELECT * FROM vessel_profiles WHERE port = ?"
+STAT_CQL = "SELECT name, json, updated_at FROM dashboard_stats WHERE name = ?"
 
 # Stand-ins for "no limit" in a range query on a timestamp column.
 EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
@@ -160,19 +173,49 @@ class CassandraStore:
     async def _months(self) -> list[tuple[str, str]]:
         return [(row["port"], row["month"]) for row in await self._query(MONTHS_CQL)]
 
-    async def forecast(self, port: str) -> list[ShipForecast]:
-        runs = await self._query(NEWEST_RUN_CQL, port)
-        if not runs:
-            return []
-        ships = await self._query(RUN_SHIPS_CQL, port, runs[0]["scored_at"])
-        return ship_forecasts(runs[0], ships, store="cassandra")
+    async def _find_run(self, port: str, scored_at: datetime | None) -> dict[str, Any] | None:
+        if scored_at is None:
+            runs = await self._query(NEWEST_RUN_CQL, port)
+        else:
+            runs = await self._query(RUN_AT_CQL, port, scored_at)
+        return runs[0] if runs else None
 
-    async def live(self, port: str) -> list[LivePosition]:
-        runs = await self._query(NEWEST_RUN_CQL, port)
-        if not runs:
+    async def forecast(self, port: str, scored_at: datetime | None = None) -> list[ShipForecast]:
+        run = await self._find_run(port, scored_at)
+        if run is None:
             return []
-        rows = await self._query(RUN_LIVE_CQL, port, runs[0]["scored_at"])
+        ships = await self._query(RUN_SHIPS_CQL, port, run["scored_at"])
+        return ship_forecasts(run, ships, store="cassandra")
+
+    async def live(self, port: str, scored_at: datetime | None = None) -> list[LivePosition]:
+        run = await self._find_run(port, scored_at)
+        if run is None:
+            return []
+        rows = await self._query(RUN_LIVE_CQL, port, run["scored_at"])
         return live_positions(rows, store="cassandra")
+
+    async def runs(self, port: str, limit: int) -> list[RunInfo]:
+        return parse_documents(RunInfo, await self._query(RUNS_CQL, port, limit), "cassandra")
+
+    async def run_at(self, port: str, scored_at: datetime) -> RunInfo | None:
+        rows = parse_documents(RunInfo, await self._query(RUN_AT_CQL, port, scored_at), "cassandra")
+        return rows[0] if rows else None
+
+    async def run_ships(self, port: str, scored_ats: list[datetime]) -> list[dict[str, Any]]:
+        parts = await asyncio.gather(*(self._query(RUN_SHIPS_CQL, port, t) for t in scored_ats))
+        return [row for part in parts for row in part]
+
+    async def profiles(self, port: str) -> list[VesselProfile]:
+        return parse_documents(VesselProfile, await self._query(PROFILES_CQL, port), "cassandra")
+
+    async def stat(self, name: str) -> StatDocument | None:
+        rows = await self._query(STAT_CQL, name)
+        if not rows:
+            return None
+        row = rows[0]
+        return StatDocument(
+            name=row["name"], updated_at=row["updated_at"], data=json.loads(row["json"])
+        )
 
 
 def _month_overlaps(month: str, start: datetime | None, end: datetime | None) -> bool:
