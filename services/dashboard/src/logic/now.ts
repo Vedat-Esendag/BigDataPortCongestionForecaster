@@ -1,0 +1,146 @@
+// The rules of the Now page, as pure functions (now.test.ts).
+
+import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
+import { dateKey, hour, weekday } from "../time.ts";
+
+// The feed or the ETA job counts as stale when its newest time is older than this.
+export const STALE_MIN = 30;
+
+export interface Freshness {
+  newestPosition: string | null;
+  lastRun: string | null;
+  positionsStale: boolean;
+  runStale: boolean;
+  stale: boolean;
+  // Minutes since the older of the two stale times, for the banner
+  staleSinceMin: number | null;
+}
+
+const maxIso = (values: string[]) =>
+  values.reduce<string | null>((m, v) => (m === null || v > m ? v : m), null);
+
+export function freshness(live: LiveVessel[], runs: RunInfo[], now: number): Freshness {
+  const newestPosition = maxIso(live.map((r) => r.position_ts));
+  const lastRun = runs.length ? maxIso(runs.map((r) => r.scored_at)) : null;
+  const age = (iso: string | null) => (iso === null ? null : (now - Date.parse(iso)) / 60_000);
+  const posAge = age(newestPosition);
+  const runAge = age(lastRun);
+  const positionsStale = posAge === null || posAge > STALE_MIN;
+  const runStale = runAge === null || runAge > STALE_MIN;
+  const ages = [positionsStale ? posAge : null, runStale ? runAge : null].filter(
+    (a): a is number => a !== null,
+  );
+  return {
+    newestPosition,
+    lastRun,
+    positionsStale,
+    runStale,
+    stale: positionsStale || runStale,
+    staleSinceMin: ages.length ? Math.max(...ages) : null,
+  };
+}
+
+export interface EtaView {
+  // The range text next to our ETA, or null when none is shown
+  range: string | null;
+  // One line on where the ETA comes from and how far to trust it
+  note: string;
+  // The crew's ETA is not after the run time: shown greyed as already passed
+  crewPassed: boolean | null;
+}
+
+export function etaView(f: ForecastVessel, liveShare: { inside: number; n: number } | null): EtaView {
+  const crewPassed = f.crew_eta === null ? null : Date.parse(f.crew_eta) <= Date.parse(f.scored_at);
+  if (f.method === "model") {
+    return { range: null, note: "From the model. No live accuracy yet: the model has not answered live before.", crewPassed };
+  }
+  if (f.range_min === null) {
+    return { range: null, note: "From distance and speed. No range: more than 2 hours out, too few such approaches to measure.", crewPassed };
+  }
+  const held = liveShare && liveShare.n > 0
+    ? `, held ${Math.round((100 * liveShare.inside) / liveShare.n)} % of the time live (${liveShare.inside} of ${liveShare.n})`
+    : "";
+  return { range: `±${f.range_min} min`, note: `From distance and speed${held}.`, crewPassed };
+}
+
+export interface LiveFilter {
+  q: string;
+  status: Status | "all";
+  group: string | "all";
+  merchantOnly: boolean;
+}
+
+export function matchesFilter(v: LiveVessel, f: LiveFilter): boolean {
+  const q = f.q.trim().toLowerCase();
+  return (
+    (f.status === "all" || v.status === f.status) &&
+    (f.group === "all" || v.group === f.group) &&
+    (!f.merchantOnly || v.merchant) &&
+    (!q || (v.name ?? "").toLowerCase().includes(q) || String(v.mmsi).includes(q))
+  );
+}
+
+// Vessels moving first (heading in, waiting, leaving), then in port; merchant first, by name.
+export function listOrder(a: LiveVessel, b: LiveVessel): number {
+  const rank: Record<string, number> = { heading_in: 0, waiting_off_port: 1, leaving: 2, in_port: 3 };
+  return (
+    rank[a.status] - rank[b.status] ||
+    Number(b.merchant) - Number(a.merchant) ||
+    (a.name ?? "~").localeCompare(b.name ?? "~") ||
+    a.mmsi - b.mmsi
+  );
+}
+
+export function countBy<T>(rows: T[], key: (r: T) => string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of rows) out[key(r)] = (out[key(r)] ?? 0) + 1;
+  return out;
+}
+
+export interface HourlyArrivals {
+  weekday: number;
+  // How many such weekdays the history covers
+  days: number;
+  // Average arrivals per hour of the day (Danish time)
+  perHour: number[];
+  perDay: number;
+}
+
+// Average arrivals per hour on `day` (0 Monday), over every such weekday from the first to the
+// last known arrival. Known arrivals only (visits.known_arrival).
+export function arrivalsByHour(visits: Visit[], day: number): HourlyArrivals {
+  const known = visits.filter((v) => v.known_arrival);
+  const counts = new Array(24).fill(0);
+  if (!known.length) return { weekday: day, days: 0, perHour: counts, perDay: 0 };
+  for (const v of known) if (weekday(v.arrival) === day) counts[hour(v.arrival)] += 1;
+  const first = dateKey(known[0].arrival);
+  const last = dateKey(known[known.length - 1].arrival);
+  let days = 0;
+  for (let t = Date.parse(first + "T12:00:00Z"); t <= Date.parse(last + "T12:00:00Z"); t += 86_400_000) {
+    if (weekday(t) === day) days += 1;
+  }
+  const perHour = counts.map((c) => (days ? c / days : 0));
+  return { weekday: day, days, perHour, perDay: perHour.reduce((a, b) => a + b, 0) };
+}
+
+// Where a vessel will be in `minutes` at its speed and course (a straight line), for the map's
+// heading line. Null when it is not moving or has no course.
+export function aheadPoint(
+  lat: number,
+  lon: number,
+  sogKn: number | null,
+  cogDeg: number | null,
+  minutes = 10,
+): [number, number] | null {
+  if (sogKn === null || cogDeg === null || sogKn < 0.5) return null;
+  const nm = (sogKn * minutes) / 60;
+  const rad = (cogDeg * Math.PI) / 180;
+  const dLat = (nm * Math.cos(rad)) / 60;
+  const dLon = (nm * Math.sin(rad)) / (60 * Math.cos((lat * Math.PI) / 180));
+  return [lon + dLon, lat + dLat];
+}
+
+// Earlier runs worth replaying: those that had vessels heading in, newest first.
+export function replayRuns(runs: RunInfo[]): RunInfo[] {
+  return runs.filter((r) => r.heading_in > 0).sort((a, b) => b.scored_at.localeCompare(a.scored_at));
+}
