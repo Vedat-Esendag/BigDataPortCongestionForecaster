@@ -1,111 +1,205 @@
-// npm run test:browser uses an installed Chrome and a private mock server.
+// Browser check of the dashboard: every page at 1440, 768 and 375 px, the Now page's states
+// (fresh, stale, nobody heading in, replay, API down, no data) and a keyboard walk, with
+// screenshots. Uses an installed Chrome (playwright-core).
+//
+// Run against the dev server with the API in fixture mode (docs/dashboard.md):
+//   BASE=http://localhost:5173 SCREENS=/tmp/screens npm run test:browser
+// The fixture data was recorded 14 to 16 Dec 2026, so `?now=` sets the page's clock (dev only).
 import assert from "node:assert/strict";
-import { test, before, after } from "node:test";
+import { mkdirSync } from "node:fs";
+import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
-import { createServer } from "vite";
-import ports from "./mock/ports.json" with { type: "json" };
-import visits from "./mock/visits.json" with { type: "json" };
 
-let server, origin;
+const BASE = process.env.BASE ?? "http://localhost:5173";
+const OUT = process.env.SCREENS ?? "screens";
+const FRESH = "2026-12-16T00:20:00Z"; // 5 minutes after the newest fixture run
+const STALE = "2026-12-16T01:20:00Z"; // an hour after it
+const WIDTHS = [1440, 768, 375];
+const PAGES = ["now", "history", "vessels", "data"];
+
+let browser;
 before(async () => {
-  server = await createServer({
-    mode: "mock", cacheDir: "node_modules/.vite-browser",
-    server: { host: "127.0.0.1", port: 5198, hmr: false },
-  });
-  await server.listen();
-  origin = server.resolvedUrls.local[0];
+  mkdirSync(OUT, { recursive: true });
+  browser = await chromium.launch({ channel: "chrome" });
 });
-after(async () => server?.close());
+after(async () => browser?.close());
 
-test("mock counts departures independently, with an exclusive end", async () => {
-  const path = "api/movements?from=2026-10-02T00:00:00Z&to=2026-10-03T00:00:00Z";
-  const rows = await (await fetch(origin + path)).json();
-  assert.deepEqual(rows, [{
-    bucket: "2026-10-02",
-    arrivals: { complete: 2, incomplete: 0, ambiguous: 1 },
-    departures: { complete: 4, incomplete: 0, ambiguous: 1 },
-  }]);
-});
-
-test("port, vessel, delayed filters, map status and minute refresh", async (t) => {
-  const browser = await chromium.launch({ channel: "chrome" });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(8000);
+async function open(path, { width = 1440, now = FRESH, routes } = {}) {
+  const page = await browser.newPage({ viewport: { width, height: width < 768 ? 800 : 1000 } });
+  page.setDefaultTimeout(15_000);
   const errors = [];
-  page.on("pageerror", e => errors.push(e.message));
-  await page.clock.install();
-  await page.route("https://tiles.openfreemap.org/**", r =>
-    r.fulfill({ json: { version: 8, sources: {}, layers: [] } }));
-  const ship = visits.find(v => v.large);
-  const other = { ...ship, port: "second", name: "SECOND PORT" };
-  let mode = "old", updated = false, movementReads = 0;
-  let release;
-  const delayed = new Promise(resolve => { release = resolve; });
-  await page.route("**/api/**", async r => {
-    const { pathname, searchParams: q } = new URL(r.request().url());
-    const second = q.get("port") === "second";
-    if (pathname === "/api/ports")
-      return r.fulfill({ json: [ports[0], { ...ports[0], id: "second", name: "Second" }] });
-    if (pathname === "/api/live") {
-      if (mode === "offline") return r.fulfill({ status: 503 });
-      return r.fulfill({ json: mode === "old"
-        ? [{ position_ts: "2000-01-01T00:00:00Z", lat: 55, lon: 8 }] : [] });
+  page.on("pageerror", (e) => errors.push(e.message));
+  if (routes) await routes(page);
+  await page.goto(`${BASE}/?now=${now}#/${path}`);
+  return { page, errors };
+}
+
+async function settle(page) {
+  await page.waitForLoadState("networkidle").catch(() => {});
+  await page.waitForTimeout(1500);
+}
+
+for (const width of WIDTHS) {
+  test(`every page at ${width} px, with no page errors and no horizontal scroll`, async () => {
+    for (const path of PAGES) {
+      const { page, errors } = await open(path, { width });
+      await settle(page);
+      await page.screenshot({ path: `${OUT}/${path}-${width}.png`, fullPage: true });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 1, `${path} at ${width}: ${overflow} px wider than the window`);
+      assert.deepEqual(errors, [], `${path} at ${width}`);
+      await page.close();
     }
-    if (pathname === "/api/movements" && second) {
-      movementReads++;
-      return r.fulfill({ json: [] });
-    }
-    if (pathname === "/api/visits") {
-      if (!second) return r.fulfill({ json: [ship] });
-      if (!q.has("large")) {
-        await delayed;
-        return r.fulfill({ json: [{ ...other, name: "LATE RESULT" }] });
-      }
-      return r.fulfill({ json: [{ ...other, name: updated ? "UPDATED" : other.name }] });
-    }
-    if (pathname.endsWith("/stays")) {
-      if (pathname.includes("999999999")) return r.fulfill({ status: 503 });
-      return r.fulfill({ json: [ship, other] });
-    }
-    return r.continue();
   });
-  await page.goto(origin);
-  const table = page.locator("section[aria-labelledby=stays-heading]");
-  const input = page.getByRole("searchbox");
-  await page.getByText(/1 vessel position hidden/).waitFor();
-  await table.getByText(ship.name).waitFor();
-  await page.locator("header select").selectOption("second");
-  await table.getByText(other.name).waitFor();
-  await page.getByText("No movements in this period.").waitFor();
-  assert.ok(movementReads > 0);
-  await input.fill(String(ship.mmsi));
-  await table.getByText(other.name).waitFor();
-  assert.equal(await table.getByText(ship.name).count(), 0);
-  await input.fill("999999999");
-  await table.getByText("Stays unavailable.").waitFor();
-  assert.equal(await table.getByText(other.name).count(), 0);
-  await input.fill("");
-  await table.getByText(other.name).waitFor();
-  const checkbox = page.getByRole("checkbox");
-  const pending = page.waitForRequest(r => r.url().endsWith("/visits?port=second"));
-  await checkbox.uncheck();
-  await pending;
-  const cancelled = page.waitForEvent("requestfailed", r => r.url().endsWith("/visits?port=second"));
-  await checkbox.check();
-  await cancelled;
-  await table.getByText(other.name).waitFor();
-  release();
-  mode = "offline";
-  updated = true;
-  const reads = movementReads;
-  await page.clock.fastForward(61_000);
-  await table.getByText("UPDATED").waitFor();
-  await page.getByText(/Live positions unavailable/).waitFor();
-  assert.ok(movementReads > reads);
-  mode = "empty";
-  await page.clock.fastForward(61_000);
-  await page.getByText(/No vessel positions reported/).waitFor();
-  assert.equal(await table.getByText("LATE RESULT").count(), 0);
+}
+
+test("Now: nobody heading in, then a replay labelled as not live", async () => {
+  const { page, errors } = await open("now");
+  await page.getByText("No vessels heading in").waitFor();
+  await page.getByRole("button", { name: "Show an earlier run" }).click();
+  await page.getByText(/Replay of .*, not live\./).waitFor();
+  await page.getByText("Our ETA").first().waitFor();
+  await settle(page);
+  await page.screenshot({ path: `${OUT}/now-replay-1440.png`, fullPage: true });
+  await page.getByRole("button", { name: "Back to live" }).click();
+  await page.getByText("No vessels heading in").waitFor();
   assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("Now: stale feed banner when positions and runs are an hour old", async () => {
+  const { page } = await open("now", { now: STALE });
+  const banner = page.getByRole("alert").filter({ hasText: "No new positions since" });
+  await banner.waitFor();
+  assert.match(await banner.innerText(), /ETAs are paused/);
+  await settle(page);
+  await page.screenshot({ path: `${OUT}/now-stale-1440.png`, fullPage: true });
+  await page.close();
+});
+
+test("Now and History: API down says what failed and offers a retry", async () => {
+  for (const path of ["now", "history"]) {
+    const { page } = await open(path, {
+      routes: (p) => p.route("**/api/**", (r) => r.fulfill({ status: 503, json: { detail: "cassandra is unavailable, try again shortly", store: "cassandra" } })),
+    });
+    await page.getByText(/database is unavailable/).first().waitFor();
+    assert.ok(await page.getByRole("button", { name: "Try again" }).first().isVisible());
+    await page.screenshot({ path: `${OUT}/${path}-api-down-1440.png`, fullPage: true });
+    await page.close();
+  }
+});
+
+test("Now: in a stale state the last run's ETAs are shown as paused, with their run time", async () => {
+  // The newest fixture run has nobody heading in: serve the 23:00 UTC run (ARCTIC OCEAN heading in) as
+  // the newest, an hour and twenty minutes before the page's clock
+  const older = await (await fetch(`${BASE}/api/forecast?run=2026-12-15T23:00:00Z`)).json();
+  const { page } = await open("now", {
+    now: STALE,
+    routes: (p) => p.route(/\/api\/forecast$/, (r) => r.fulfill({ json: older })),
+  });
+  await page.getByText(/These ETAs are from the run at .*out of date/).waitFor();
+  await page.getByText(/Our ETA from the 00:00 run, paused/).waitFor();
+  assert.equal(await page.locator(".vessel-row .right.in").count(), 0, "no live-looking ETA in the list");
+  await page.screenshot({ path: `${OUT}/now-stale-paused-1440.png`, fullPage: true });
+  await page.close();
+});
+
+test("Now: runs that fail to load are not reported as no runs", async () => {
+  const { page } = await open("now", {
+    routes: (p) => p.route(/\/api\/forecast\/runs/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
+  });
+  await page.getByText(/The list of ETA runs could not be loaded/).waitFor();
+  assert.equal(await page.getByText("No ETA run is stored.").count(), 0);
+  await page.close();
+});
+
+test("Now: no runs and no vessels yet", async () => {
+  const { page } = await open("now", {
+    routes: async (p) => {
+      await p.route(/\/api\/(live|forecast)(\?.*)?$/, (r) => r.fulfill({ json: [] }));
+      await p.route(/\/api\/forecast\/runs/, (r) => r.fulfill({ json: [] }));
+    },
+  });
+  await page.getByText("No ETA run is stored.").waitFor();
+  await page.getByText("No vessel was in the port box in this run.").waitFor();
+  await page.screenshot({ path: `${OUT}/now-empty-1440.png`, fullPage: true });
+  await page.close();
+});
+
+test("Now: the keyboard reaches the list, the map, the layers and the panel, with a visible focus", async () => {
+  const { page } = await open("now");
+  await settle(page);
+  const seen = new Set();
+  const noOutline = [];
+  for (let i = 0; i < 100; i += 1) {
+    await page.keyboard.press("Tab");
+    const info = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return null; // Tab went round past the last element
+      const s = getComputedStyle(el);
+      return {
+        label: el.getAttribute("aria-label") || el.labels?.[0]?.textContent?.trim().slice(0, 40) || el.textContent?.trim().slice(0, 40) || el.tagName,
+        outline: s.outlineStyle !== "none" && s.outlineWidth !== "0px",
+      };
+    });
+    if (!info) continue;
+    seen.add(info.label);
+    if (!info.outline) noOutline.push(info.label);
+  }
+  for (const want of ["Skip to the page", "Now", "History", "Find a vessel", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
+    assert.ok([...seen].some((s) => s.startsWith(want)), `Tab did not reach ${want}; reached: ${[...seen].slice(0, 12).join(" / ")}`);
+  }
+  assert.deepEqual(noOutline, [], "every focused element shows an outline");
+  // a vessel by keyboard: focus the first list row, Enter selects, then open the panel
+  await page.locator(".vessel-row").first().focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Open vessel" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Close vessel details");
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.close();
+});
+
+test("History opens on the busiest day, also after a group change", async () => {
+  const { page } = await open("history");
+  const busiest = page.getByRole("button", { name: /Busiest day/ });
+  await busiest.waitFor();
+  const dayText = (await busiest.locator(".big").innerText()).trim();
+  assert.equal((await page.locator(".details h2").innerText()).trim(), dayText);
+  assert.equal(await busiest.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "All vessels" }).click();
+  const after = (await busiest.locator(".big").innerText()).trim();
+  assert.equal((await page.locator(".details h2").innerText()).trim(), after);
+  await page.close();
+});
+
+test("Data: the vessels reclassified by hand are counted and listed", async () => {
+  const { page } = await open("data");
+  await page.getByText("9 vessels were reclassified by hand").waitFor();
+  assert.equal(await page.getByRole("cell", { name: /Esvagt standby and rescue vessel/ }).count(), 2);
+  await page.close();
+});
+
+test("History: a day opens who was in port; the vessel panel opens from it", async () => {
+  const { page, errors } = await open("history");
+  const row = page.locator(".tl-row").first();
+  await row.waitFor();
+  await row.click();
+  await page.getByRole("dialog").waitFor();
+  await settle(page);
+  await page.screenshot({ path: `${OUT}/history-day-panel-1440.png`, fullPage: false });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("Vessels: by group view and a search", async () => {
+  const { page } = await open("vessels");
+  await page.getByLabel("Find a vessel").fill("ark dania");
+  await page.getByText("1 vessel, showing 1").waitFor();
+  await page.getByRole("button", { name: "By group" }).click();
+  await page.locator(".tile").first().waitFor();
+  await page.screenshot({ path: `${OUT}/vessels-by-group-1440.png`, fullPage: true });
+  await page.close();
 });

@@ -1,0 +1,117 @@
+# spark/jobs/build_dashboard_stats.py once a day (M2): the figures of the dashboard's "Data and
+# accuracy" page (eta_test, crew_eta, eta_live, pipeline, quality) into dashboard_stats.
+#
+# 01:20 UTC: after vessel-profiles (its quality figures read vessel_profiles). --model is the same
+# folder as score-eta's (../scheduled/cronjob-score-eta.yaml); change both together. Kafka is
+# only asked for its offsets (no consumer group commits). A failed document keeps yesterday's.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dashboard-stats
+  labels:
+    scheduled: dashboard-stats
+spec:
+  schedule: "20 1 * * *"
+  timeZone: Etc/UTC
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        scheduled: dashboard-stats
+    spec:
+      backoffLimit: 0 # the next day's run is the retry
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            scheduled: dashboard-stats
+            spark-job: dashboard-stats-cron
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+          enableServiceLinks: false # else the cassandra Service sets CASSANDRA_PORT=tcp://<ip>:9042
+          securityContext: # the image says USER spark by name; Kubernetes needs the number
+            runAsNonRoot: true
+            runAsUser: 185
+            runAsGroup: 185
+          containers:
+            - name: build
+              image: spark-jobs
+              command: [/opt/spark/bin/spark-submit]
+              args:
+                - --master
+                - local[2]
+                - --deploy-mode
+                - client # spark-defaults.conf says cluster
+                - --name
+                - dashboard-stats-cron
+                - --driver-memory
+                - 2g
+                - --conf
+                - spark.ui.enabled=false
+                - --py-files
+                - /opt/app/spark/dist/common.zip
+                - /opt/app/spark/jobs/build_dashboard_stats.py
+                - --model
+                - $(HDFS_URI)/models/eta-vedat/v=20261212T045908Z
+              env:
+                - name: PYTHONPATH
+                  value: /opt/app:/opt/app/spark
+                - name: HDFS_URI # lake_path() reads it, and the --model above
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: HDFS_URI
+                - name: KAFKA_BOOTSTRAP_SERVERS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: KAFKA_BOOTSTRAP_SERVERS
+                - name: CASSANDRA_CONTACT_POINTS
+                  value: cassandra
+                - name: CASSANDRA_PORT
+                  value: "9042"
+                - name: CASSANDRA_KEYSPACE
+                  value: portcongestion
+                - name: SPARK_CONF_DIR # HDFS replication 1 and the session time zone
+                  value: /opt/spark/conf-school
+                - name: SPARK_LOCAL_DIRS # Spark's temp and shuffle files go to the scratch volume
+                  value: /spark-local
+                - name: TMPDIR
+                  value: /spark-local
+                - name: JAVA_TOOL_OPTIONS
+                  value: -Djava.io.tmpdir=/spark-local -Duser.timezone=UTC
+              volumeMounts:
+                - name: spark-conf
+                  mountPath: /opt/spark/conf-school
+                  readOnly: true
+                - name: spark-local
+                  mountPath: /spark-local
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 3Gi
+                limits:
+                  cpu: "2"
+                  memory: 3Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: spark-conf
+              configMap:
+                name: spark-school-conf
+            - name: spark-local # scratch on the /data disk (#22), removed with the pod
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: hostpath-custom
+                    resources:
+                      requests:
+                        storage: 5Gi

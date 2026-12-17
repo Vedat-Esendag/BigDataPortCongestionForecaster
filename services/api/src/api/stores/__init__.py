@@ -15,7 +15,16 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from api.errors import parse_documents
-from api.models import FORECAST_STATUSES, LIVE_STATUSES, LivePosition, ShipForecast, Visit
+from api.models import (
+    FORECAST_STATUSES,
+    LIVE_STATUSES,
+    LivePosition,
+    RunInfo,
+    ShipForecast,
+    StatDocument,
+    VesselProfile,
+    Visit,
+)
 from api.settings import Settings
 
 # The run's columns that each ship of /forecast carries (eta_runs_by_port).
@@ -42,12 +51,34 @@ class VisitStore(Protocol):
         """One vessel's visits, any port, with an arrival in the range, newest first."""
         ...
 
-    async def forecast(self, port: str) -> list[ShipForecast]:
-        """The ships of `port`'s newest scoring run (#78), coming in first. Empty if none yet."""
+    async def forecast(self, port: str, scored_at: datetime | None = None) -> list[ShipForecast]:
+        """The ships of `port`'s newest scoring run (#78), or of the run at `scored_at`, coming
+        in first. Empty if there is no such run."""
         ...
 
-    async def live(self, port: str) -> list[LivePosition]:
-        """The live positions of `port`'s newest scoring run (#81). Empty if none yet."""
+    async def live(self, port: str, scored_at: datetime | None = None) -> list[LivePosition]:
+        """The live positions of `port`'s newest scoring run (#81), or of the run at
+        `scored_at`. Empty if there is no such run."""
+        ...
+
+    async def runs(self, port: str, limit: int) -> list[RunInfo]:
+        """`port`'s newest `limit` scoring runs, newest first (eta_runs_by_port)."""
+        ...
+
+    async def run_at(self, port: str, scored_at: datetime) -> RunInfo | None:
+        """The run of `port` at `scored_at`, or None."""
+        ...
+
+    async def run_ships(self, port: str, scored_ats: list[datetime]) -> list[dict[str, Any]]:
+        """The rows of eta_ships_by_run of these runs (one partition read per run)."""
+        ...
+
+    async def profiles(self, port: str) -> list[VesselProfile]:
+        """Every vessel profile of `port` (vessel_profiles, one partition)."""
+        ...
+
+    async def stat(self, name: str) -> StatDocument | None:
+        """One document of dashboard_stats, or None if the job has not written it yet."""
         ...
 
 
@@ -55,7 +86,9 @@ def create_store(settings: Settings) -> VisitStore:
     if settings.visits_source == "fixture":
         from api.stores.fixture import FixtureStore
 
-        return FixtureStore(settings.visits_fixture, settings.forecast_fixture)
+        return FixtureStore(
+            settings.visits_fixture, settings.forecast_fixture, settings.dashboard_fixture
+        )
     from api.stores.cassandra import CassandraStore
 
     return CassandraStore(settings)

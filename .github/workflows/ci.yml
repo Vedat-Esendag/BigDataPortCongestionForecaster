@@ -86,6 +86,7 @@ jobs:
             infra/k8s/spark/school/one-off \
             infra/k8s/spark/school/scheduled \
             infra/k8s/spark/school/maintenance \
+            infra/k8s/spark/school/dashboard \
             infra/k8s/spark/rehearsal; do
             if out="$(kubectl kustomize "$folder" 2>&1)"; then
               echo "OK     $folder ($(grep -c '^kind:' <<<"$out") objects)"

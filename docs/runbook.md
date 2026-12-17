@@ -493,6 +493,35 @@ load writes every visit over its old row and then deletes the ones the lake no l
 `/visits` keeps answering while it runs. Start the Spark steps only with 2 GiB free on the
 node's root disk (the disk rule above).
 
+### The dashboard's daily jobs (M2)
+
+Two CronJobs in `infra/k8s/spark/school/dashboard/`, each Spark in local mode in its own pod, with
+scratch on the /data disk:
+
+| CronJob | When (UTC) | Writes | Reads |
+|---|---|---|---|
+| `vessel-profiles` | 00:40 | Cassandra `vessel_profiles` | standardized `source=dma` (static columns), raw `ais_static` after the last DMA day |
+| `dashboard-stats` | 01:20 | Cassandra `dashboard_stats` (eta_test, crew_eta, eta_live, pipeline, quality) | the model folder score-eta uses, `eta_training_history_wx`, the ETA run tables, Kafka offsets, HDFS sizes |
+
+They have their own `spark-jobs` image pin (`kustomization.yaml` there), so moving them to a new
+build never restarts the recorders, score-eta or refresh-visits. The tables come from
+`cassandra/schema.cql` (`CREATE TABLE IF NOT EXISTS`, through the cassandra-init Job). Apply,
+then run each once by hand and check its rows:
+
+```bash
+kubectl apply -k infra/k8s/spark/school/dashboard
+kubectl create job --from=cronjob/vessel-profiles vessel-profiles-first
+kubectl logs -f job/vessel-profiles-first
+kubectl create job --from=cronjob/dashboard-stats dashboard-stats-first
+kubectl logs -f job/dashboard-stats-first
+```
+
+The profiles log ends with `wrote N rows`. The stats log has one `wrote` line per document; a
+document that fails keeps yesterday's and the job exits 1. To stop them: `kubectl patch cronjob
+vessel-profiles -p '{"spec":{"suspend":true}}'` (same for dashboard-stats); to remove them:
+`kubectl delete -k infra/k8s/spark/school/dashboard`. The two tables are read only by the API;
+an API without them serves every row with the group rule applied and `profiled` false.
+
 ## 11. Open the dashboard: `kubectl port-forward`
 
 ```bash
@@ -513,9 +542,9 @@ On 3 Dec at 19:42: `{"store":"cassandra","ready":true}`, `2232`, `668` and `473`
 `/visits` must equal its `visits_by_port_month` count from step 10 (#26).
 
 **The map tiles come from the internet.** The browser loads them from OpenFreeMap
-(`https://tiles.openfreemap.org`, `services/dashboard/src/components/PortMap.tsx:15`), not
-through the port-forward, so the demo browser needs a connection. The chart and the table come
-from the API.
+(`https://tiles.openfreemap.org`, `services/dashboard/src/components/HarbourMap.tsx`), not
+through the port-forward, so the demo browser needs a connection. Everything else comes from
+the API.
 
 What it looks like: [dashboard.md](dashboard.md).
 
