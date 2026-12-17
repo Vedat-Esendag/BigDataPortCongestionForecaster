@@ -293,4 +293,5 @@ export interface QualityStats {
   by_group: Record<string, number>;
   by_source: Record<string, number>;
   sar_aircraft: number;
+  classified_by_hand?: Array<{ mmsi: number; name: string; group: string; reason: string }>;
 }

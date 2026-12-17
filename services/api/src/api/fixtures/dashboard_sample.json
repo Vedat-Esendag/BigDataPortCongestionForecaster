@@ -267,8 +267,8 @@
    "flag_mid": "220",
    "first_seen": "2026-08-05T09:27:56Z",
    "last_seen": "2026-12-07T23:58:50Z",
-   "vessel_group": "merchant",
-   "merchant": true,
+   "vessel_group": "rescue_standby",
+   "merchant": false,
    "sources": "dma",
    "updated_at": "2026-12-16T16:35:00Z"
   },
@@ -780,8 +780,8 @@
    "flag_mid": "219",
    "first_seen": "2026-08-26T22:22:09Z",
    "last_seen": "2026-12-07T23:59:41Z",
-   "vessel_group": "merchant",
-   "merchant": true,
+   "vessel_group": "offshore_service",
+   "merchant": false,
    "sources": "dma",
    "updated_at": "2026-12-16T16:35:00Z"
   },
@@ -1146,8 +1146,8 @@
    "flag_mid": "258",
    "first_seen": "2026-11-19T05:58:50Z",
    "last_seen": "2026-12-07T23:59:02Z",
-   "vessel_group": "merchant",
-   "merchant": true,
+   "vessel_group": "offshore_service",
+   "merchant": false,
    "sources": "dma",
    "updated_at": "2026-12-16T16:35:00Z"
   },
@@ -1230,8 +1230,8 @@
    "flag_mid": "219",
    "first_seen": "2026-08-01T00:00:02Z",
    "last_seen": "2026-12-07T23:59:53Z",
-   "vessel_group": "merchant",
-   "merchant": true,
+   "vessel_group": "passenger",
+   "merchant": false,
    "sources": "dma",
    "updated_at": "2026-12-16T16:35:00Z"
   },
@@ -1359,8 +1359,8 @@
    "flag_mid": "219",
    "first_seen": "2026-08-01T00:00:05Z",
    "last_seen": "2026-12-07T23:59:56Z",
-   "vessel_group": "merchant",
-   "merchant": true,
+   "vessel_group": "passenger",
+   "merchant": false,
    "sources": "dma",
    "updated_at": "2026-12-16T16:35:00Z"
   },
@@ -4086,53 +4086,53 @@
     "by_merchant": [
      {
       "key": "other",
-      "arrivals": 961,
-      "median_min": -66.93333333333334,
+      "arrivals": 998,
+      "median_min": -66.94166666666666,
       "p25_min": -165.88333333333333,
-      "p75_min": 46.06666666666667,
-      "within_1h": 238,
-      "before_over_1h": 498,
-      "after_over_1h": 225,
-      "within_1h_pct": 24.8,
-      "crew_eta_already_past": 285
+      "p75_min": 44.016666666666666,
+      "within_1h": 250,
+      "before_over_1h": 517,
+      "after_over_1h": 231,
+      "within_1h_pct": 25.1,
+      "crew_eta_already_past": 293
      },
      {
       "key": "merchant",
-      "arrivals": 428,
-      "median_min": -40.95833333333333,
-      "p25_min": -61.983333333333334,
-      "p75_min": 44.083333333333336,
-      "within_1h": 240,
-      "before_over_1h": 115,
-      "after_over_1h": 73,
-      "within_1h_pct": 56.1,
-      "crew_eta_already_past": 170
+      "arrivals": 391,
+      "median_min": -35.96666666666667,
+      "p25_min": -59.983333333333334,
+      "p75_min": 46.0,
+      "within_1h": 228,
+      "before_over_1h": 96,
+      "after_over_1h": 67,
+      "within_1h_pct": 58.3,
+      "crew_eta_already_past": 162
      }
     ],
     "by_group": [
      {
       "key": "offshore_service",
-      "arrivals": 508,
-      "median_min": -62.483333333333334,
-      "p25_min": -133.93333333333334,
+      "arrivals": 511,
+      "median_min": -63.0,
+      "p25_min": -134.95,
       "p75_min": -7.0,
-      "within_1h": 178,
-      "before_over_1h": 258,
-      "after_over_1h": 72,
-      "within_1h_pct": 35.0,
-      "crew_eta_already_past": 112
+      "within_1h": 175,
+      "before_over_1h": 261,
+      "after_over_1h": 75,
+      "within_1h_pct": 34.2,
+      "crew_eta_already_past": 115
      },
      {
       "key": "merchant",
-      "arrivals": 428,
-      "median_min": -40.95833333333333,
-      "p25_min": -61.983333333333334,
-      "p75_min": 44.083333333333336,
-      "within_1h": 240,
-      "before_over_1h": 115,
-      "after_over_1h": 73,
-      "within_1h_pct": 56.1,
-      "crew_eta_already_past": 170
+      "arrivals": 391,
+      "median_min": -35.96666666666667,
+      "p25_min": -59.983333333333334,
+      "p75_min": 46.0,
+      "within_1h": 228,
+      "before_over_1h": 96,
+      "after_over_1h": 67,
+      "within_1h_pct": 58.3,
+      "crew_eta_already_past": 162
      },
      {
       "key": "wind_crew",
@@ -4159,6 +4159,18 @@
       "crew_eta_already_past": 75
      },
      {
+      "key": "rescue_standby",
+      "arrivals": 33,
+      "median_min": -50.983333333333334,
+      "p25_min": -146.86666666666667,
+      "p75_min": -14.883333333333333,
+      "within_1h": 15,
+      "before_over_1h": 15,
+      "after_over_1h": 3,
+      "within_1h_pct": 45.5,
+      "crew_eta_already_past": 5
+     },
+     {
       "key": "fishing",
       "arrivals": 18,
       "median_min": -153235.925,
@@ -4172,14 +4184,14 @@
      },
      {
       "key": "passenger",
-      "arrivals": 14,
+      "arrivals": 15,
       "median_min": -165.88333333333333,
-      "p25_min": -168.86666666666667,
+      "p25_min": -168.88333333333333,
       "p75_min": -159.86666666666667,
       "within_1h": 1,
-      "before_over_1h": 13,
+      "before_over_1h": 14,
       "after_over_1h": 0,
-      "within_1h_pct": 7.1,
+      "within_1h_pct": 6.7,
       "crew_eta_already_past": 1
      },
      {
@@ -4510,19 +4522,75 @@
      "flag": 100.0
     },
     "by_group": {
-     "merchant": 165,
-     "offshore_service": 96,
-     "rescue_standby": 67,
+     "merchant": 156,
+     "offshore_service": 100,
+     "rescue_standby": 69,
      "wind_crew": 28,
      "tugs_pilots": 23,
      "fishing": 16,
      "dredging": 13,
-     "passenger": 3
+     "passenger": 6
     },
     "by_source": {
      "dma": 411
     },
-    "sar_aircraft": 0
+    "sar_aircraft": 0,
+    "classified_by_hand": [
+     {
+      "mmsi": 220600000,
+      "name": "ESVAGT BETA",
+      "group": "rescue_standby",
+      "reason": "Esvagt standby and rescue vessel, typed Cargo"
+     },
+     {
+      "mmsi": 219449000,
+      "name": "ESVAGT SERVER",
+      "group": "rescue_standby",
+      "reason": "Esvagt standby and rescue vessel, typed Cargo"
+     },
+     {
+      "mmsi": 219370000,
+      "name": "WIND ENTERPRISE",
+      "group": "offshore_service",
+      "reason": "Offshore wind work vessel typed Cargo, sails to Butendiek wind farm"
+     },
+     {
+      "mmsi": 219032994,
+      "name": "WIND PEAK",
+      "group": "offshore_service",
+      "reason": "Offshore wind installation vessel typed Cargo"
+     },
+     {
+      "mmsi": 258687000,
+      "name": "ISLAND DILIGENCE",
+      "group": "offshore_service",
+      "reason": "Offshore supply vessel typed Cargo"
+     },
+     {
+      "mmsi": 210369000,
+      "name": "EDT JANE",
+      "group": "offshore_service",
+      "reason": "Offshore work vessel typed Cargo, sails to an oil field"
+     },
+     {
+      "mmsi": 219000604,
+      "name": "M/F FENJA",
+      "group": "passenger",
+      "reason": "Esbjerg to Fanoe ferry, exactly 50 m, not a merchant call"
+     },
+     {
+      "mmsi": 219029233,
+      "name": "GROTTE",
+      "group": "passenger",
+      "reason": "Esbjerg to Fanoe ferry, exactly 50 m, not a merchant call"
+     },
+     {
+      "mmsi": 258032600,
+      "name": "HELGOEY",
+      "group": "passenger",
+      "reason": "Small passenger vessel, exactly 50 m, not a merchant call"
+     }
+    ]
    }
   }
  ]

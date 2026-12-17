@@ -26,7 +26,7 @@ export const GROUP_LABEL: Record<string, string> = {
 
 // What the group means, for tooltips and the legend.
 export const GROUP_NOTE: Record<string, string> = {
-  merchant: "Cargo, tanker or passenger, 50 m or longer",
+  merchant: "Cargo, tanker or passenger, 50 m or longer, apart from a few vessels set by hand",
   offshore_service: "Every other type, and cargo or tanker under 50 m",
   wind_crew: "AIS type HSC: crew boats of the wind farms",
   tugs_pilots: "Tug, pilot, towing and port tender",

@@ -77,10 +77,11 @@ def group_fields(
     profile: VesselProfile | None,
     ship_type: str | None,
     length: float | None,
+    mmsi: int | None = None,
 ) -> dict[str, Any]:
     if profile is not None:
         return {"group": profile.vessel_group, "merchant": profile.merchant, "profiled": True}
-    group = config.group_of(ship_type, length)
+    group = config.group_of(ship_type, length, mmsi)
     return {"group": group, "merchant": group == MERCHANT, "profiled": False}
 
 
@@ -93,7 +94,7 @@ def live_vessels(
         out.append(
             LiveVessel(
                 **row.model_dump(),
-                **group_fields(config, p, row.ship_type, None),
+                **group_fields(config, p, row.ship_type, None, row.mmsi),
                 length=p.length if p else None,
                 width=p.width if p else None,
                 flag=p.flag if p else None,
@@ -112,7 +113,7 @@ def forecast_vessels(
         out.append(
             ForecastVessel(
                 **row.model_dump(),
-                **group_fields(config, p, row.ship_type, None),
+                **group_fields(config, p, row.ship_type, None, row.mmsi),
                 length=p.length if p else None,
                 flag=p.flag if p else None,
                 range_min=(
@@ -135,7 +136,7 @@ def visits_out(
     return [
         VisitOut(
             **v.model_dump(),
-            **group_fields(config, profiles.get(v.mmsi), v.ship_type, v.length),
+            **group_fields(config, profiles.get(v.mmsi), v.ship_type, v.length, v.mmsi),
             known_arrival=known_arrival(v),
         )
         for v in rows
@@ -163,7 +164,7 @@ def summarize_vessel(
         "name": (profile.name if profile and profile.name else None)
         or next((v.name for v in reversed(visits) if v.name), None),
         "ship_type": ship_type,
-        **group_fields(config, profile, ship_type, length),
+        **group_fields(config, profile, ship_type, length, mmsi),
         "length": length,
         "flag": profile.flag if profile else None,
         "imo": profile.imo if profile else None,

@@ -82,7 +82,7 @@ def crew_eta(entries: list[dict]) -> dict:
     """At harbour entry: arrival - crew ETA, per merchant, group, AIS type and month.
 
     entries: one dict per arrival (the snapshot nearest the arrival that had a crew ETA) with
-    arrival, type, length, delay_minutes (= arrival - crew ETA, minutes) and eta_passed.
+    mmsi, arrival, type, length, delay_minutes (= arrival - crew ETA, minutes) and eta_passed.
     Negative: the vessel reached the harbour zone before the crew's ETA.
     """
 
@@ -109,7 +109,7 @@ def crew_eta(entries: list[dict]) -> dict:
         out = [{"key": k, **figures(v)} for k, v in groups.items()]
         return sorted(out, key=lambda x: (-x["arrivals"], x["key"]))
 
-    group = lambda r: G.group_of(r["type"], r["length"])  # noqa: E731
+    group = lambda r: G.group_of(r["type"], r["length"], r.get("mmsi"))  # noqa: E731
     arrivals = [r["arrival"] for r in entries]
     return {
         "source": f"/lake/curated/{CREW_TABLE}",
@@ -132,6 +132,7 @@ def crew_entries(spark: SparkSession, path: str) -> list[dict]:
     nearest = Window.partitionBy("block", "mmsi", "arrival").orderBy("minutes_to_arrival")
     entry = rows.withColumn("_k", F.row_number().over(nearest)).where(F.col("_k") == 1)
     out = entry.select(
+        "mmsi",
         F.unix_micros("arrival").alias("arrival"),
         "type",
         "length",
@@ -221,12 +222,20 @@ def pipeline(
 
 
 def quality(profiles: list[dict]) -> dict:
+    """Profile fill rates and groups, and the vessels classified by hand (config overrides)."""
+    seen = {int(p["mmsi"]) for p in profiles}
+    hand = [
+        {"mmsi": o.mmsi, "name": o.name, "group": o.group, "reason": o.reason}
+        for o in G.OVERRIDE_LIST
+        if o.mmsi in seen
+    ]
     return {
         "profiles": len(profiles),
         "fill_pct": P.fill_rates(profiles),
         "by_group": dict(Counter(p["vessel_group"] for p in profiles).most_common()),
         "by_source": dict(Counter(p["sources"] for p in profiles).most_common()),
         "sar_aircraft": sum(1 for p in profiles if str(p["mmsi"]).startswith("111")),
+        "classified_by_hand": hand,
     }
 
 

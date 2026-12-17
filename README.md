@@ -25,8 +25,9 @@ that normal ([docs/dashboard.md](docs/dashboard.md)).
 - **Vessels:** every vessel that visited, sortable, or as tiles by group.
 - **Data and accuracy:** the pipeline's numbers, the ETA's test accuracy by lead with 95 % ranges,
   the live check of our ETAs, the crew ETA against the real arrival, and data quality.
-- **Merchant** means Cargo, Tanker or Passenger and 50 m long or more (`config/dashboard.yaml`).
-  The API serves each vessel's group; the pages never work it out themselves.
+- **Merchant** means Cargo, Tanker or Passenger and 50 m long or more, apart from 9 standby,
+  offshore and ferry vessels classified by hand (`config/dashboard.yaml`). The API serves each
+  vessel's group; the pages never work it out themselves.
 - **Data quality per visit:** `complete`, `incomplete` (the ship was already inside when the data
   starts, or no exit is seen before it ends) or `ambiguous` (a silence over 6 h inside the harbour,
   or a stay under 10 min). The rules are in [docs/spark-milestones.md](docs/spark-milestones.md)
@@ -48,7 +49,8 @@ backfill. See [school data maintenance](docs/school-data-maintenance.md) for the
 | Rows DMA published for those days | 2,256,552,152 | same |
 | Esbjerg rows | 41,839,985: 31,088,121 kept, 10,751,864 quarantined | same |
 | Visits | 2,232: 1,978 complete, 187 incomplete, 67 ambiguous | [docs/spark-milestones.md](docs/spark-milestones.md), V1 |
-| Merchant calls among them | 668 | V1 and [docs/dashboard.md](docs/dashboard.md) |
+| Large ships among them (the old `large` rule) | 668 | V1 |
+| Merchant vessels on the dashboard (M2 rule, data of 16 Dec, 1 Aug to 8 Dec) | 157 vessels, 425 visits | [docs/dashboard.md](docs/dashboard.md) |
 | Rows in Cassandra | 2,232 in `visits_by_port_month`, 2,232 in `stays_by_vessel` | V1; `cqlsh` on school, 3 Dec 2026 |
 
 ## How it is built

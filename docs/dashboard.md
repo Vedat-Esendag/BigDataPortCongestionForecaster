@@ -12,7 +12,7 @@ only for the panels that float over the map.
 | Page | What it shows | API |
 |---|---|---|
 | Now (home) | MapLibre map of the harbour (OpenFreeMap tiles) with the harbour zone and the Nordby ferry zone, the vessels by group or state, the list with search and filters, the selected vessel, coming in with our ETA, in port by group, arrivals by hour for today's weekday | `/live`, `/forecast`, `/forecast/runs`, `/visits`, `/stats/eta_live`, `/vessels/{mmsi}` |
-| History | Arrivals per day, by weekday and time of day, stay lengths and visits by group, for a period preset and a group; every figure opens the visits behind it, a day opens who was in port | `/visits` |
+| History | Arrivals per day, by weekday and time of day, stay lengths and visits by group, for a period preset and a group; every figure opens the visits behind it, a day opens who was in port (the busiest day when nothing is selected) | `/visits` |
 | Vessels | Every vessel with a visit, as a sortable list or as tiles by group | `/vessels` |
 | Data and accuracy | Pipeline numbers, the ETA's test accuracy by lead, the live check of our ETAs, crew ETA against the real arrival, data quality | `/stats/{name}`, `/visits`, `/openapi.json` |
 
@@ -22,11 +22,20 @@ One vessel side panel opens from any page (`/vessels/{mmsi}`, `/vessels/{mmsi}/s
 Rules the pages follow, each a tested function in `services/dashboard/src/logic/`:
 
 - **Vessel group** comes from the API (`group`, `merchant`), never from the page.
-  Merchant means Cargo, Tanker or Passenger, and 50 m long or more. The rule is in
-  `config/dashboard.yaml`.
+  Merchant means Cargo, Tanker or Passenger, and 50 m long or more. Before that rule, 9 vessels
+  are classified by hand (`vessel_groups.overrides`, each with a reason). Their AIS type and length
+  say merchant, but they are standby, offshore or ferry vessels: ESVAGT BETA, ESVAGT SERVER, WIND
+  ENTERPRISE, WIND PEAK, ISLAND DILIGENCE, EDT JANE, M/F FENJA, GROTTE and HELGOEY. Both the rule
+  and the list are in `config/dashboard.yaml`. The "Data and accuracy" page lists them.
+- **Merchant counts.** On the data of 16 Dec (1 Aug to 8 Dec) they are 157 vessels with 425
+  visits, the same on History and Vessels. The rule alone gave 166 and 474.
 - **Stale feed.** If the newest position or the last ETA run is more than 30 minutes old, a red
-  banner says so. The map then shows the last known positions, and the ETAs are paused.
+  banner says so. The map then shows the last known positions. The last run's ETAs are shown
+  greyed as paused, with the run they are from. If the list of runs cannot be loaded, the page
+  says so instead of guessing.
 - **ETA range.** A distance and speed ETA shows ±`range_min` (13 min, `config/dashboard.yaml`).
+  It held for 50 of the 66 ETAs up to 2 hours out (76 %). Over all 70 ETAs, 4 of them with no
+  range, that is 71 %.
   A model ETA shows no range and says it has no live accuracy yet. An ETA more than 2 hours out
   shows no range either.
 - **Crew ETA.** It is shown greyed as "already passed" when it is not after the run time.

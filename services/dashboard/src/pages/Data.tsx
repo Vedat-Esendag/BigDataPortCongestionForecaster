@@ -476,6 +476,8 @@ const FIELD_LABEL: Record<string, string> = {
 };
 
 function ProfileQuality({ q }: { q: QualityStats }) {
+  const open = useOpenVessel();
+  const hand = q.classified_by_hand ?? [];
   return (
     <>
       <table>
@@ -491,6 +493,36 @@ function ProfileQuality({ q }: { q: QualityStats }) {
       <p className="small" style={{ marginTop: 8 }}>
         Share of the {q.profiles} vessel profiles with each field sent. Small craft often send no IMO number or draught. {q.sar_aircraft ? `${q.sar_aircraft} profiles are search and rescue aircraft (MMSI 111...), counted in rescue and standby.` : ""}
       </p>
+      <h3 style={{ marginTop: 16 }}>Reclassified by hand</h3>
+      <p className="small" style={{ marginTop: 4 }}>
+        {hand.length === 0
+          ? "No vessel is reclassified by hand."
+          : `${hand.length} ${hand.length === 1 ? "vessel was" : "vessels were"} reclassified by hand: their AIS type and length say merchant, but they are not trading ships. Every other vessel's group comes from the rule.`}
+      </p>
+      {hand.length > 0 && (
+        <table style={{ marginTop: 6 }} className="cards-on-phone">
+          <thead>
+            <tr>
+              <th>Vessel</th>
+              <th>Group</th>
+              <th>Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            {hand.map((h) => (
+              <tr key={h.mmsi}>
+                <td className="first">
+                  <button type="button" className="btn link" onClick={() => open(h.mmsi)}>
+                    {h.name}
+                  </button>
+                </td>
+                <td data-label="Group">{groupLabel(h.group)}</td>
+                <td data-label="Why">{h.reason}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }

@@ -79,6 +79,43 @@ def test_the_api_applies_the_same_group_rule_as_spark(ship_type, length, group):
     assert CONFIG.group_of(ship_type, length) == group
 
 
+HAND = {
+    220600000: "rescue_standby",  # ESVAGT BETA
+    219449000: "rescue_standby",  # ESVAGT SERVER
+    219370000: "offshore_service",  # WIND ENTERPRISE
+    219032994: "offshore_service",  # WIND PEAK
+    258687000: "offshore_service",  # ISLAND DILIGENCE
+    210369000: "offshore_service",  # EDT JANE
+    219000604: "passenger",  # M/F FENJA
+    219029233: "passenger",  # GROTTE
+    258032600: "passenger",  # HELGOEY
+}
+
+
+def test_the_api_reads_the_same_nine_vessels_classified_by_hand():
+    # spark/tests/test_vessel_profiles.py holds the same list against the same config file
+    assert CONFIG.overrides == HAND
+    assert CONFIG.group_of("Cargo", 77.0, 220600000) == "rescue_standby"
+    assert CONFIG.group_of("Passenger", 50.0, 219029233) == "passenger"
+    assert CONFIG.group_of("Cargo", 70.0, 258129000) == "merchant"  # HALTBAKK STAR: not listed
+    assert CONFIG.group_of("Cargo", 77.0) == "merchant"
+
+
+def test_the_vessels_classified_by_hand_are_not_merchant_on_live(client, tmp_path):
+    # From their profiles (the profiles job applied the list) ...
+    rows = {r["mmsi"]: r for r in client.get("/live").json()}
+    present = [m for m in HAND if m in rows]
+    assert len(present) == 5  # ESVAGT BETA, WIND PEAK, ISLAND DILIGENCE, M/F FENJA, GROTTE
+    fields = ("group", "merchant", "profiled")
+    for m in present:
+        assert tuple(rows[m][f] for f in fields) == (HAND[m], False, True)
+    # ... and without profiles, from the same list in the config
+    with _client(tmp_path, {"vessel_profiles": [], "dashboard_stats": []}) as bare:
+        rows = {r["mmsi"]: r for r in bare.get("/live").json()}
+    for m in present:
+        assert tuple(rows[m][f] for f in fields) == (HAND[m], False, False)
+
+
 def test_the_range_is_13_minutes_for_distance_speed_up_to_120():
     assert CONFIG.range_min("distance_speed", 120.0) == 13.0
     assert CONFIG.range_min("distance_speed", 121.0) is None

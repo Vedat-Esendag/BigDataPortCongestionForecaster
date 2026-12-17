@@ -210,6 +210,25 @@ def test_eta_test_keeps_the_bands_and_names_the_model():
     assert out["bands"][0]["band"] == "0-30 min" and out["test"]["ships"] == 79
 
 
+def test_crew_eta_groups_use_the_overrides():
+    esvagt = entry(-20.0) | {"mmsi": "220600000"}  # ESVAGT BETA, typed Cargo, 77 m
+    out = job.crew_eta([esvagt, entry(-30.0) | {"mmsi": "219596000"}])
+    assert {g["key"]: g["arrivals"] for g in out["by_merchant"]} == {"merchant": 1, "other": 1}
+    assert {g["key"] for g in out["by_group"]} == {"merchant", "rescue_standby"}
+
+
+def test_quality_lists_the_vessels_classified_by_hand_that_have_a_profile():
+    profiles = [
+        {"mmsi": 220600000, "vessel_group": "rescue_standby", "sources": "dma", "flag": "Denmark"},
+        {"mmsi": 219596000, "vessel_group": "merchant", "sources": "dma", "flag": "Denmark"},
+    ]
+    hand = job.quality(profiles)["classified_by_hand"]
+    assert [(h["mmsi"], h["name"], h["group"]) for h in hand] == [
+        (220600000, "ESVAGT BETA", "rescue_standby")
+    ]
+    assert hand[0]["reason"]
+
+
 def test_quality_counts_fill_groups_and_aircraft():
     profiles = [
         {"mmsi": 219596000, "name": "ARK DANIA", "imo": "9609964", "ship_type": "Cargo",

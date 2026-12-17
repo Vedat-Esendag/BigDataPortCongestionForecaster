@@ -177,7 +177,7 @@ def with_flag_and_group(profiles: DataFrame, mids: dict[str, str]) -> DataFrame:
     """Add flag, flag_mid, vessel_group and merchant, and order the columns as COLUMNS."""
     mid = F.when(F.col("mmsi").rlike("^[2-7][0-9]{8}$"), F.substring("mmsi", 1, 3))
     table = F.create_map(*[F.lit(x) for pair in sorted(mids.items()) for x in pair])
-    group = G.group_column(F.col("ship_type"), F.col("length"))
+    group = G.group_column(F.col("ship_type"), F.col("length"), F.col("mmsi"))
     return (
         profiles.withColumn("flag_mid", mid)
         .withColumn("flag", F.coalesce(table[F.col("flag_mid")], F.lit(UNKNOWN_FLAG)))

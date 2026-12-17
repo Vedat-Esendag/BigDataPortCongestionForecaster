@@ -3,7 +3,8 @@
 
 eta_range:
   # The range shown around a distance/speed ETA is ETA plus or minus this many minutes. Chosen
-  # on 16 Dec 2026 from the live check of 14 to 16 Dec: 71 % of 70 predictions were inside.
+  # on 16 Dec 2026 from the live check of 14 to 16 Dec: 50 of the 66 ETAs up to 120 min out (the
+  # ones that get a range) were inside, 76 %; over all 70 ETAs that is 71 %.
   # build_dashboard_stats re-measures how many are inside every day (stats eta_live).
   minutes: 13
   # The method the range is for. Model ETAs get no range: the model has not answered live yet.
@@ -31,3 +32,44 @@ vessel_groups:
     Passenger: passenger
   # Every group, in the order the dashboard lists them
   order: [merchant, offshore_service, wind_crew, tugs_pilots, rescue_standby, dredging, fishing, passenger]
+  # Vessels classified by hand, applied before the rule. Their AIS type and length make them
+  # merchant, but they are not trading ships. Only vessels the M2 review (17 Dec 2026) was sure
+  # about, judged by name, size and the destinations they typed. HALTBAKK STAR and ODIN R were
+  # likely but not sure, so they are not here.
+  overrides:
+    - mmsi: 220600000
+      name: ESVAGT BETA
+      group: rescue_standby
+      reason: Esvagt standby and rescue vessel, typed Cargo
+    - mmsi: 219449000
+      name: ESVAGT SERVER
+      group: rescue_standby
+      reason: Esvagt standby and rescue vessel, typed Cargo
+    - mmsi: 219370000
+      name: WIND ENTERPRISE
+      group: offshore_service
+      reason: Offshore wind work vessel typed Cargo, sails to Butendiek wind farm
+    - mmsi: 219032994
+      name: WIND PEAK
+      group: offshore_service
+      reason: Offshore wind installation vessel typed Cargo
+    - mmsi: 258687000
+      name: ISLAND DILIGENCE
+      group: offshore_service
+      reason: Offshore supply vessel typed Cargo
+    - mmsi: 210369000
+      name: EDT JANE
+      group: offshore_service
+      reason: Offshore work vessel typed Cargo, sails to an oil field
+    - mmsi: 219000604
+      name: M/F FENJA
+      group: passenger
+      reason: Esbjerg to Fanoe ferry, exactly 50 m, not a merchant call
+    - mmsi: 219029233
+      name: GROTTE
+      group: passenger
+      reason: Esbjerg to Fanoe ferry, exactly 50 m, not a merchant call
+    - mmsi: 258032600
+      name: HELGOEY
+      group: passenger
+      reason: Small passenger vessel, exactly 50 m, not a merchant call

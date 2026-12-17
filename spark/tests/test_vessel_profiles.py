@@ -235,3 +235,84 @@ def test_the_log_counts_groups_and_aircraft():
     assert lines[0] == "profiles 2, merchant 1"
     assert lines[-1] == "SAR aircraft MMSIs (111...) 1"
     assert P.fill_rates(rows)["flag"] == 50.0
+
+
+# ---------------------------------------------------------------- vessels classified by hand
+
+HAND = {
+    220600000: "rescue_standby",  # ESVAGT BETA
+    219449000: "rescue_standby",  # ESVAGT SERVER
+    219370000: "offshore_service",  # WIND ENTERPRISE
+    219032994: "offshore_service",  # WIND PEAK
+    258687000: "offshore_service",  # ISLAND DILIGENCE
+    210369000: "offshore_service",  # EDT JANE
+    219000604: "passenger",  # M/F FENJA
+    219029233: "passenger",  # GROTTE
+    258032600: "passenger",  # HELGOEY
+}
+
+
+def test_the_override_list_is_the_nine_vessels_the_review_was_sure_about():
+    assert G.OVERRIDES == HAND
+    assert all(o.reason and o.name for o in G.OVERRIDE_LIST)
+    assert 258129000 not in G.OVERRIDES  # HALTBAKK STAR: likely, not sure
+    assert 219034956 not in G.OVERRIDES  # ODIN R: likely, not sure
+
+
+def test_an_override_wins_over_the_rule_and_only_for_its_mmsi():
+    assert G.group_of("Cargo", 77.0, 220600000) == "rescue_standby"
+    assert G.group_of("Cargo", 77.0, "220600000") == "rescue_standby"  # standardized MMSI text
+    assert G.group_of("Passenger", 50.0, 219000604) == "passenger"
+    assert G.group_of("Cargo", 77.0) == "merchant"  # no MMSI: the rule
+    assert G.group_of("Cargo", 70.0, 258129000) == "merchant"  # HALTBAKK STAR stays merchant
+    assert G.group_of("Cargo", 77.0, "not a number") == "merchant"
+
+
+def test_the_spark_column_applies_the_overrides_too(spark):
+    cases = [(m, "Cargo", 100.0) for m in HAND] + [
+        (258129000, "Cargo", 70.0),
+        (None, "Cargo", 99.0),
+    ]
+    df = spark.createDataFrame(cases, "mmsi long, ship_type string, length double")
+    got = df.select(
+        "mmsi",
+        "ship_type",
+        "length",
+        G.group_column(F.col("ship_type"), F.col("length"), F.col("mmsi")).alias("g"),
+    ).collect()
+    for r in got:
+        assert r.g == G.group_of(r.ship_type, r.length, r.mmsi), r.mmsi
+
+
+def test_the_profile_of_an_overridden_vessel_is_not_merchant(spark):
+    rows = [
+        _row(220600000, "2026-12-15 15:00:00", name="ESVAGT BETA", shiptype="Cargo", length=77.0),
+        _row(219596000, "2026-12-15 15:00:00", name="ARK DANIA", shiptype="Cargo", length=196.0),
+    ]
+    got = _profiles(spark, rows)
+    assert (got[220600000]["vessel_group"], got[220600000]["merchant"]) == ("rescue_standby", False)
+    assert (got[219596000]["vessel_group"], got[219596000]["merchant"]) == ("merchant", True)
+
+
+def _config(tmp_path, overrides):
+    import yaml
+
+    from common.dashboard_config import load_vessel_groups
+
+    raw = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "config" / "dashboard.yaml").read_text()
+    )
+    raw["vessel_groups"]["overrides"] = overrides
+    path = tmp_path / "dashboard.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return load_vessel_groups(path)
+
+
+def test_a_bad_override_list_is_refused(tmp_path):
+    entry = {"mmsi": 1, "name": "X", "group": "passenger", "reason": "r"}
+    assert _config(tmp_path, [entry]).overrides[0].group == "passenger"
+    assert _config(tmp_path, None).overrides == ()
+    with pytest.raises(ValueError, match="unknown group"):
+        _config(tmp_path, [entry | {"group": "ferries"}])
+    with pytest.raises(ValueError, match="listed twice"):
+        _config(tmp_path, [entry, entry])
