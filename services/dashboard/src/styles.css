@@ -904,6 +904,8 @@ tr.clickable:hover {
 
 .timeline {
   margin-top: 8px;
+  list-style: none;
+  padding: 0;
 }
 
 .timeline .tl-row {
@@ -915,6 +917,7 @@ tr.clickable:hover {
   border: 0;
   background: none;
   width: 100%;
+  min-height: 28px;
   padding: 2px 0;
   text-align: left;
   cursor: pointer;
@@ -1331,4 +1334,9 @@ tr.clickable:hover {
   outline: 3px solid var(--focus);
   outline-offset: 1px;
   box-shadow: none;
+}
+
+/* the last run's ETAs while the feed is stale: shown, but clearly not current */
+.coming-row.paused .eta {
+  color: #5b6770;
 }

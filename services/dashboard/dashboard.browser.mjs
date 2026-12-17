@@ -89,6 +89,30 @@ test("Now and History: API down says what failed and offers a retry", async () =
   }
 });
 
+test("Now: in a stale state the last run's ETAs are shown as paused, with their run time", async () => {
+  // The newest fixture run has nobody heading in: serve the 23:00 UTC run (ARCTIC OCEAN heading in) as
+  // the newest, an hour and twenty minutes before the page's clock
+  const older = await (await fetch(`${BASE}/api/forecast?run=2026-12-15T23:00:00Z`)).json();
+  const { page } = await open("now", {
+    now: STALE,
+    routes: (p) => p.route(/\/api\/forecast$/, (r) => r.fulfill({ json: older })),
+  });
+  await page.getByText(/These ETAs are from the run at .*out of date/).waitFor();
+  await page.getByText(/Our ETA from the 00:00 run, paused/).waitFor();
+  assert.equal(await page.locator(".vessel-row .right.in").count(), 0, "no live-looking ETA in the list");
+  await page.screenshot({ path: `${OUT}/now-stale-paused-1440.png`, fullPage: true });
+  await page.close();
+});
+
+test("Now: runs that fail to load are not reported as no runs", async () => {
+  const { page } = await open("now", {
+    routes: (p) => p.route(/\/api\/forecast\/runs/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
+  });
+  await page.getByText(/The list of ETA runs could not be loaded/).waitFor();
+  assert.equal(await page.getByText("No ETA run is stored.").count(), 0);
+  await page.close();
+});
+
 test("Now: no runs and no vessels yet", async () => {
   const { page } = await open("now", {
     routes: async (p) => {
@@ -138,9 +162,28 @@ test("Now: the keyboard reaches the list, the map, the layers and the panel, wit
   await page.close();
 });
 
+test("History opens on the busiest day, also after a group change", async () => {
+  const { page } = await open("history");
+  const busiest = page.getByRole("button", { name: /Busiest day/ });
+  await busiest.waitFor();
+  const dayText = (await busiest.locator(".big").innerText()).trim();
+  assert.equal((await page.locator(".details h2").innerText()).trim(), dayText);
+  assert.equal(await busiest.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "All vessels" }).click();
+  const after = (await busiest.locator(".big").innerText()).trim();
+  assert.equal((await page.locator(".details h2").innerText()).trim(), after);
+  await page.close();
+});
+
+test("Data: the vessels reclassified by hand are counted and listed", async () => {
+  const { page } = await open("data");
+  await page.getByText("9 vessels were reclassified by hand").waitFor();
+  assert.equal(await page.getByRole("cell", { name: /Esvagt standby and rescue vessel/ }).count(), 2);
+  await page.close();
+});
+
 test("History: a day opens who was in port; the vessel panel opens from it", async () => {
   const { page, errors } = await open("history");
-  await page.getByRole("button", { name: /Busiest day/ }).click();
   const row = page.locator(".tl-row").first();
   await row.waitFor();
   await row.click();

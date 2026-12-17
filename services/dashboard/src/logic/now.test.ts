@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
 import {
-  aheadPoint, arrivalsByHour, etaView, freshness, listOrder, matchesFilter, replayRuns,
+  aheadPoint, arrivalsByHour, etaView, freshness, leadText, listOrder, matchesFilter, replayRuns,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -38,9 +38,9 @@ const fc = (o: Partial<ForecastVessel>): ForecastVessel => ({
 });
 
 test("our ETA shows the range only for distance and speed within 2 hours", () => {
-  const v = etaView(fc({}), { inside: 50, n: 66 });
+  const v = etaView(fc({}), { inside: 50, n: 66, maxLeadMin: 120 });
   assert.equal(v.range, "±13 min");
-  assert.match(v.note, /held 76 % of the time live \(50 of 66\)/);
+  assert.match(v.note, /held 76 % of the time live \(50 of 66 ETAs up to 2 hours out\)/);
   assert.equal(etaView(fc({ method: "model", range_min: null }), null).range, null);
   assert.match(etaView(fc({ method: "model", range_min: null }), null).note, /No live accuracy yet/);
   assert.match(etaView(fc({ range_min: null, minutes_to_arrival: 150 }), null).note, /No range/);
@@ -95,4 +95,10 @@ test("the heading line and the runs to replay", () => {
   assert.equal(aheadPoint(55.45, 8.3, 6, null), null);
   const runs = [run("2026-12-15T16:00:00Z", 2), run("2026-12-15T16:15:00Z"), run("2026-12-15T15:45:00Z", 1)];
   assert.deepEqual(replayRuns(runs).map((r) => r.scored_at.slice(11, 16)), ["16:00", "15:45"]);
+});
+
+test("the lead in words", () => {
+  assert.equal(leadText(120), "2 hours");
+  assert.equal(leadText(60), "1 hour");
+  assert.equal(leadText(90), "90 minutes");
 });

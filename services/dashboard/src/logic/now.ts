@@ -49,7 +49,14 @@ export interface EtaView {
   crewPassed: boolean | null;
 }
 
-export function etaView(f: ForecastVessel, liveShare: { inside: number; n: number } | null): EtaView {
+// How the range did live: inside of n ETAs that got a range (those up to maxLeadMin out).
+export interface LiveShare {
+  inside: number;
+  n: number;
+  maxLeadMin: number;
+}
+
+export function etaView(f: ForecastVessel, liveShare: LiveShare | null): EtaView {
   const crewPassed = f.crew_eta === null ? null : Date.parse(f.crew_eta) <= Date.parse(f.scored_at);
   if (f.method === "model") {
     return { range: null, note: "From the model. No live accuracy yet: the model has not answered live before.", crewPassed };
@@ -58,9 +65,15 @@ export function etaView(f: ForecastVessel, liveShare: { inside: number; n: numbe
     return { range: null, note: "From distance and speed. No range: more than 2 hours out, too few such approaches to measure.", crewPassed };
   }
   const held = liveShare && liveShare.n > 0
-    ? `, held ${Math.round((100 * liveShare.inside) / liveShare.n)} % of the time live (${liveShare.inside} of ${liveShare.n})`
+    ? `, held ${Math.round((100 * liveShare.inside) / liveShare.n)} % of the time live (${liveShare.inside} of ${liveShare.n} ETAs up to ${leadText(liveShare.maxLeadMin)} out)`
     : "";
   return { range: `±${f.range_min} min`, note: `From distance and speed${held}.`, crewPassed };
+}
+
+// 120 -> "2 hours", 90 -> "90 minutes"
+export function leadText(minutes: number): string {
+  if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
+  return `${minutes} minutes`;
 }
 
 export interface LiveFilter {

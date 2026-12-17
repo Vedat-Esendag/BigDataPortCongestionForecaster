@@ -33,6 +33,9 @@ export default function History() {
   const inPeriodAll = useMemo(() => (period ? inPeriod(all, period) : []), [all, period]);
   const rows = useMemo(() => inGroup(inPeriodAll, group), [inPeriodAll, group]);
   const c = useMemo(() => cards(rows), [rows]);
+  // As on the board: with nothing selected (on opening, after a period or group change) the
+  // details column shows the busiest day
+  const shown: Selection | null = selection ?? (c.busiestDay ? { kind: "day", date: c.busiestDay.date } : null);
   const lastArrival = all.length ? all[all.length - 1].arrival : null;
   const unknown = rows.filter((v) => !v.known_arrival).length;
   const groups = useMemo(() => [...new Set(all.map((v) => v.group))].sort(byGroupOrder), [all]);
@@ -88,17 +91,17 @@ export default function History() {
       </p>
 
       <div className="cards" role="group" aria-label="Figures for the period">
-        <button type="button" className="card" aria-pressed={selection?.kind === "arrivals"} onClick={() => pick({ kind: "arrivals" })}>
+        <button type="button" className="card" aria-pressed={shown?.kind === "arrivals"} onClick={() => pick({ kind: "arrivals" })}>
           <div className="label">Arrivals</div>
           <div className="big">{c.arrivals.toLocaleString("en-GB")}</div>
           <div className="small">{unknown ? `${unknown} more already inside when their data starts` : "every arrival known"}</div>
         </button>
-        <button type="button" className="card" aria-pressed={selection?.kind === "vessels"} onClick={() => pick({ kind: "vessels" })}>
+        <button type="button" className="card" aria-pressed={shown?.kind === "vessels"} onClick={() => pick({ kind: "vessels" })}>
           <div className="label">Vessels</div>
           <div className="big">{c.vessels.toLocaleString("en-GB")}</div>
           <div className="small">with at least one visit</div>
         </button>
-        <button type="button" className="card" aria-pressed={selection?.kind === "stays"} onClick={() => pick({ kind: "stays" })}>
+        <button type="button" className="card" aria-pressed={shown?.kind === "stays"} onClick={() => pick({ kind: "stays" })}>
           <div className="label">Usual stay</div>
           <div className="big">{c.usualStayMin === null ? "none" : duration(c.usualStayMin)}</div>
           <div className="small">median of {c.completeStays} complete stays</div>
@@ -106,7 +109,7 @@ export default function History() {
         <button
           type="button"
           className="card"
-          aria-pressed={selection?.kind === "day" && selection.date === c.busiestDay?.date}
+          aria-pressed={shown?.kind === "day" && shown.date === c.busiestDay?.date}
           disabled={!c.busiestDay}
           onClick={() => c.busiestDay && pick({ kind: "day", date: c.busiestDay.date })}
         >
@@ -118,14 +121,14 @@ export default function History() {
 
       <div className="history-grid">
         <div>
-          <PerDay rows={rows} period={period} selected={selection} onPick={pick} label={label} />
-          <Heat rows={rows} selected={selection} onPick={pick} label={label} />
+          <PerDay rows={rows} period={period} selected={shown} onPick={pick} label={label} />
+          <Heat rows={rows} selected={shown} onPick={pick} label={label} />
           <div className="two-col">
-            <Stays rows={rows} selected={selection} onPick={pick} />
+            <Stays rows={rows} selected={shown} onPick={pick} />
             <ByGroup rows={inPeriodAll} active={group} onPick={(g) => { setGroup(g); pick({ kind: "group", group: g }); }} />
           </div>
         </div>
-        <Details selection={selection} rows={rows} groupRows={all} group={group} />
+        <Details selection={shown} rows={rows} groupRows={all} group={group} />
       </div>
     </>
   );
@@ -392,30 +395,30 @@ function DayView({ date, visits }: { date: string; visits: Visit[] }) {
       <p className="small">
         {bars.length} vessels in port during the day, {bars.filter((b) => dateKey(b.visit.arrival) === date && b.visit.known_arrival).length} arrived that day. Bars run from 00 to 24, Danish time.
       </p>
-      <div className="timeline" role="list">
+      <ul className="timeline">
         {bars.map((b) => (
-          <button
-            key={b.visit.visit_id}
-            type="button"
-            role="listitem"
-            className="tl-row"
-            onClick={() => open(b.visit.mmsi)}
-            aria-label={`${b.visit.name ?? b.visit.mmsi}: ${b.before ? "already in port" : `arrived ${clock(b.visit.arrival)}`}, ${b.open ? "no departure seen" : b.after ? "still in port at midnight" : `left ${clock(b.visit.departure as string)}`}`}
-          >
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.visit.name ?? `MMSI ${b.visit.mmsi}`}</span>
-            <span className="tl-bar" aria-hidden="true">
-              <span
-                style={{
-                  left: `${(b.start / 1440) * 100}%`,
-                  width: `${((b.end - b.start) / 1440) * 100}%`,
-                  background: groupColor(b.visit.group),
-                  opacity: b.open ? 0.5 : 1,
-                }}
-              />
-            </span>
-          </button>
+          <li key={b.visit.visit_id}>
+            <button
+              type="button"
+              className="tl-row"
+              onClick={() => open(b.visit.mmsi)}
+              aria-label={`${b.visit.name ?? b.visit.mmsi}: ${b.before ? "already in port" : `arrived ${clock(b.visit.arrival)}`}, ${b.open ? "no departure seen" : b.after ? "still in port at midnight" : `left ${clock(b.visit.departure as string)}`}`}
+            >
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.visit.name ?? `MMSI ${b.visit.mmsi}`}</span>
+              <span className="tl-bar" aria-hidden="true">
+                <span
+                  style={{
+                    left: `${(b.start / 1440) * 100}%`,
+                    width: `${((b.end - b.start) / 1440) * 100}%`,
+                    background: groupColor(b.visit.group),
+                    opacity: b.open ? 0.5 : 1,
+                  }}
+                />
+              </span>
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
       {bars.length === 0 && <p className="note">Nobody of this group was in port that day.</p>}
     </aside>
   );

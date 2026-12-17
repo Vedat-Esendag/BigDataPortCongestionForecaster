@@ -7,7 +7,9 @@ import { Failed, Loading } from "../components/State.tsx";
 import {
   AMBER, byGroupOrder, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, STATUS_COLOR, STATUS_LABEL,
 } from "../groups.ts";
-import { arrivalsByHour, countBy, etaView, freshness, listOrder, matchesFilter, replayRuns, type LiveFilter } from "../logic/now.ts";
+import {
+  arrivalsByHour, countBy, etaView, freshness, listOrder, matchesFilter, replayRuns, type LiveFilter, type LiveShare,
+} from "../logic/now.ts";
 import { ago, clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.ts";
 import { useApi, type ApiState } from "../useApi.ts";
 
@@ -35,12 +37,20 @@ export default function Now() {
 
   const rows = live.data ?? [];
   const shown = useMemo(() => rows.filter((v) => matchesFilter(v, filter)).sort(listOrder), [rows, filter]);
-  const fresh = freshness(rows, runs.data ?? [], now());
+  // Freshness is judged only once the runs are loaded: "not loaded yet" or "failed" is not "none"
+  const fresh = runs.data ? freshness(rows, runs.data, now()) : null;
   const lastRun = runs.data?.[0] ?? null;
+  // While the feed or the runs are stale, the last run's ETAs are shown greyed, as paused
+  const paused = !replay && Boolean(fresh?.stale);
+  const forecastRun = forecast.data?.[0]?.scored_at ?? null;
   const etaByVessel = useMemo(() => new Map((forecast.data ?? []).map((f) => [f.mmsi, f])), [forecast.data]);
   const coming = (forecast.data ?? []).filter((f) => f.status === "heading_in");
-  const share = liveCheck.data
-    ? { inside: liveCheck.data.data.summary.all.inside_range, n: liveCheck.data.data.summary.all.with_range }
+  const share: LiveShare | null = liveCheck.data
+    ? {
+        inside: liveCheck.data.data.summary.all.inside_range,
+        n: liveCheck.data.data.summary.all.with_range,
+        maxLeadMin: liveCheck.data.data.summary.range.max_lead_min,
+      }
     : null;
   const sel = rows.find((v) => v.mmsi === selected) ?? null;
   const zoomTo = (mmsi: number) => setFocus({ mmsi, n: Date.now() });
@@ -73,7 +83,17 @@ export default function Now() {
         </div>
       )}
 
-      {!replay && live.data && fresh.stale && (
+      {!replay && runs.error && !runs.data && (
+        <div className="banner stale" role="alert">
+          <strong>The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are. </strong>
+          {runs.error}{" "}
+          <button type="button" className="btn" onClick={runs.retry}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {!replay && live.data && fresh?.stale && (
         <div className="banner stale" role="alert">
           <strong>
             {fresh.positionsStale && fresh.newestPosition
@@ -134,7 +154,7 @@ export default function Now() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={filter.merchantOnly} onChange={(e) => setFilter({ ...filter, merchantOnly: e.target.checked })} />
-                <span>Merchant only ({merchantCount}): cargo, tanker or passenger, 50 m or longer</span>
+                <span>Merchant only ({merchantCount}): cargo, tanker or passenger, 50 m or longer, apart from a few vessels set by hand</span>
               </label>
             </div>
             <p className="small" style={{ padding: "8px 12px 4px" }} aria-live="polite">
@@ -169,8 +189,8 @@ export default function Now() {
                           {groupLabel(v.group)}, {v.ship_type ?? "type not sent"}
                         </span>
                       </span>
-                      <span className={`right${v.status === "heading_in" ? " in" : ""}`}>
-                        {v.status === "heading_in" && f?.eta ? `ETA ${clock(f.eta)}` : STATUS_LABEL[v.status]}
+                      <span className={`right${v.status === "heading_in" && !paused ? " in" : ""}`}>
+                        {v.status === "heading_in" && f?.eta && !paused ? `ETA ${clock(f.eta)}` : STATUS_LABEL[v.status]}
                       </span>
                     </button>
                   </li>
@@ -206,6 +226,7 @@ export default function Now() {
               <SelectedCard
                 v={sel}
                 f={etaByVessel.get(sel.mmsi) ?? null}
+                paused={paused}
                 onClose={() => setSelected(null)}
                 onZoom={() => zoomTo(sel.mmsi)}
                 onOpen={() => openVessel(sel.mmsi)}
@@ -261,6 +282,11 @@ export default function Now() {
             <h2 id="coming-h">Coming in</h2>
             <span className="small">{forecast.data ? `${coming.length} heading in` : ""}</span>
           </div>
+          {paused && coming.length > 0 && forecastRun && (
+            <p className="note" style={{ marginBottom: 6 }}>
+              These ETAs are from the run at {dayClock(forecastRun)}, which is out of date. They are paused until new runs come in.
+            </p>
+          )}
           {forecast.loading && <Loading what="the ETAs" />}
           {forecast.error && <Failed error={forecast.error} retry={forecast.retry} />}
           {coming.map((f) => (
@@ -268,6 +294,7 @@ export default function Now() {
               key={f.mmsi}
               f={f}
               share={share}
+              paused={paused}
               onPick={() => {
                 setSelected(f.mmsi);
                 zoomTo(f.mmsi);
@@ -275,7 +302,7 @@ export default function Now() {
             />
           ))}
           {forecast.data && !coming.length && (
-            <NobodyComing lastRun={lastRun} runs={runs.data ?? []} replay={replay} stale={fresh.stale} onReplay={setReplay} />
+            <NobodyComing lastRun={lastRun} runs={runs.data ?? []} replay={replay} stale={paused} onReplay={setReplay} />
           )}
         </section>
 
@@ -294,8 +321,8 @@ export default function Now() {
   );
 }
 
-function SelectedCard({ v, f, onClose, onZoom, onOpen }: {
-  v: LiveVessel; f: ForecastVessel | null; onClose: () => void; onZoom: () => void; onOpen: () => void;
+function SelectedCard({ v, f, paused, onClose, onZoom, onOpen }: {
+  v: LiveVessel; f: ForecastVessel | null; paused: boolean; onClose: () => void; onZoom: () => void; onOpen: () => void;
 }) {
   const detail = useApi<VesselDetail>(`/vessels/${v.mmsi}`);
   const p = detail.data?.profile ?? null;
@@ -314,7 +341,8 @@ function SelectedCard({ v, f, onClose, onZoom, onOpen }: {
       <p style={{ marginTop: 8 }}>
         <strong>{STATUS_LABEL[v.status]}</strong>
         <span className="small">, position {clock(v.position_ts)}</span>
-        {f?.eta && <span>, our ETA {clock(f.eta)}{f.range_min !== null ? ` ±${f.range_min} min` : ""}</span>}
+        {f?.eta && !paused && <span>, our ETA {clock(f.eta)}{f.range_min !== null ? ` ±${f.range_min} min` : ""}</span>}
+        {f?.eta && paused && <span className="small">, ETA {clock(f.eta)} from the run at {clock(f.scored_at)}, paused</span>}
       </p>
       <div className="quad">
         <div>
@@ -360,10 +388,12 @@ function SelectedCard({ v, f, onClose, onZoom, onOpen }: {
   );
 }
 
-function ComingRow({ f, share, onPick }: { f: ForecastVessel; share: { inside: number; n: number } | null; onPick: () => void }) {
+function ComingRow({ f, share, paused, onPick }: {
+  f: ForecastVessel; share: LiveShare | null; paused: boolean; onPick: () => void;
+}) {
   const view = etaView(f, share);
   return (
-    <button type="button" className="coming-row" onClick={onPick}>
+    <button type="button" className={`coming-row${paused ? " paused" : ""}`} onClick={onPick}>
       <span>
         <span className="cond" style={{ fontWeight: 600, fontSize: 17, display: "block" }}>{f.name ?? `MMSI ${f.mmsi}`}</span>
         <span className="small">
@@ -371,7 +401,7 @@ function ComingRow({ f, share, onPick }: { f: ForecastVessel; share: { inside: n
         </span>
       </span>
       <span>
-        <span className="label">Our ETA</span>
+        <span className="label">{paused ? `Our ETA from the ${clock(f.scored_at)} run, paused` : "Our ETA"}</span>
         <span className="eta">{f.eta ? clock(f.eta) : "none"}</span>
         {view.range && <span> {view.range}</span>}
       </span>
