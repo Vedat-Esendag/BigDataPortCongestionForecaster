@@ -25,6 +25,39 @@ spec:
         runAsNonRoot: true
         runAsUser: 65534 # `nobody`, as in the Dockerfile
         runAsGroup: 65534
+      initContainers:
+        - name: wait-for-schema-registry
+          # The overlay pins this to the same Python image as the producer.
+          image: pf/ais-producer
+          env:
+            - name: SCHEMA_REGISTRY_URL
+              value: http://schema-registry:8081
+          command: [python, -u, -c]
+          args:
+            - |
+              import os
+              import time
+              from http.client import HTTPException
+              from urllib.request import urlopen
+
+              url = os.environ["SCHEMA_REGISTRY_URL"].rstrip("/") + "/subjects"
+              for attempt in range(60):
+                  try:
+                      with urlopen(url, timeout=5) as response:
+                          if response.status == 200:
+                              break
+                  except (OSError, HTTPException) as exc:
+                      print("Waiting for Schema Registry:", exc)
+                  time.sleep(5)
+              else:
+                  raise SystemExit("Schema Registry did not become ready after 60 attempts")
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
       containers:
         - name: ais-producer
           # Built from services/ais-producer/Dockerfile. The overlay sets the tag: the git commit
