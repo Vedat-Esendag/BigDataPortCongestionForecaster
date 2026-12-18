@@ -35,23 +35,39 @@ spec:
               set -eu
               BOOTSTRAP=kafka:9092
 
-              # Up to 5 minutes: a restarting broker replays its log before it answers. If it
-              # never does, fail here with a clear message, and the Job retries the pod.
-              echo "Waiting for the broker at ${BOOTSTRAP}..."
-              up=false
-              for i in $(seq 1 60); do
-                if kafka-topics --bootstrap-server "${BOOTSTRAP}" --list >/dev/null 2>&1; then
-                  echo "Broker is up."
-                  up=true
-                  break
+              # Wait up to WAIT_SECONDS (5 minutes) for the broker: a restarting broker replays its
+              # log before it answers. Each probe runs at most PROBE_SECONDS and is then killed, and
+              # neither a probe nor a pause runs past the deadline, so a hanging probe can't stretch
+              # the wait. If the broker never answers, fail here with a clear message, and the Job
+              # retries the pod.
+              WAIT_SECONDS="${WAIT_SECONDS:-300}"
+              PROBE_SECONDS="${PROBE_SECONDS:-10}"
+              broker_answers() { # broker_answers <seconds>
+                kafka-topics --bootstrap-server "${BOOTSTRAP}" --list >/dev/null 2>&1 &
+                probe=$!
+                (sleep "$1" && kill "${probe}") >/dev/null 2>&1 &
+                killer=$!
+                rc=0
+                wait "${probe}" || rc=$?
+                kill "${killer}" 2>/dev/null || true
+                return "${rc}"
+              }
+              at_most() { # at_most <seconds>: that, or the time left if less
+                left=$((deadline - SECONDS))
+                echo $(($1 < left ? $1 : left))
+              }
+
+              echo "Waiting up to ${WAIT_SECONDS}s for the broker at ${BOOTSTRAP}..."
+              deadline=$((SECONDS + WAIT_SECONDS))
+              until [ "$(at_most "${PROBE_SECONDS}")" -gt 0 ] && broker_answers "$(at_most "${PROBE_SECONDS}")"; do
+                if [ "$(at_most 5)" -le 0 ]; then
+                  echo "The broker did not answer within ${WAIT_SECONDS}s." >&2
+                  exit 1
                 fi
-                echo "  attempt ${i}/60 failed, retrying in 5s"
-                sleep 5
+                echo "  not yet (${SECONDS}s), retrying"
+                sleep "$(at_most 5)"
               done
-              if [ "${up}" != true ]; then
-                echo "The broker did not answer within 5 minutes." >&2
-                exit 1
-              fi
+              echo "Broker is up."
 
               # create_topic <name> <partitions> [extra kafka-topics options...]
               # Replication factor is fixed at 1 because there is only one broker.
