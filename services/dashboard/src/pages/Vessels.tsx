@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { StripItem, VesselSummary } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { Empty, Failed, Loading } from "../components/State.tsx";
-import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel } from "../groups.ts";
+import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel, kindText } from "../groups.ts";
 import { search, sortVessels, splitByGroup, type SortKey } from "../logic/vessels.ts";
 import { day, duration } from "../time.ts";
 import { useApi } from "../useApi.ts";
@@ -140,7 +140,7 @@ function List({ rows, q, setQ, span }: {
                   </button>
                   <div className="small">
                     <span className="dot" style={{ background: groupColor(v.group), marginRight: 5 }} aria-hidden="true" />
-                    {groupLabel(v.group)}, {v.ship_type ?? "type not sent"}
+                    {kindText(v.group, v.ship_type)}
                   </div>
                 </td>
                 <td data-label="Flag">{v.flag ?? "unknown"}</td>

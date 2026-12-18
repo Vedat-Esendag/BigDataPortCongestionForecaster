@@ -3,7 +3,7 @@ import type { Visit } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { BarChart } from "../components/BarChart.tsx";
 import { Empty, Failed, Loading } from "../components/State.tsx";
-import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel } from "../groups.ts";
+import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel, kindText } from "../groups.ts";
 import {
   arrivalsPerDay, BLOCKS, cards, heatmap, inCell, inGroup, inPeriod, inPortOnDay, monthShort,
   periods, stayBins, visitsByGroup, type Period,
@@ -342,7 +342,7 @@ function Details({ selection, rows, groupRows, group }: { selection: Selection |
               <button type="button" onClick={() => open(v.mmsi)}>
                 <span className="cond" style={{ fontWeight: 600 }}>{v.name ?? `MMSI ${v.mmsi}`}</span>
                 <span className="num">{n} {n === 1 ? "visit" : "visits"}</span>
-                <span className="small">{groupLabel(v.group)}, {v.ship_type}</span>
+                <span className="small">{kindText(v.group, v.ship_type)}</span>
               </button>
             </li>
           ))}

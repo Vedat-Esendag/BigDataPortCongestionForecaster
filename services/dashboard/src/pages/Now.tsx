@@ -5,7 +5,8 @@ import { BarChart } from "../components/BarChart.tsx";
 import { HarbourMap, type ColorBy, type MapFocus } from "../components/HarbourMap.tsx";
 import { Failed, Loading } from "../components/State.tsx";
 import {
-  AMBER, byGroupOrder, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, STATUS_COLOR, STATUS_LABEL,
+  AMBER, byGroupOrder, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_COLOR,
+  STATUS_LABEL,
 } from "../groups.ts";
 import {
   arrivalsByHour, countBy, etaView, freshness, listOrder, matchesFilter, replayRuns, type LiveFilter, type LiveShare,
@@ -186,7 +187,7 @@ export default function Now() {
                       <span style={{ minWidth: 0 }}>
                         <span className="name">{v.name ?? `MMSI ${v.mmsi}`}</span>
                         <span className="sub">
-                          {groupLabel(v.group)}, {v.ship_type ?? "type not sent"}
+                          {kindText(v.group, v.ship_type)}
                         </span>
                       </span>
                       <span className={`right${v.status === "heading_in" && !paused ? " in" : ""}`}>
@@ -336,7 +337,7 @@ function SelectedCard({ v, f, paused, onClose, onZoom, onOpen }: {
       <h2 id="sel-h">{v.name ?? `MMSI ${v.mmsi}`}</h2>
       <p className="small">
         <span className="dot" style={{ background: groupColor(v.group), marginRight: 6 }} aria-hidden="true" />
-        {groupLabel(v.group)}, {v.ship_type ?? "type not sent"}
+        {kindText(v.group, v.ship_type)}
       </p>
       <p style={{ marginTop: 8 }}>
         <strong>{STATUS_LABEL[v.status]}</strong>
