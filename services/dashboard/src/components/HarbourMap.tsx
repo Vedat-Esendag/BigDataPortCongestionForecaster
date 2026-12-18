@@ -124,6 +124,9 @@ export function HarbourMap(props: Props) {
       attributionControl: { compact: true },
       dragRotate: false,
       pitchWithRotate: false,
+      // The map sits in a long page: the mouse wheel scrolls the page, and Ctrl + wheel (two
+      // fingers on a phone) moves the map. The + and - buttons and the keyboard still zoom.
+      cooperativeGestures: true,
     });
     m.touchZoomRotate.disableRotation();
     // The canvas is what takes keyboard focus (arrow keys pan, + and - zoom): name it
