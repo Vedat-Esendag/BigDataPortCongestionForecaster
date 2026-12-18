@@ -22,6 +22,7 @@ from streaming.kafka_to_lake import (
     default_checkpoint,
     lake_dataset,
     to_lake_rows,
+    writer_rows,
 )
 
 DECODED_SCHEMA = StructType(
@@ -151,5 +152,16 @@ def test_decode_keeps_kafka_partition_and_offset_when_asked(spark):
 
 
 def test_paths_follow_the_topic_name():
-    assert lake_dataset("ais.history.position") == "ais_history_position"
+    assert lake_dataset("ais.position") == "ais_position"
     assert default_checkpoint("ais.position").endswith("/checkpoints/kafka_to_lake/ais.position")
+
+
+def test_ais_uses_one_writer_with_the_same_offsets_and_days(spark):
+    rows = to_lake_rows(_decoded(spark).repartition(3))
+    fields = ["kafka_offset", "day"]
+    expected = rows.select(*fields).orderBy(*fields).collect()
+    for topic in ("ais.position", "ais.static"):
+        result = writer_rows(rows, topic)
+        assert result.rdd.getNumPartitions() == 1
+        assert result.select(*fields).orderBy(*fields).collect() == expected
+    assert writer_rows(rows, "weather.forecast") is rows

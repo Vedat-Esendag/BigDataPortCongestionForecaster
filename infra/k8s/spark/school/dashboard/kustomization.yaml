@@ -1,0 +1,31 @@
+# The dashboard's daily Spark jobs (M2): vessel-profiles at 00:40 UTC and dashboard-stats at 01:20.
+# Kept out of ../ like ../scheduled, so deploying ../ never creates them. Apply on their own:
+#   kubectl apply -k infra/k8s/spark/school/dashboard
+# Needs the settings ConfigMaps from ../ and the tables vessel_profiles and dashboard_stats
+# (cassandra/schema.cql, applied by the cassandra-init Job).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: bd-gr-05
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: port-forecaster
+      env: school
+      layer: spark-jobs
+    includeTemplates: true
+
+resources:
+  - cronjob-vessel-profiles.yaml
+  - cronjob-dashboard-stats.yaml
+
+# >>> IMAGE: these two jobs have their own pin, not the shared ../image component, so moving them
+# to a new build never restarts the recorders, score-eta or refresh-visits. The jobs are in main
+# from the M2 merge on; the tag is set to that merge commit's build in the pin PR after it
+# (push it with the Push images workflow, check it with `make spark-image-check TAG=<sha>`).
+# "pin-after-merge" is not a real tag: applying this folder before the pin PR fails to pull.
+images:
+  - name: spark-jobs
+    newName: ghcr.io/vedat-esendag/spark-jobs
+    newTag: pin-after-merge
+# <<< IMAGE

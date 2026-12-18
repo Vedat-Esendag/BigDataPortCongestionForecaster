@@ -10,39 +10,36 @@ from common.avro_io import decode_confluent_avro, encode_confluent_avro, field_n
 
 SCHEMA_ID = 42
 EVENT = datetime(2026, 10, 1, 8, 0, 0, tzinfo=timezone.utc)
-ETA = datetime(2026, 10, 2, 12, 30, 0, tzinfo=timezone.utc)
 
 
-def _prediction_row(spark):
+def _position_row(spark):
     return spark.createDataFrame(
         [
             (
                 219000001,
-                "dkebj",
-                ETA,
-                ETA,
-                ETA,
-                ETA,
-                "dummy",
-                ["dummy_predictor"],
+                EVENT,
+                EVENT,
                 56.15,
                 10.25,
-                EVENT,
-                EVENT,
-                "2026-10-01",
+                5.0,
+                180.0,
+                90,
+                0.0,
+                0,
+                1,
+                "aisstream",
             )
         ],
-        "mmsi long, port string, broadcast_eta timestamp, predicted_eta timestamp, "
-        "eta_lower timestamp, eta_upper timestamp, model_version string, "
-        "reason_codes array<string>, lat double, lon double, event_time timestamp, "
-        "processing_time timestamp, day string",
+        "mmsi long, event_time timestamp, received_time timestamp, lat double, lon double, "
+        "sog double, cog double, heading int, rot double, nav_status int, message_type int, "
+        "source string",
     )
 
 
 def test_value_starts_with_the_confluent_header(spark):
-    avsc = load_avsc("ship.prediction")
+    avsc = load_avsc("ais.position")
 
-    encoded = encode_confluent_avro(_prediction_row(spark), avsc, SCHEMA_ID, key_col="mmsi")
+    encoded = encode_confluent_avro(_position_row(spark), avsc, SCHEMA_ID, key_col="mmsi")
     row = encoded.collect()[0]
 
     assert row.key == "219000001"
@@ -50,8 +47,8 @@ def test_value_starts_with_the_confluent_header(spark):
 
 
 def test_encode_then_decode_returns_the_same_record(spark):
-    avsc = load_avsc("ship.prediction")
-    encoded = encode_confluent_avro(_prediction_row(spark), avsc, SCHEMA_ID, key_col="mmsi")
+    avsc = load_avsc("ais.position")
+    encoded = encode_confluent_avro(_position_row(spark), avsc, SCHEMA_ID, key_col="mmsi")
 
     decoded = decode_confluent_avro(encoded.withColumn("timestamp", F.current_timestamp()), avsc)
     row = decoded.collect()[0]
@@ -59,7 +56,5 @@ def test_encode_then_decode_returns_the_same_record(spark):
     assert row.key == "219000001"
     assert [name for name in field_names(avsc) if name not in row.asDict()] == []
     assert row.mmsi == 219000001
-    assert row.port == "dkebj"
-    assert row.predicted_eta.replace(tzinfo=timezone.utc) == ETA
-    assert row.reason_codes == ["dummy_predictor"]
     assert row.lat == 56.15
+    assert row.source == "aisstream"

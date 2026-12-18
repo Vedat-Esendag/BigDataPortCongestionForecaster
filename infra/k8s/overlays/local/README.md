@@ -18,9 +18,7 @@ installed on your machine besides that container, and `make local-down` removes 
 |---|---|---|
 | `kafka` | One broker, data on a volume | `kafka:9092` |
 | `schema-registry` | Avro schemas, all of `schemas/avro` registered | `http://schema-registry:8081` |
-| `kafka-connect` | Our Connect image with every plugin, connectors deployed | `http://kafka-connect:8083` |
-| `ksqldb` | The DMA history split and the outlook alerts running | `http://ksqldb:8088` |
-| `redis` | Latest state, persistence and keyspace events on | `redis:6379` |
+| `kafka-connect` | Our Connect image with the weather plugins, connectors deployed | `http://kafka-connect:8083` |
 | `cassandra` | History, keyspace `portcongestion` with its tables | `cassandra:9042` |
 | `hdfs-namenode`, `hdfs-datanode` | The data lake, `/lake`, `/models`, `/checkpoints` created | `hdfs://hdfs-namenode:8020` |
 | `ais-producer` | Live AIS from aisstream.io into Kafka. Only with a key in `.env` | none (it only sends) |
@@ -28,19 +26,14 @@ installed on your machine besides that container, and `make local-down` removes 
 | `dashboard` | The analyst views, nginx passing `/api/` on to the API | `http://dashboard:8080` |
 | Spark | Service account and permissions for Spark jobs; jobs run by hand | |
 
-**Wired together** means: the Kafka topics exist, the Avro schemas are registered, the ksqlDB
-queries run, and the connectors are deployed. Not every connector works yet. This is what the
-first real run showed (details and error messages in
+**Wired together** means: the Kafka topics exist, the Avro schemas are registered, and the
+connectors are deployed. This is what the first real run showed (details and error messages in
 [docs/connectors.md](../../../../docs/connectors.md#first-real-run-23-november-2026)):
 
 | Connector | From | To | Status |
 |---|---|---|---|
-| `redis-sink` | `ship.prediction`, `port.outlook` | Redis | works, tested with a record |
-| `dma-csv-source` | DMA CSV files in the Connect pod's `/data/dma/incoming` | `ais.history.raw` | works, tested with a small file in the DMA format |
-| `hdfs-parquet-sink` | every live and result topic | HDFS `/lake/raw` as Parquet | **fails**: Java 25 in the image (open) |
 | `open-meteo-wind-dkebj`, `open-meteo-marine-dkebj` | Open-Meteo API | `weather.forecast` | works (fixed 26 Nov) |
 | `dmi-wind-dkebj-<station>` | DMI API | `weather.observation` | works (fixed 26 Nov), no key needed since DMI dropped API keys in Dec 2025 |
-| `webhook-sink` | `alerts` | your webhook | only with `ALERT_WEBHOOK_URL` in `.env` |
 
 Because of the open HDFS sink, `make local-up` currently ends with *"The local stack is up, with
 problems listed above"*: the smoke test lists `hdfs-parquet-sink` as failing. Everything else is
@@ -114,18 +107,18 @@ script with the command to look closer:
 4. Creates the namespace `bd-gr-05` and, from `.env`, the Secrets.
 5. Applies this overlay: every service, its volumes and its init Jobs.
 6. Waits until every service is ready, and until `hdfs-init` and `cassandra-init` are done.
-7. Wires the services: creates the Kafka topics, registers the Avro schemas, creates the ksqlDB
-   queries, validates and deploys the connectors.
+7. Wires the services: creates the Kafka topics, registers the Avro schemas, validates and
+   deploys the connectors.
 8. Runs the smoke test, which ends with `All services are up.`
 
 Without `.env` it still starts everything. The AIS producer is then scaled to 0 (it can't connect
-without a key), and the DMI and webhook connectors are skipped.
+without a key).
 
 ### Running it again
 
 `make local-up` is safe to repeat. On a running cluster it updates instead of starting over:
 changed manifests are applied, a rebuilt image replaces its pod, and every setup step skips what
-already exists. Run it again after changing a manifest, a connector, a schema or a ksql file.
+already exists. Run it again after changing a manifest, a connector or a schema.
 
 ## Use it
 
@@ -144,7 +137,6 @@ Look inside:
 ```bash
 kubectl exec kafka-0 -- kafka-topics --bootstrap-server localhost:9092 --list
 kubectl exec cassandra-0 -- cqlsh -e 'DESCRIBE KEYSPACE portcongestion'
-kubectl exec deploy/redis -- redis-cli info keyspace
 kubectl exec hdfs-namenode-0 -- hdfs dfs -ls /lake/raw
 ```
 
@@ -153,7 +145,6 @@ The web APIs, from your browser or curl (each keeps running until Ctrl+C):
 ```bash
 kubectl port-forward svc/kafka-connect 8083    # http://localhost:8083/connectors?expand=status
 kubectl port-forward svc/schema-registry 8081  # http://localhost:8081/subjects
-kubectl port-forward svc/ksqldb 8088           # http://localhost:8088/info
 kubectl port-forward svc/hdfs-namenode 9870    # HDFS web UI: http://localhost:9870
 ```
 
@@ -176,27 +167,7 @@ The dashboard's nginx passes `/api/` on to the API, so `curl -s http://localhost
 should answer `{"store":"cassandra","ready":true}`. The API on its own:
 `kubectl port-forward svc/api 8000:8000`, then <http://localhost:8000/docs>.
 
-### Loading DMA history files
-
-The FilePulse connector reads CSV files from `/data/dma/incoming`, a volume in the Connect pod.
-Copy one unzipped day in, and it starts reading within 30 seconds:
-
-```bash
-f=aisdk-2026-11-05.csv
-kubectl exec -i deploy/kafka-connect -c kafka-connect -- \
-  bash -c "cat > /data/dma/incoming/$f.part && mv /data/dma/incoming/$f.part /data/dma/incoming/$f" \
-  < data/dma/incoming/$f
-```
-
-Why not `kubectl cp`: it needs `tar` inside the container, and the Confluent 8 Connect image has
-none. The `.part` name keeps FilePulse from reading a half-copied file (it only lists `*.csv`).
-
-What comes out, per CSV row: one record in `ais.history.raw`, then the ksqlDB history split
-writes it to `ais.history.position` and, if the row carries real static data (IMO, destination
-or ETA), to `ais.history.static`. Tested with a 3-row file in the DMA format: 3 raw, 3 positions,
-2 statics (the third row had only `Unknown` static values).
-
-One unzipped day is about 4.5 GB. The volume holds 10 GB, so delete processed files.
+DMA history is loaded by the Spark jobs (`make k8s-dma-history` on school), not by a connector.
 
 ## Stop
 
@@ -221,7 +192,6 @@ docker start pf-control-plane     # the pods come back by themselves after a min
 | A pod is `ImagePullBackOff` | The cluster can't download an image: check your internet connection. For `pf/...` images, run `make local-up` again (it reloads them). |
 | `hdfs-*` pods crash with `exec format error` | Apple Silicon, see above. |
 | A connector shows `FAILED` in the smoke test | `kubectl port-forward svc/kafka-connect 8083`, then open `http://localhost:8083/connectors/<name>/status`: the `trace` field has the reason. |
-| `ksqlDB queries` fails | The topics or schemas aren't there yet. Run `make local-up` again; the step retries for 5 minutes. |
 | WSL commands hang or fail with `Wsl/Service/WSAETIMEDOUT` (Windows) | Windows is out of memory; the stack takes about 6 GB inside WSL. Pause the cluster (`docker stop pf-control-plane`, data is kept), close other programs, then `docker start pf-control-plane`. |
 | Anything else | `kubectl get pods`, then `kubectl describe pod <name>` (events at the bottom) and `kubectl logs <name>`. |
 

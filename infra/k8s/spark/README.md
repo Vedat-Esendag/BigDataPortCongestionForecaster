@@ -43,6 +43,7 @@ lake. On the school cluster, run one with
 | `eta-monthly` | Job, in `one-off/` | the full-year monthly backtest and final ETA model to `/models/eta-year` (#117), once; checks the root disk and the pinned image first: `make k8s-eta-monthly` |
 | `score-eta` | Job, in `one-off/` | the ships near port from the live feed, scored with #77's model, to the ETA tables (#78): `make k8s-score-eta` |
 | `score-eta` | CronJob, in `scheduled/` | the same scoring every 15 minutes, in local mode in its own pod; ships suspended: `make k8s-score-eta-cron ACTION=apply\|resume\|suspend\|status` |
+| `refresh-visits` | CronJob, in `school/maintenance/` | Loads and publishes the next DMA day; ships suspended. See [school data maintenance](../../../docs/school-data-maintenance.md). |
 
 Two settings are marked in the files:
 - **IMAGE** (`school/image/kustomization.yaml`, one place for both folders):

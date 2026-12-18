@@ -3,7 +3,7 @@
 | Folder | What |
 |---|---|
 | `common/` | shared code: Avro on Kafka (`avro_io.py`), config and lake paths, cleaning, features |
-| `streaming/` | streaming jobs: `live_job.py` (predictions), `kafka_to_lake.py` (raw copy to HDFS) |
+| `streaming/` | `kafka_to_lake.py`, the raw copy from Kafka to HDFS |
 | `batch/`, `training/` | batch analytics, evaluation, model training |
 | `jobs/` | small check jobs (`smoke_count.py`, `lake_counts.py`) |
 | `tests/` | `make test` runs these; fixtures in `tests/fixtures/` |

@@ -7,8 +7,9 @@
 # short SHA, exactly as make images-push sets it. A commit that is not on main is refused.
 #
 # GITHUB_TOKEN may only write a package that grants this repository access: once per package
-# (spark-jobs, pf/ais-producer, pf/api), on GitHub: Package settings > Manage Actions access > add
-# this repository with the Write role.
+# (spark-jobs, pf/ais-producer, pf/api, pf/dashboard), on GitHub: Package settings > Manage Actions
+# access > add this repository with the Write role. pf/dashboard was refused on 14 Dec 2026
+# (denied: permission_denied: write_package) because that step had not been done for it.
 name: Push images
 
 on:
@@ -49,8 +50,8 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::sha must be 7 to 40 hex characters"; exit 1; }
           for image in $IMAGES; do
             case "$image" in
-              spark-jobs | pf/ais-producer | pf/api) ;;
-              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer, pf/api)"; exit 1 ;;
+              spark-jobs | pf/ais-producer | pf/api | pf/dashboard) ;;
+              *) echo "::error::unknown image $image (spark-jobs, pf/ais-producer, pf/api, pf/dashboard)"; exit 1 ;;
             esac
           done
 

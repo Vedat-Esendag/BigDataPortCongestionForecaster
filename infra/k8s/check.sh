@@ -39,15 +39,6 @@ check "kafka            broker answers" \
 http_get='exec 3<>/dev/tcp/localhost/$0 && printf "GET $1 HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'
 check "schema-registry  REST API answers" \
   kubectl exec deploy/schema-registry -c schema-registry -- bash -c "$http_get" 8081 /subjects
-check "ksqldb           REST API answers" \
-  kubectl exec deploy/ksqldb -c ksqldb -- bash -c "$http_get" 8088 /info
-check "redis            PING" \
-  bash -c 'kubectl exec deploy/redis -c redis -- redis-cli ping | grep -q PONG'
-# Both settings come from redis.conf. Without them Redis forgets everything on restart, or the
-# dashboard gets no live updates.
-check "redis            AOF on, keyspace events on" \
-  bash -c 'kubectl exec deploy/redis -c redis -- redis-cli config get appendonly | grep -qx yes &&
-           kubectl exec deploy/redis -c redis -- redis-cli config get notify-keyspace-events | grep -q K'
 check "hdfs             datanode registered with namenode" \
   bash -c "kubectl exec hdfs-namenode-0 -c namenode -- hdfs dfsadmin -report | grep -q 'Live datanodes ([1-9]'"
 check "hdfs             lake folders exist (hdfs-init job)" \
@@ -60,19 +51,12 @@ check "cassandra        CQL answers" \
 check "cassandra        keyspace portcongestion exists" \
   kubectl exec cassandra-0 -c cassandra -- cqlsh -e 'describe keyspace portcongestion'
 
-# The wiring between the services: topics, ksqlDB queries, connectors. Checked only where Kafka
-# Connect runs (the local stack today; the school cluster once our images have a registry),
-# because that is where infra/k8s/local-up.sh has set them up.
+# The wiring between the services: topics and connectors. Checked only where Kafka
+# Connect runs, because that is where infra/k8s/local-up.sh has set them up.
 if kubectl get deploy kafka-connect >/dev/null 2>&1; then
   check "kafka            project topics exist" \
     bash -c 'kubectl exec kafka-0 -c kafka -- kafka-topics --bootstrap-server localhost:9092 --list |
-             grep -qx port.outlook'
-  # ksqlDB has no curl either: POST "SHOW QUERIES" from bash, look for the alert query.
-  ksql_queries='body="{\"ksql\":\"SHOW QUERIES;\"}"; exec 3<>/dev/tcp/localhost/8088 &&
-    printf "POST /ksql HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/vnd.ksql.v1+json\r\nContent-Length: ${#body}\r\n\r\n%s" "$body" >&3 &&
-    cat <&3 | grep -q CSAS_ALERTS_OUT'
-  check "ksqldb           alert query running" \
-    kubectl exec deploy/ksqldb -c ksqldb -- bash -c "$ksql_queries"
+             grep -qx ais.position'
   # The Connect image has no curl, but it has python3: the checks run it inside the pod.
   check "kafka-connect    REST API answers" \
     kubectl exec deploy/kafka-connect -c kafka-connect -- python3 -c \

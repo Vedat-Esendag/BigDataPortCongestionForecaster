@@ -2,8 +2,7 @@
 # Create all Kafka topics (idempotent). Runs kafka-topics inside the kafka container, so no
 # Kafka CLI is needed on the host. Start the stack first: make up-core
 #
-# Keys: every AIS topic and ship.prediction are keyed by MMSI, port.outlook, alerts, weather.*,
-# analytics.weather_delay and eval.metrics are keyed by port. Keys are plain strings.
+# Keys: AIS topics are keyed by MMSI. Weather topics are keyed by port. Keys are plain strings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,16 +19,8 @@ BOOTSTRAP="${KAFKA_INTERNAL_BOOTSTRAP:-kafka:29092}"
 TOPICS=(
   ais.position:3
   ais.static:3
-  ais.history.raw:3
-  ais.history.position:3
-  ais.history.static:3
   weather.forecast:1
   weather.observation:1
-  ship.prediction:3
-  port.outlook:1
-  alerts:1
-  analytics.weather_delay:1
-  eval.metrics:1
 )
 
 for entry in "${TOPICS[@]}"; do

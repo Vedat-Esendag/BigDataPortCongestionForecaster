@@ -11,7 +11,8 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from api.models import MovementBucket, Quality, QualityCounts, Visit
+from api.dashboard import visits_out
+from api.models import MovementBucket, Quality, QualityCounts, VisitOut
 from api.ports import require_port
 from api.stores import in_range
 
@@ -51,7 +52,7 @@ def _port_id(request: Request, port: str | None) -> str:
     return require_port(ports, port).id if port else ports[0].id
 
 
-@router.get("/visits", response_model=list[Visit])
+@router.get("/visits", response_model=list[VisitOut])
 async def list_visits(
     request: Request,
     start: From = None,
@@ -60,17 +61,21 @@ async def list_visits(
     quality: Quality | None = None,
     ship_type: str | None = None,
     large: Large = None,
-) -> list[Visit]:
-    """Visits with an arrival in the range, oldest first, each with its quality."""
+) -> list[VisitOut]:
+    """Visits with an arrival in the range, oldest first, each with its quality and its vessel's
+    group (M2). `known_arrival` is false for a vessel already inside when its data starts."""
     start, end = _range(start, end)
-    visits = await request.app.state.store.visits(_port_id(request, port), start, end)
-    return [
+    port_id = _port_id(request, port)
+    visits = await request.app.state.store.visits(port_id, start, end)
+    kept = [
         v
         for v in visits
         if (quality is None or v.quality == quality)
         and (ship_type is None or v.ship_type == ship_type)
         and (large is None or v.large == large)
     ]
+    state = request.app.state
+    return visits_out(kept, await state.profiles.get(port_id), state.dashboard)
 
 
 @router.get("/movements", response_model=list[MovementBucket])
@@ -113,13 +118,15 @@ async def movements(
     return [rows[key] for key in sorted(rows)]
 
 
-@router.get("/vessels/{mmsi}/stays", response_model=list[Visit])
+@router.get("/vessels/{mmsi}/stays", response_model=list[VisitOut])
 async def vessel_stays(
     request: Request, mmsi: int, start: From = None, end: To = None
-) -> list[Visit]:
+) -> list[VisitOut]:
     """One vessel's visits with an arrival in the range, newest first."""
     start, end = _range(start, end)
-    return await request.app.state.store.stays(mmsi, start, end)
+    state = request.app.state
+    stays = await state.store.stays(mmsi, start, end)
+    return visits_out(stays, await state.profiles.get(state.ports[0].id), state.dashboard)
 
 
 def _bucket_key(moment: datetime, bucket: str) -> str:

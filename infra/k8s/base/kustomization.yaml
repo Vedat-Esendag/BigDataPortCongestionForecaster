@@ -12,8 +12,6 @@ resources:
   - pf-config
   - kafka
   - schema-registry
-  - ksqldb
-  - redis
   - hdfs
   - cassandra
   - spark

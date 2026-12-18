@@ -18,9 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def test_subject_is_the_topic_name_plus_value():
-    assert register_schemas.subject_for(Path("ais.history.position.avsc")) == (
-        "ais.history.position-value"
-    )
+    assert register_schemas.subject_for(Path("ais.position.avsc")) == "ais.position-value"
 
 
 def test_every_real_schema_file_passes_the_offline_check():
@@ -56,14 +54,9 @@ def render(tmp_path, monkeypatch, **env):
     return {p.stem: json.loads(p.read_text()) for p in tmp_path.glob("*.json")}
 
 
-def test_a_reference_to_a_worker_setting_does_not_skip_the_connector(tmp_path, monkeypatch):
-    # dma-csv-source finds Kafka through ${env:CONNECT_BOOTSTRAP_SERVERS}, which only the
-    # Connect worker has. The deploying shell doesn't, and the connector must still render.
-    monkeypatch.delenv("CONNECT_BOOTSTRAP_SERVERS", raising=False)
-    rendered = render(tmp_path, monkeypatch)
-
-    status = rendered["dma-csv-source"]["tasks.file.status.storage.bootstrap.servers"]
-    assert status == "${env:CONNECT_BOOTSTRAP_SERVERS}"
+def test_a_worker_setting_is_not_a_missing_secret():
+    assert render_connectors.is_worker_setting("CONNECT_BOOTSTRAP_SERVERS")
+    assert not render_connectors.is_worker_setting("SOME_OTHER_SECRET")
 
 
 def test_every_rendered_config_carries_its_own_name(tmp_path, monkeypatch):
@@ -112,14 +105,6 @@ def test_expansions_cover_every_port_and_dmi_only_where_a_station_exists():
     assert plain == [{}]
 
 
-def test_connectors_that_need_a_missing_secret_are_skipped(tmp_path, monkeypatch, capsys):
-    rendered = render(tmp_path, monkeypatch)
-
-    assert "webhook-sink" not in rendered
-    assert {"redis-sink", "hdfs-parquet-sink", "dma-csv-source"} <= set(rendered)
-    assert "ALERT_WEBHOOK_URL" in capsys.readouterr().err
-
-
 def test_dmi_connector_is_per_station_and_needs_no_key(tmp_path, monkeypatch):
     # DMI dropped API keys on 2 Dec 2025, so the connector renders without any secret.
     rendered = render(tmp_path, monkeypatch)
@@ -128,14 +113,6 @@ def test_dmi_connector_is_per_station_and_needs_no_key(tmp_path, monkeypatch):
     assert dmi == ["dmi-wind-dkebj-06080"]
     url = rendered["dmi-wind-dkebj-06080"]["camel.kamelet.http-source.url"]
     assert "api-key" not in url
-
-
-def test_sink_templates_are_left_alone(tmp_path, monkeypatch):
-    rendered = render(tmp_path, monkeypatch, ALERT_WEBHOOK_URL="http://h")
-
-    content = rendered["webhook-sink"]["connect.http.request.content"]
-    assert "{{value.alert_level}}" in content
-    assert rendered["webhook-sink"]["connect.http.endpoint"] == "${env:ALERT_WEBHOOK_URL}"
 
 
 def test_validate_response_errors_are_reported(tmp_path, capsys):
@@ -153,34 +130,3 @@ def test_validate_response_errors_are_reported(tmp_path, capsys):
     assert "topics: Missing required value" in capsys.readouterr().out
     response.write_text(json.dumps({"error_count": 0, "configs": []}))
     assert render_connectors.show_errors(response) == 0
-
-
-# --- design rules enforced on the connector files ---------------------------------------------
-
-
-def connector_config(name: str) -> dict:
-    return json.loads((REPO / "connect" / name).read_text())["config"]
-
-
-def topics_of(name: str) -> list[str]:
-    config = connector_config(name)
-    assert "topics.regex" not in config, "topic lists must be explicit, never a pattern"
-    return config["topics"].split(",")
-
-
-@pytest.mark.parametrize("file", ["redis-sink.json", "http-webhook-sink.json"])
-def test_history_topics_never_reach_redis_cassandra_or_alerts(file):
-    assert not [t for t in topics_of(file) if t.startswith("ais.history")]
-
-
-def test_only_the_hdfs_sink_reads_the_history_topics():
-    hdfs = topics_of("hdfs-parquet-sink.json")
-
-    assert "ais.history.position" in hdfs
-    assert "ais.history.static" in hdfs
-
-
-def test_every_sink_topic_has_a_schema():
-    schemas = {p.stem for p in (REPO / "schemas" / "avro").glob("*.avsc")}
-    for file in ("hdfs-parquet-sink.json", "redis-sink.json"):
-        assert set(topics_of(file)) <= schemas, file

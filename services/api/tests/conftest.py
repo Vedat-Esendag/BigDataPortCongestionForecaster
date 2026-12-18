@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from api.errors import StoreUnavailable
 from api.main import create_app
-from api.models import LivePosition, ShipForecast, Visit
+from api.models import LivePosition, RunInfo, ShipForecast, StatDocument, VesselProfile, Visit
 
 
 class DownStore:
@@ -36,10 +36,25 @@ class DownStore:
     async def stays(self, mmsi: int, start: datetime | None, end: datetime | None) -> list[Visit]:
         raise StoreUnavailable("cassandra", "fake outage")
 
-    async def forecast(self, port: str) -> list[ShipForecast]:
+    async def forecast(self, port: str, scored_at: datetime | None = None) -> list[ShipForecast]:
         raise StoreUnavailable("cassandra", "fake outage")
 
-    async def live(self, port: str) -> list[LivePosition]:
+    async def live(self, port: str, scored_at: datetime | None = None) -> list[LivePosition]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def runs(self, port: str, limit: int) -> list[RunInfo]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def run_at(self, port: str, scored_at: datetime) -> RunInfo | None:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def run_ships(self, port: str, scored_ats: list[datetime]) -> list[dict]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def profiles(self, port: str) -> list[VesselProfile]:
+        raise StoreUnavailable("cassandra", "fake outage")
+
+    async def stat(self, name: str) -> StatDocument | None:
         raise StoreUnavailable("cassandra", "fake outage")
 
 
