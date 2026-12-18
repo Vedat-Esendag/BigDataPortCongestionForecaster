@@ -89,6 +89,7 @@ spec:
                 requests:
                   cpu: "1"
                   memory: 6Gi
+                  ephemeral-storage: 500Mi
                 limits:
                   cpu: "2"
                   memory: 6Gi
