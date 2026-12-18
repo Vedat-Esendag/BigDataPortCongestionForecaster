@@ -221,7 +221,7 @@ tables are rebuilt by the load job, dropping and recreating them is also fine.
 The visits in Cassandra are derived, so what matters most is what deletes the data they are
 rebuilt from.
 
-- **Kafka** keeps messages 7 days (the broker default; no topic sets its own `retention.ms`).
+- **Kafka** keeps messages 7 days (the broker default), except `ais.position` and `ais.static`, which keep 14 days (`retention.ms`, set by the topic Job), so a recorder that was down for a long weekend can still catch up.
   After that a live message exists only if it was written to HDFS.
 - **HDFS** (`/lake`) keeps everything until a job replaces it. Cleaning a day again
   (`make k8s-dma-clean`) deletes that day's folder in `standardized` first and writes it anew
