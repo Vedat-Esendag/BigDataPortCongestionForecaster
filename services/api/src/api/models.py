@@ -144,3 +144,180 @@ class LivePosition(BaseModel):
     # The ship's last position up to scored_at.
     position_ts: datetime
     status: LiveStatus
+
+
+# ---------------------------------------------------------------- the dashboard (M2)
+# The models above are the tables' columns. The ones below are what the dashboard gets: the same
+# rows with the vessel's group added, and the new endpoints' answers.
+
+
+class VesselProfile(BaseModel):
+    """One vessel's profile: a row of vessel_profiles (spark/jobs/build_vessel_profiles.py)."""
+
+    port: str
+    mmsi: int
+    name: str | None
+    imo: str | None
+    # AIS type in DMA's text; null when the vessel only ever sent "Undefined"
+    ship_type: str | None
+    length: float | None
+    width: float | None
+    draught_min: float | None
+    draught_max: float | None
+    destinations: list[str] | None
+    # Country of the MMSI's first 3 digits (ITU), or "unknown"
+    flag: str
+    flag_mid: str | None
+    first_seen: datetime
+    last_seen: datetime
+    vessel_group: str
+    merchant: bool
+    # dma, live or dma,live: where the static data came from
+    sources: str
+    updated_at: datetime
+
+
+class GroupFields(BaseModel):
+    """The dashboard's vessel group (config/dashboard.yaml, vessel_groups). It comes from the
+    vessel's profile; a vessel without a profile yet (profiled false) gets the same rule applied
+    to what this row knows of it, and is never merchant without a known length."""
+
+    group: str
+    merchant: bool
+    profiled: bool
+
+
+class LiveVessel(LivePosition, GroupFields):
+    """A /live row with the vessel's group and size from its profile."""
+
+    length: float | None
+    width: float | None
+    flag: str | None
+    imo: str | None
+
+
+class ForecastVessel(ShipForecast, GroupFields):
+    """A /forecast row with the vessel's group and the range the dashboard shows.
+
+    range_min: the ETA is shown as eta plus or minus range_min minutes (config/dashboard.yaml,
+    eta_range). Null when no range applies: a model ETA, or a lead over the range's limit.
+    """
+
+    length: float | None
+    flag: str | None
+    range_min: float | None
+
+
+class VisitOut(Visit, GroupFields):
+    """A visit with its vessel's group.
+
+    known_arrival: false when the vessel was already inside when its data starts (quality reason
+    "already inside at window start"); its arrival time is only its first message, so arrival
+    charts leave it out.
+    """
+
+    known_arrival: bool
+
+
+class RunInfo(BaseModel):
+    """One scoring run (a row of eta_runs_by_port): when, how fresh, how many ships near port."""
+
+    port: str
+    scored_at: datetime
+    data_until: datetime | None
+    ships: int
+    heading_in: int
+    waiting_off_port: int
+    leaving: int
+    model_version: str
+
+
+class VisitStripItem(BaseModel):
+    visit_id: str
+    arrival: datetime
+    departure: datetime | None
+    stay_min: float | None
+    quality: Quality
+
+
+class VesselSummary(BaseModel):
+    """One vessel of /vessels: profile basics and its visits to the port.
+
+    usual_stay_min: the median stay of its complete visits. time_in_port_min: the sum of every
+    stay that has a departure. Both null without such visits.
+    """
+
+    mmsi: int
+    name: str | None
+    ship_type: str | None
+    group: str
+    merchant: bool
+    profiled: bool
+    length: float | None
+    flag: str | None
+    imo: str | None
+    visits: int
+    complete_visits: int
+    usual_stay_min: float | None
+    longest_stay_min: float | None
+    time_in_port_min: float | None
+    first_arrival: datetime | None
+    last_arrival: datetime | None
+    strip: list[VisitStripItem]
+
+
+class SameType(BaseModel):
+    """The other vessels of the same AIS type that visited, for comparison (medians)."""
+
+    ship_type: str
+    vessels: int
+    usual_stay_min: float | None
+    length_m: float | None
+    visits: float | None
+
+
+class VesselDetail(VesselSummary):
+    """/vessels/{mmsi}: the summary, the whole profile, the same-type medians and the vessel's
+    row in the newest run, if it is in the port box now."""
+
+    profile: VesselProfile | None
+    same_type: SameType | None
+    live: LiveVessel | None
+
+
+class VesselEta(BaseModel):
+    """One of our live ETAs for a vessel (a heading_in row), with its arrival when checked.
+
+    checked: false for runs after the last daily check (stats eta_live); arrival, error and
+    interrupted are then null.
+    """
+
+    scored_at: datetime
+    position_ts: datetime
+    distance_nm: float | None
+    sog: float | None
+    eta: datetime
+    minutes_to_arrival: float
+    method: str | None
+    range_min: float | None
+    crew_eta: datetime | None
+    checked: bool
+    arrival: datetime | None
+    error_min: float | None
+    interrupted: bool | None
+    inside_range: bool | None
+
+
+class VesselEtaHistory(BaseModel):
+    mmsi: int
+    # The time of the last daily check; rows after it are not checked yet.
+    checked_until: datetime | None
+    rows: list[VesselEta]
+
+
+class StatDocument(BaseModel):
+    """One document of dashboard_stats (spark/jobs/build_dashboard_stats.py)."""
+
+    name: str
+    updated_at: datetime
+    data: dict

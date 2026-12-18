@@ -31,6 +31,7 @@ log = logging.getLogger("kafka_to_lake")
 KAFKA_COLUMNS = ("partition", "offset")
 METADATA_COLUMNS = ("kafka_partition", "kafka_offset", "kafka_timestamp")
 DAY_COLUMN = "day"
+AIS_TOPICS = {"ais.position", "ais.static"}
 SECONDS_PER_DAY = 86400
 
 
@@ -55,6 +56,11 @@ def to_lake_rows(decoded: DataFrame, time_column: str = "event_time") -> DataFra
     fields = [name for name in decoded.columns if name not in ("key", *METADATA_COLUMNS)]
     day = F.coalesce(utc_day(F.col(time_column)), utc_day(F.col("kafka_timestamp")))
     return decoded.select("key", *fields, *METADATA_COLUMNS, day.alias(DAY_COLUMN))
+
+
+def writer_rows(rows: DataFrame, topic: str) -> DataFrame:
+    """Use one writer for small AIS batches and keep other topics unchanged."""
+    return rows.coalesce(1) if topic in AIS_TOPICS else rows
 
 
 def lake_dataset(topic: str) -> str:
@@ -96,8 +102,9 @@ def main() -> None:
     decoded = read_topic(
         spark, args.bootstrap, args.topic, starting_offsets="earliest", kafka_columns=KAFKA_COLUMNS
     )
+    rows = to_lake_rows(decoded, args.time_column)
     writer = (
-        to_lake_rows(decoded, args.time_column)
+        writer_rows(rows, args.topic)
         .writeStream.queryName(f"kafka_to_lake_{lake_dataset(args.topic)}")
         .format("parquet")
         .outputMode("append")

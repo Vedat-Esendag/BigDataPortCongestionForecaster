@@ -394,15 +394,15 @@ def test_the_scorer_and_the_schema_job_are_run_by_run_dma():
 CRON = SCHOOL / "scheduled" / "cronjob-score-eta.yaml"
 
 
-def test_the_scheduled_scorer_ships_suspended_and_never_overlaps():
-    """Every 15 minutes in UTC, suspended until resumed; one run at a time, and a few kept."""
+def test_the_scheduled_scorer_runs_and_never_overlaps():
+    """Every 15 minutes in UTC, not suspended; one run at a time, and a few kept."""
     cron = yaml.safe_load(CRON.read_text())
     spec = cron["spec"]
     job = spec["jobTemplate"]["spec"]
 
     assert cron["kind"] == "CronJob"
     assert (spec["schedule"], spec["timeZone"]) == ("*/15 * * * *", "Etc/UTC")
-    assert spec["suspend"] is True
+    assert spec["suspend"] is False
     assert spec["concurrencyPolicy"] == "Forbid"
     assert (spec["successfulJobsHistoryLimit"], spec["failedJobsHistoryLimit"]) == (3, 3)
     assert 0 < spec["startingDeadlineSeconds"] <= 15 * 60  # a missed run is skipped, not late

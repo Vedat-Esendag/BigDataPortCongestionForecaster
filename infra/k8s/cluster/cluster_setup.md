@@ -89,18 +89,16 @@ cassandra-0                        1/1     Running   0          5m
 hdfs-datanode-0                    1/1     Running   0          5m
 hdfs-namenode-0                    1/1     Running   0          5m
 kafka-0                            1/1     Running   0          5m
-ksqldb-6d9f8c7b5-x2k4p             1/1     Running   0          5m
-redis-5b7c9d8f6-q8w2n              1/1     Running   0          5m
 schema-registry-7c8d9f6b4-m3j7k    1/1     Running   0          5m
 ```
 
-The random endings on `ksqldb`, `redis` and `schema-registry` change every time those pods
+The random ending on `schema-registry` changes every time that pod
 restart, so copy the names from your own output. How to read the columns:
 
 - **READY `0/1`** means the pod is running but not answering yet. Normal for the first minute or
   two after a deploy; Cassandra is usually the slowest.
-- **STATUS `Init:0/1`** means it's waiting for something else first: Schema Registry and ksqlDB
-  wait for Kafka, the datanode waits for the namenode.
+- **STATUS `Init:0/1`** means it's waiting for something else first: Schema Registry waits for
+  Kafka, the datanode waits for the namenode.
 - **STATUS `CrashLoopBackOff`**, or a **RESTARTS** count that keeps climbing, means it keeps
   failing. Look at its logs (below) and tell the group.
 
@@ -136,7 +134,6 @@ Each service is empty for now, but these show that it answers and what it holds:
 ```bash
 kubectl exec kafka-0 -- kafka-topics --bootstrap-server localhost:9092 --list
 kubectl exec cassandra-0 -- cqlsh -e 'describe keyspaces'
-kubectl exec deploy/redis -- redis-cli info keyspace
 kubectl exec hdfs-namenode-0 -- hdfs dfs -ls /
 ```
 
@@ -146,7 +143,6 @@ port in one terminal (it keeps running until Ctrl+C), then use `localhost` in an
 ```bash
 kubectl port-forward svc/hdfs-namenode 9870      # HDFS web UI: http://localhost:9870
 kubectl port-forward svc/schema-registry 8081    # http://localhost:8081/subjects
-kubectl port-forward svc/ksqldb 8088             # http://localhost:8088/info
 ```
 
 This doesn't work for Kafka itself: the broker sends clients its in-cluster name, which your

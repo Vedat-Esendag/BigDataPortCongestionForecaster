@@ -26,10 +26,6 @@ RUN mkdir -p datastax-cassandra-sink \
     && curl -fsSL -o datastax-cassandra-sink/kafka-connect-cassandra-sink-${CASSANDRA_SINK_VERSION}.jar \
     "https://github.com/datastax/kafka-sink/releases/download/${CASSANDRA_SINK_VERSION}/kafka-connect-cassandra-sink-${CASSANDRA_SINK_VERSION}.jar"
 
-ARG REDIS_SINK_VERSION
-RUN curl -fsSL -o /tmp/p.zip "https://github.com/redis-field-engineering/redis-kafka-connect/releases/download/v${REDIS_SINK_VERSION}/redis-redis-kafka-connect-${REDIS_SINK_VERSION}.zip" \
-    && unzip -q /tmp/p.zip -d /plugins && rm /tmp/p.zip
-
 ARG LENSES_HTTP_SINK_VERSION
 RUN curl -fsSL -o /tmp/p.zip "https://github.com/lensesio/stream-reactor/releases/download/${LENSES_HTTP_SINK_VERSION}/kafka-connect-http-${LENSES_HTTP_SINK_VERSION}.zip" \
     && unzip -q /tmp/p.zip -d /plugins && rm /tmp/p.zip

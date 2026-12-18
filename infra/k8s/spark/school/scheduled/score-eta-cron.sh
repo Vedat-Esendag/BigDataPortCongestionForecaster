@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The score-eta CronJob on the school cluster (cronjob-score-eta.yaml): the live ETA every 15
 # minutes, written to Cassandra for /forecast.
-#   score-eta-cron.sh apply     create or update it from this folder, by its label; it stays suspended
+#   score-eta-cron.sh apply     create or update it from this folder, by its label; it is not suspended
 #   score-eta-cron.sh resume    let it run: from the next quarter hour
 #   score-eta-cron.sh suspend   stop new runs (a run in progress finishes)
 #   score-eta-cron.sh status    the CronJob, its last Jobs and the newest run's [score-eta] lines
@@ -84,7 +84,7 @@ case "$1" in
     connect
     check_disk
     kubectl -n "$NAMESPACE" apply -k "$FOLDER" -l "$SELECTOR"
-    echo "Applied; it is suspended. Start it with: make k8s-score-eta-cron ACTION=resume"
+    echo "Applied. It is not suspended. The next run starts at the next quarter hour."
     ;;
   resume)
     connect

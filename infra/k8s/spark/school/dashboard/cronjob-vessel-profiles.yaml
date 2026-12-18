@@ -1,0 +1,111 @@
+# spark/jobs/build_vessel_profiles.py once a day (M2): one profile per vessel seen in the port box,
+# from DMA's cleaned rows and the live static feed after the last DMA day, into vessel_profiles.
+# The API reads it for /vessels and for the group on /live, /visits and /forecast.
+#
+# 00:40 UTC: after the 00:10 refresh-visits run (7 to 13 minutes), so the day DMA published last
+# night is in. Spark in local mode in the Job's own pod, scratch on the /data disk, as
+# refresh-visits. A run that fails is retried by the next day's run.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vessel-profiles
+  labels:
+    scheduled: vessel-profiles
+spec:
+  schedule: "40 0 * * *"
+  timeZone: Etc/UTC
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        scheduled: vessel-profiles
+    spec:
+      backoffLimit: 0 # the next day's run is the retry
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            scheduled: vessel-profiles
+            spark-job: vessel-profiles-cron
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false # local mode: nothing here talks to the Kubernetes API
+          enableServiceLinks: false # else the cassandra Service sets CASSANDRA_PORT=tcp://<ip>:9042
+          securityContext: # the image says USER spark by name; Kubernetes needs the number
+            runAsNonRoot: true
+            runAsUser: 185
+            runAsGroup: 185
+          containers:
+            - name: build
+              image: spark-jobs
+              command: [/opt/spark/bin/spark-submit]
+              args:
+                - --master
+                - local[2]
+                - --deploy-mode
+                - client # spark-defaults.conf says cluster
+                - --name
+                - vessel-profiles-cron
+                - --driver-memory
+                - 4g
+                - --conf
+                - spark.ui.enabled=false
+                - --py-files
+                - /opt/app/spark/dist/common.zip
+                - /opt/app/spark/jobs/build_vessel_profiles.py
+              env:
+                - name: PYTHONPATH
+                  value: /opt/app:/opt/app/spark
+                - name: HDFS_URI # lake_path() reads it
+                  valueFrom:
+                    configMapKeyRef:
+                      name: spark-school-env
+                      key: HDFS_URI
+                - name: CASSANDRA_CONTACT_POINTS
+                  value: cassandra
+                - name: CASSANDRA_PORT
+                  value: "9042"
+                - name: CASSANDRA_KEYSPACE
+                  value: portcongestion
+                - name: SPARK_CONF_DIR # HDFS replication 1 and the session time zone
+                  value: /opt/spark/conf-school
+                - name: SPARK_LOCAL_DIRS # Spark's temp and shuffle files go to the scratch volume
+                  value: /spark-local
+                - name: TMPDIR
+                  value: /spark-local
+                - name: JAVA_TOOL_OPTIONS
+                  value: -Djava.io.tmpdir=/spark-local -Duser.timezone=UTC
+              volumeMounts:
+                - name: spark-conf
+                  mountPath: /opt/spark/conf-school
+                  readOnly: true
+                - name: spark-local
+                  mountPath: /spark-local
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 6Gi
+                limits:
+                  cpu: "2"
+                  memory: 6Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+          volumes:
+            - name: spark-conf
+              configMap:
+                name: spark-school-conf
+            - name: spark-local # scratch on the /data disk (#22), removed with the pod
+              ephemeral:
+                volumeClaimTemplate:
+                  spec:
+                    accessModes: [ReadWriteOnce]
+                    storageClassName: hostpath-custom
+                    resources:
+                      requests:
+                        storage: 10Gi

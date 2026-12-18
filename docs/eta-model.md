@@ -146,6 +146,8 @@ To see whether weather helps, train with `--weather compare`. Only snapshots tha
 
 This is weather that happened, not the forecast the live system would have had. So it shows whether weather explains delays; proving that live predictions from forecasts improve needs forecasts issued before each snapshot.
 
+**Result (16 Dec 2026): weather does not help.** On the history-box table with weather, the model with the four weather columns has a validation error of 355.4 min against 356.1 min without (-0.2 %, 95 % interval of the difference -16.2 to +14.1 min), and it is worse on the test split and in both earlier backtest folds. The live model therefore has no weather. The experiment (`training/weather_experiment.py`, with a placebo and paired intervals), the lateness by wind and waves (`jobs/weather_delay.py`) and all numbers are in [eta/weather.md](eta/weather.md).
+
 ## What a planner sees: errors at decision times, and ranges
 
 One averaged error doesn't tell a planner much. `common/eta_planning.py` adds two things, and the training job writes both into the metadata:
@@ -189,7 +191,7 @@ MLlib needs NumPy, which is pinned in two places: `spark/pyproject.toml` and `NU
 
 - **Short lead times for ships from far away.** The DMA loader keeps only rows inside the `ports.yaml` bbox, so a cargo ship is mostly first seen 1–2 h out. Crew boats working inside the box, and ships at the anchorage, reach further. The wider history box (`clean_dma.py --box history`, then `--source dma_history`) fixes this. In a one-day test it gave 13 of 15 arrivals snapshots more than 2 h out, up to 19 h. Remember that the live feed itself is estimated to see only 3–5 h out.
 - **Congestion features didn't help.** Ships in port as a feature made every rolling-fold check worse. The ship's own trip history helped only a little (mean 276 vs 282), in 2 of 4 folds, so it was left out. The congestion forecast (`docs/congestion-forecast.md`) answers the planner's question directly instead.
-- **Weather is history, not forecasts.** See the weather section above. Wind and wave directions are left out until they're split into sine and cosine.
+- **Weather is history, not forecasts, and it didn't help.** See the weather section above and [eta/weather.md](eta/weather.md). It is one lookup point at the port. Wind and wave directions are left out until they're split into sine and cosine.
 - **Lightly tuned.** GBT `maxDepth` 5 and `maxIter` 50 did as well as deeper trees on the validation set. The switch thresholds of 180 min and 2 kn were chosen on the validation set too, so only the test period's numbers are unbiased. Weighting by lead time is still worth trying.
 - **No live scoring yet.** The streaming job should load the newest model and build the same feature columns from the live positions. It should then show the prediction plus the range from `ranges` in the metadata (`eta_planning.with_range`).
 
