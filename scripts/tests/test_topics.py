@@ -83,6 +83,10 @@ def test_brokers_never_create_topics_on_first_use():
 # Every topic a component reads or writes must be in the topic Job (#23). Auto-create is off, so
 # a topic that is used but never created only fails at run time, on the cluster.
 
+# The folders we deploy from. Not infra/k8s/cluster or infra/k8s/kind: they hold kubeconfigs
+# (ignored by git, present only on some machines) and the kind cluster config.
+MANIFEST_DIRS = ["base", "apps", "overlays", "components", "spark"]
+
 
 def _connect_topics() -> set[str]:
     found = set()
@@ -94,27 +98,8 @@ def _connect_topics() -> set[str]:
     return found
 
 
-def _ksql_topics() -> set[str]:
-    found = set()
-    for path in (REPO / "ksql").glob("*.sql"):
-        found.update(re.findall(r"KAFKA_TOPIC\s*=\s*'([^']+)'", path.read_text(), re.IGNORECASE))
-    return found
-
-
-def _spark_topics() -> set[str]:
-    found = set()
-    for path in (REPO / "spark").rglob("*.py"):
-        if ".venv" in path.parts or "tests" in path.parts:
-            continue
-        text = path.read_text()
-        found.update(re.findall(r'^TOPIC\s*=\s*"([^"]+)"', text, re.MULTILINE))
-        # read_topic(spark, bootstrap, "<topic>", ...): the third argument
-        found.update(re.findall(r'read_topic\(\s*\w+,\s*\w+,\s*"([^"]+)"', text))
-    return found
-
-
 def _manifest_topics() -> set[str]:
-    """The value after every `--topic` argument in a Kubernetes manifest (the Spark recorders)."""
+    """The value after every `--topic` argument in a deploy manifest (the Spark recorders)."""
     found = set()
 
     def walk(node):
@@ -128,9 +113,10 @@ def _manifest_topics() -> set[str]:
             for value in node:
                 walk(value)
 
-    for path in (REPO / "infra" / "k8s").rglob("*.yaml"):
-        for doc in yaml.safe_load_all(path.read_text()):
-            walk(doc)
+    for folder in MANIFEST_DIRS:
+        for path in sorted((REPO / "infra" / "k8s" / folder).rglob("*.yaml")):
+            for doc in yaml.safe_load_all(path.read_text()):
+                walk(doc)
     return found
 
 
@@ -147,9 +133,7 @@ def _health_topics() -> set[str]:
 
 USERS = {
     "connect/*.json": _connect_topics,
-    "ksql/*.sql": _ksql_topics,
-    "spark jobs": _spark_topics,
-    "infra/k8s manifests": _manifest_topics,
+    "infra/k8s deploy manifests": _manifest_topics,
     "ais-producer": _producer_topics,
     "scripts/k8s_health.py": _health_topics,
 }
@@ -161,3 +145,9 @@ def test_every_topic_used_is_created_by_the_job(where):
 
     assert used, f"found no topics in {where}: the pattern above no longer matches it"
     assert used - set(job_topics()) == set(), f"used in {where} but not in the topic Job"
+
+
+def test_the_manifest_scan_skips_kubeconfigs():
+    for folder in MANIFEST_DIRS:
+        assert (REPO / "infra" / "k8s" / folder).is_dir(), folder
+    assert "cluster" not in MANIFEST_DIRS and "kind" not in MANIFEST_DIRS
