@@ -1,9 +1,8 @@
 # spark/jobs/clean_dma.py --box history in cluster mode (#77): the same DMA landing CSVs as
 # clean-dma, cut to the wider history box (config/ports.yaml history_bbox), written to a NEW
 # folder, source=dma_history_main, under /lake/standardized/ais_positions, /lake/quarantine and
-# /lake/standardized/_loads. The existing source=dma_history (built on 7-8 Dec by a Job whose code
-# came from the history-box-code ConfigMap, not from an image) is never touched. Don't apply this
-# file directly and don't edit the days in it: run
+# /lake/standardized/_loads. The existing source=dma_history (built on 7-8 Dec) is never touched.
+# Don't apply this file directly and don't edit the days in it: run
 #   make k8s-dma-clean-history FROM=2026-08-01 TO=2026-11-27
 # (infra/k8s/spark/school/run-dma.sh sets DMA_FROM / DMA_TO), then, once it has finished,
 #   make k8s-dma-cleanup

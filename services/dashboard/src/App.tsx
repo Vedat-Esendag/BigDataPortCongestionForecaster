@@ -1,127 +1,109 @@
-import { useEffect, useMemo, useState } from "react";
-import { ForecastPanel } from "./components/ForecastPanel";
-import { MovementsChart, type Bucket } from "./components/MovementsChart";
-import { PortMap } from "./components/PortMap";
-import { StaysTable } from "./components/StaysTable";
-import type { MovementBucket, PortInfo, Visit } from "./types";
-import { useLive } from "./useLive";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import type { RunInfo } from "./api.ts";
+import { VesselPanel } from "./components/VesselPanel.tsx";
+import { clock, now, weekdayDay } from "./time.ts";
+import { useApi } from "./useApi.ts";
 
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`/api${path}`);
-  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-  return (await response.json()) as T;
+// Four pages, chosen by the address (#/now, #/history, #/vessels, #/data), and one vessel panel
+// that any page can open. Now is the home page. The map's code loads only with the Now page.
+
+const Now = lazy(() => import("./pages/Now.tsx"));
+const History = lazy(() => import("./pages/History.tsx"));
+const Vessels = lazy(() => import("./pages/Vessels.tsx"));
+const Data = lazy(() => import("./pages/Data.tsx"));
+
+const PAGES = [
+  { path: "now", label: "Now", title: "Now" },
+  { path: "history", label: "History", title: "History" },
+  { path: "vessels", label: "Vessels", title: "Vessels" },
+  { path: "data", label: "Data and accuracy", title: "Data and accuracy" },
+] as const;
+type PagePath = (typeof PAGES)[number]["path"];
+
+function currentPage(): PagePath {
+  const p = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+  return (PAGES.find((x) => x.path === p)?.path ?? "now") as PagePath;
 }
 
-// `large=true` asks the API for merchant calls only (Cargo, Tanker, or 90 m and up); most visits
-// are harbour craft such as pilots, tugs and ferries.
-function withLarge(path: string, merchantOnly: boolean): string {
-  if (!merchantOnly) return path;
-  return `${path}${path.includes("?") ? "&" : "?"}large=true`;
-}
-
-// An MMSI always has 9 digits. Shorter input filters the loaded visits as you type.
-const FULL_MMSI = /^\d{9}$/;
+export const OpenVessel = createContext<(mmsi: number) => void>(() => undefined);
+export const useOpenVessel = () => useContext(OpenVessel);
 
 export default function App() {
-  const [ports, setPorts] = useState<PortInfo[]>([]);
-  const [portId, setPortId] = useState<string | null>(null);
-  const [bucket, setBucket] = useState<Bucket>("day");
-  // On by default: the customer is a port planner, and most visits are harbour craft.
-  const [merchantOnly, setMerchantOnly] = useState(true);
-  const [movements, setMovements] = useState<MovementBucket[]>([]);
-  const [visits, setVisits] = useState<Visit[]>([]);
-  const [mmsi, setMmsi] = useState("");
-  const [stays, setStays] = useState<Visit[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState<PagePath>(currentPage);
+  const [vessel, setVessel] = useState<number | null>(null);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
 
-  // The first configured port is the default, so the map starts there.
   useEffect(() => {
-    getJson<PortInfo[]>("/ports")
-      .then((list) => {
-        setPorts(list);
-        setPortId(list[0]?.id ?? null);
-      })
-      .catch((e: Error) => setError(e.message));
+    const onHash = () => setPage(currentPage());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  // Arrivals and departures for the chart, again whenever the bucket size or the filter changes.
+  // On a page change (not the first load), move focus to the page, as a full page load would
+  const shownPage = useRef(page);
   useEffect(() => {
-    getJson<MovementBucket[]>(withLarge(`/movements?bucket=${bucket}`, merchantOnly))
-      .then(setMovements)
-      .catch((e: Error) => setError(e.message));
-  }, [bucket, merchantOnly]);
+    const title = PAGES.find((p) => p.path === page)?.title ?? "Now";
+    document.title = `${title}, Port Analysis Tool`;
+    if (shownPage.current !== page) document.getElementById("main")?.focus();
+    shownPage.current = page;
+  }, [page]);
 
-  useEffect(() => {
-    getJson<Visit[]>(withLarge("/visits", merchantOnly))
-      .then((list) => {
-        setVisits(list);
-        setError(null);
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [merchantOnly]);
-
-  // A full MMSI asks the API for that vessel's stays, newest first.
-  useEffect(() => {
-    if (!FULL_MMSI.test(mmsi)) {
-      setStays(null);
-      return;
-    }
-    let current = true; // ignore a late answer for an MMSI that is no longer typed
-    getJson<Visit[]>(`/vessels/${mmsi}/stays`)
-      .then((list) => current && setStays(list))
-      .catch((e: Error) => setError(e.message));
-    return () => {
-      current = false;
-    };
-  }, [mmsi]);
-
-  const port = useMemo(() => ports.find((p) => p.id === portId) ?? null, [ports, portId]);
-  // The live ships near the port for the map (#81), refreshed every minute.
-  const live = useLive(portId);
-  // One vessel's stays come from their own endpoint, which has no large filter, so filter here.
-  const shown = useMemo(
-    () =>
-      stays?.filter((v) => !merchantOnly || v.large) ??
-      visits.filter((v) => String(v.mmsi).startsWith(mmsi)),
-    [stays, visits, mmsi, merchantOnly],
-  );
+  const open = useCallback((mmsi: number) => {
+    setOpener(document.activeElement as HTMLElement | null);
+    setVessel(mmsi);
+  }, []);
+  const close = useCallback(() => {
+    setVessel(null);
+    opener?.focus();
+  }, [opener]);
 
   return (
-    <div className="app">
-      <header>
-        <h1>Port Analysis Tool</h1>
-        <label>
-          Port{" "}
-          <select value={portId ?? ""} onChange={(e) => setPortId(e.target.value)}>
-            {ports.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
+    <OpenVessel.Provider value={open}>
+      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>
+        Skip to the page
+      </a>
+      <header className="top">
+        <div className="top-inner">
+          <div className="brand">Port Analysis Tool</div>
+          <nav className="nav" aria-label="Main">
+            {PAGES.map((p) => (
+              <a key={p.path} href={`#/${p.path}`} aria-current={page === p.path ? "page" : undefined}>
+                {p.label}
+              </a>
             ))}
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={merchantOnly}
-            onChange={(e) => setMerchantOnly(e.target.checked)}
-          />{" "}
-          Merchant ships only
-        </label>
+          </nav>
+          <RunStatus />
+        </div>
       </header>
-
-      {error && <p role="alert">Could not reach the API: {error}</p>}
-
-      <main>
-        <div className="map-column">
-          {port ? <PortMap port={port} ships={live.positions} /> : <p>Loading ports...</p>}
-        </div>
-        <div className="side-column">
-          {port && <ForecastPanel key={port.id} port={port.id} merchantOnly={merchantOnly} />}
-          <MovementsChart movements={movements} bucket={bucket} onBucketChange={setBucket} />
-          <StaysTable visits={shown} mmsi={mmsi} onMmsiChange={setMmsi} />
-        </div>
+      <main id="main" tabIndex={-1}>
+        <Suspense fallback={<p className="loading">Loading the page</p>}>
+          {page === "now" && <Now />}
+          {page === "history" && <History />}
+          {page === "vessels" && <Vessels />}
+          {page === "data" && <Data />}
+        </Suspense>
       </main>
+      {vessel !== null && <VesselPanel mmsi={vessel} onClose={close} />}
+    </OpenVessel.Provider>
+  );
+}
+
+// "Last ETA run 16:15, Tue 15 Dec. All times Danish." The dot is blue while runs are fresh,
+// red when the last run is more than 30 minutes old.
+function RunStatus() {
+  const runs = useApi<RunInfo[]>("/forecast/runs?limit=1", { pollMs: 60_000 });
+  const last = runs.data?.[0];
+  const stale = last ? now() - Date.parse(last.scored_at) > 30 * 60_000 : true;
+  let text = "Loading the last ETA run.";
+  if (runs.error && !last) text = "The last ETA run could not be loaded.";
+  else if (runs.data && !last) text = "No ETA run stored yet.";
+  else if (last) text = `Last ETA run ${clock(last.scored_at)}, ${weekdayDay(last.scored_at)}.`;
+  return (
+    <div className="top-status" role="status">
+      <span className="dot" style={{ background: stale ? "#F97066" : "#8EC1E0" }} aria-hidden="true" />
+      <span>
+        {text} All times Danish.
+      </span>
     </div>
   );
 }

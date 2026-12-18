@@ -1,6 +1,5 @@
 # Tunable thresholds. All values are starting points to be tuned once real data flows.
-# ksql/alerts.sql repeats the alert numbers as literals (ksqlDB cannot read this file).
-# Keep them in sync until scripts render the ksql file from here (TODO(F13)).
+# train_eta.py reads window_coverage through load_thresholds(), which also requires alerts.
 
 late:
   # A ship is late when its predicted ETA is more than this many minutes after its broadcast ETA.

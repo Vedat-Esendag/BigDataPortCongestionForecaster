@@ -130,3 +130,41 @@ CREATE TABLE IF NOT EXISTS live_positions_by_run (
   status             text,      -- heading_in, waiting_off_port, leaving, or in_port (in the harbour)
   PRIMARY KEY ((port, scored_at), mmsi)
 );
+
+-- The dashboard (M2). Both tables are written once a day by Spark jobs and read by the API.
+
+-- One profile per vessel seen in the port box, from the static data it sent: DMA's rows, and the
+-- live feed's after the last DMA day (spark/jobs/build_vessel_profiles.py). One partition per
+-- port, so GET /vessels reads one partition and GET /vessels/{mmsi} one row. vessel_group is the
+-- dashboard's group (spark/common/vessel_groups.py); merchant is vessel_group = 'merchant'.
+CREATE TABLE IF NOT EXISTS vessel_profiles (
+  port          text,
+  mmsi          bigint,
+  name          text,
+  imo           text,
+  ship_type     text,      -- AIS type in DMA's text; null when only "Undefined" was sent
+  length        double,    -- metres
+  width         double,
+  draught_min   double,
+  draught_max   double,
+  destinations  list<text>, -- the 3 sent most often, upper-cased
+  flag          text,      -- country of the MMSI's MID (ITU), or "unknown"
+  flag_mid      text,
+  first_seen    timestamp,
+  last_seen     timestamp,
+  vessel_group  text,      -- merchant, offshore_service, wind_crew, tugs_pilots,
+                           -- rescue_standby, dredging, fishing or passenger
+  merchant      boolean,
+  sources       text,      -- dma, live or dma,live
+  updated_at    timestamp,
+  PRIMARY KEY ((port), mmsi)
+);
+
+-- Figures for the "Data and accuracy" page, one JSON document per name: eta_test, eta_live,
+-- crew_eta, pipeline, quality (spark/jobs/build_dashboard_stats.py). GET /stats/{name} serves one.
+CREATE TABLE IF NOT EXISTS dashboard_stats (
+  name        text,
+  json        text,
+  updated_at  timestamp,
+  PRIMARY KEY ((name))
+);

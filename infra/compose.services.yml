@@ -4,8 +4,8 @@
 #
 # All services, grouped by profile:
 #   core        Kafka (KRaft), Schema Registry, Kafka Connect, Redpanda Console
-#   storage     Cassandra, Redis, HDFS (namenode + datanode)
-#   apps        Spark, AIS producer, ksqlDB, API, dashboard
+#   storage     Cassandra, HDFS (namenode + datanode)
+#   apps        Spark, AIS producer, API, dashboard
 #   monitoring  Kafka lag exporter, Prometheus, Grafana
 #
 # Versions come from ../versions.env. Secrets come from ../.env (optional, gitignored) and are
@@ -92,7 +92,6 @@ services:
         CAMEL_HTTP_SOURCE_VERSION: ${CAMEL_HTTP_SOURCE_VERSION}
         HDFS_SINK_VERSION: ${HDFS_SINK_VERSION}
         CASSANDRA_SINK_VERSION: ${CASSANDRA_SINK_VERSION}
-        REDIS_SINK_VERSION: ${REDIS_SINK_VERSION}
         LENSES_HTTP_SINK_VERSION: ${LENSES_HTTP_SINK_VERSION}
     image: portcongestion/connect:${CP_VERSION}
     profiles: [core]
@@ -181,24 +180,6 @@ services:
     entrypoint: ["cqlsh", "cassandra", "-f", "/cql/schema.cql"]
     restart: "no"
 
-  redis:
-    image: redis:${REDIS_VERSION}
-    profiles: [storage]
-    hostname: redis
-    # Same settings file as on Kubernetes: AOF persistence, keyspace events for the API's live
-    # push, memory cap. Each setting is explained in that file.
-    command: ["redis-server", "/etc/redis/redis.conf"]
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
-      - ./k8s/base/redis/redis.conf:/etc/redis/redis.conf:ro
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-
   namenode:
     image: apache/hadoop:${HADOOP_VERSION}
     platform: linux/amd64 # the official image has no arm64 build; ARM machines (Apple Silicon, Linux ARM) run it emulated
@@ -269,7 +250,7 @@ services:
     restart: "no"
 
   # ---------------------------------------------------------------- apps
-  spark: # idle container to spark-submit from:  make spark-live
+  spark: # idle container to spark-submit from:  make spark-lake
     build:
       context: ..
       dockerfile: spark/Dockerfile
@@ -288,7 +269,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SCHEMA_REGISTRY_URL: http://schema-registry:8081
       HDFS_URI: hdfs://namenode:8020
-      CHECKPOINT_DIR: hdfs://namenode:8020/checkpoints/live_job
+      CHECKPOINT_DIR: hdfs://namenode:8020/checkpoints/spark
       CONFIG_DIR: /opt/app/config
       AVRO_SCHEMA_DIR: /opt/app/schemas/avro
     volumes:
@@ -317,45 +298,6 @@ services:
       PRODUCER_METRICS_PORT: "9100"
     volumes:
       - ../config:/app/config:ro # change a bounding box without rebuilding the image
-
-  ksqldb:
-    image: confluentinc/cp-ksqldb-server:${CP_VERSION}
-    profiles: [apps]
-    hostname: ksqldb
-    depends_on:
-      <<: *kafka-dependency
-    restart: on-failure
-    ports:
-      - "8088:8088"
-    environment:
-      KSQL_BOOTSTRAP_SERVERS: kafka:29092
-      KSQL_LISTENERS: http://0.0.0.0:8088
-      KSQL_KSQL_SCHEMA_REGISTRY_URL: http://schema-registry:8081
-      KSQL_KSQL_SERVICE_ID: portcongestion_
-    healthcheck:
-      # The Confluent images (CP 8) have no curl, so the request is sent from bash.
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8088 && printf 'GET /info HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
-      interval: 15s
-      timeout: 5s
-      retries: 20
-      start_period: 30s
-
-  ksql-init: # one-shot: runs the statements in ksql/, retrying until topics and schemas exist
-    image: confluentinc/cp-ksqldb-cli:${CP_VERSION}
-    profiles: [apps]
-    depends_on:
-      ksqldb:
-        condition: service_healthy
-    volumes:
-      - ../ksql:/ksql:ro
-    entrypoint:
-      - sh
-      - -c
-      - >
-        for f in history_split alerts; do
-        until ksql http://ksqldb:8088 --file /ksql/$$f.sql; do
-        echo "waiting for topics and schemas, retrying $$f.sql"; sleep 10; done; done
-    restart: "no"
 
   api:
     build:
@@ -445,7 +387,6 @@ services:
 volumes:
   kafka-data:
   cassandra-data:
-  redis-data:
   namenode-data:
   datanode-data:
   prometheus-data:

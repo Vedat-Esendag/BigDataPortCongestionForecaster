@@ -19,7 +19,10 @@ Weather data by Open-Meteo.com, CC BY 4.0.
 
 from __future__ import annotations
 
-from pyspark.sql import Column, DataFrame, SparkSession
+import itertools
+from collections.abc import Sequence
+
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 # Open-Meteo variable -> our column name
@@ -40,6 +43,11 @@ WEATHER_FEATURES: list[str] = ["wind_speed_kn", "wind_gust_kn", "wave_height_m",
 # Wave buckets for the delay table. Below 1 m is calm for ships of this size; crew transfer
 # vessels to the wind farms usually stop near 1.5 m.
 WAVE_EDGES = (0.0, 1.0, 1.5, 2.0, 3.0)
+# Wind buckets, in knots, on the Beaufort steps: under 11 kn is at most a gentle breeze (force 0
+# to 3), then force 4, 5, 6 and 7 one by one, and 34 kn and up is a gale (force 8+).
+WIND_EDGES = (0.0, 11.0, 17.0, 22.0, 28.0, 34.0)
+# A bucket with fewer arrivals than this is marked small_n: its numbers are a hint, not a finding.
+SMALL_N = 30
 
 
 def _hourly(spark: SparkSession, path: str, variables: dict[str, str]) -> DataFrame:
@@ -76,13 +84,29 @@ def without_weather(df: DataFrame) -> DataFrame:
     return df
 
 
+def bucket_labels(edges: Sequence[float], unit: str) -> list[str]:
+    """['0-1 m', '1-1.5 m', ..., '3+ m'] for the lower edges (0, 1, 1.5, 2, 3) and unit 'm'."""
+    labels = [f"{lo:g}-{hi:g} {unit}" for lo, hi in itertools.pairwise(edges)]
+    return [*labels, f"{edges[-1]:g}+ {unit}"]
+
+
+def bucket(value: Column, edges: Sequence[float], unit: str) -> Column:
+    """The bucket_labels label `value` falls in (null stays null, below the first edge is null)."""
+    labels = bucket_labels(edges, unit)
+    expr = F.when(value >= edges[-1], F.lit(labels[-1]))
+    for lo, label in zip(reversed(edges[:-1]), reversed(labels[:-1]), strict=True):
+        expr = expr.when(value >= lo, F.lit(label))
+    return expr
+
+
 def wave_bucket(height: Column) -> Column:
     """'0-1 m', '1-1.5 m', ... '3+ m' (null stays null)."""
-    edges = WAVE_EDGES
-    expr = F.when(height >= edges[-1], F.lit(f"{edges[-1]:g}+ m"))
-    for lo, hi in zip(reversed(edges[:-1]), reversed(edges[1:]), strict=True):
-        expr = expr.when(height >= lo, F.lit(f"{lo:g}-{hi:g} m"))
-    return expr
+    return bucket(height, WAVE_EDGES, "m")
+
+
+def wind_bucket(speed: Column) -> Column:
+    """'0-11 kn', '11-17 kn', ... '34+ kn' (null stays null)."""
+    return bucket(speed, WIND_EDGES, "kn")
 
 
 def delay_by_waves(df: DataFrame) -> DataFrame:
@@ -111,3 +135,81 @@ def delay_by_waves(df: DataFrame) -> DataFrame:
         )
         .orderBy("waves")
     )
+
+
+def delay_per_arrival(
+    df: DataFrame,
+    *,
+    lead_min: float = 0.0,
+    within_min: float = 60.0,
+    eta_window_min: float = 4320.0,
+) -> DataFrame:
+    """One row per arrival: the snapshot that says what the crew expected, with its weather.
+
+    df is the ETA training table (common.eta_dataset.OUTPUT_COLUMNS), which has many snapshots
+    per arrival. Counting snapshots would count a long approach 90 times, so each arrival gives
+    one row: the snapshot nearest the arrival that
+      - is at least `lead_min` and less than `lead_min + within_min` minutes before the arrival
+        (lead_min 0: at harbour entry, as the dashboard's crew ETA figures),
+      - has a crew ETA at most `eta_window_min` away from the snapshot time, before or after.
+        Further away it is left over from another voyage or mistyped (DMA dates some into the
+        next year). An ETA that has just passed stays in: that ship is late, which is the point.
+      - has all the weather features.
+    `delay_minutes` is arrival minus crew ETA: positive, the ship reached the harbour after the
+    time the crew sent; negative, before it. The weather is that snapshot's (with_weather).
+    """
+    usable = (
+        F.col("delay_minutes").isNotNull()
+        & (F.abs(F.col("broadcast_minutes_to_arrival")) <= F.lit(float(eta_window_min)))
+        & (F.col("minutes_to_arrival") >= F.lit(float(lead_min)))
+        & (F.col("minutes_to_arrival") < F.lit(float(lead_min + within_min)))
+    )
+    for c in WEATHER_FEATURES:
+        usable = usable & F.col(c).isNotNull()
+    nearest = Window.partitionBy("mmsi", "arrival").orderBy(
+        F.col("minutes_to_arrival").asc(), F.col("snapshot_ts").desc()
+    )
+    return (
+        df.where(usable).withColumn("_k", F.row_number().over(nearest)).where("_k = 1").drop("_k")
+    )
+
+
+def delay_by_bucket(
+    arrivals: DataFrame, column: str, edges: Sequence[float], unit: str
+) -> list[dict]:
+    """delay_minutes per bucket of `column`: n, ships, mean, median and p90, in bucket order.
+
+    arrivals: delay_per_arrival's rows (one per arrival). Every bucket is listed; an empty one
+    has n 0 and null figures. small_n marks a bucket with fewer than SMALL_N arrivals. The mean
+    moves a lot with a few very late ships, so read it next to the median.
+    """
+    found = {
+        r["bucket"]: r
+        for r in arrivals.withColumn("bucket", bucket(F.col(column), edges, unit))
+        .where(F.col("bucket").isNotNull())
+        .groupBy("bucket")
+        .agg(
+            F.count("*").alias("n"),
+            F.count_distinct("mmsi").alias("ships"),
+            F.avg("delay_minutes").alias("mean_delay_min"),
+            F.percentile("delay_minutes", F.lit(0.5)).alias("median_delay_min"),
+            F.percentile("delay_minutes", F.lit(0.9)).alias("p90_delay_min"),
+        )
+        .collect()
+    }
+    rows = []
+    for label in bucket_labels(edges, unit):
+        r = found.get(label)
+        n = r["n"] if r else 0
+        rows.append(
+            {
+                "bucket": label,
+                "n": n,
+                "ships": r["ships"] if r else 0,
+                "mean_delay_min": round(r["mean_delay_min"], 1) if r else None,
+                "median_delay_min": round(r["median_delay_min"], 1) if r else None,
+                "p90_delay_min": round(r["p90_delay_min"], 1) if r else None,
+                "small_n": n < SMALL_N,
+            }
+        )
+    return rows

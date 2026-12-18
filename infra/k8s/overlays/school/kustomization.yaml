@@ -57,3 +57,18 @@ patches:
       - op: add
         path: /spec/storageClassName
         value: hostpath-custom
+  # School only. The base limit is 1Gi with no heap, and the JVM then caps itself at 256Mi.
+  # The cgroup killed the process on 15 Dec 2026 (exit 137) while it was still starting.
+  # 2g is the heap. The other 2Gi is for off-heap. A bare 2 would become -Xmx2m.
+  - target:
+      kind: StatefulSet
+      name: hdfs-namenode
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 4Gi
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: HADOOP_HEAPSIZE_MAX
+          value: 2g

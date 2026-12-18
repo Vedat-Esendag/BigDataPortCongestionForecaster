@@ -9,8 +9,8 @@ once per port in config/ports.yaml, so no port-specific value lives in a connect
     {{OPEN_METEO_LON}}   weather lookup longitude
     {{DMI_STATION_ID}}   DMI station id (one connector per port and station)
 
-Only these exact tokens are replaced. Other braces (the HTTP sink's {{value.field}} templates)
-and Kafka config provider references (${env:NAME}) are left alone.
+Only these exact tokens are replaced. Other braces and Kafka config provider references
+(${env:NAME}) are left alone.
 
 A connector that references ${env:NAME} is skipped, with a note on stderr, when NAME is not set
 in this process's environment. The Connect worker resolves these at run time from its own
@@ -70,8 +70,7 @@ ENV_REFERENCE = re.compile(r"\$\{env:([A-Za-z0-9_]+)\}")
 def is_worker_setting(name: str) -> bool:
     """CONNECT_* variables are the Connect worker's own settings (CONNECT_BOOTSTRAP_SERVERS and
     so on). The worker always has them, so a connector may reference them even though the shell
-    deploying it does not. The filepulse source uses this to find Kafka in compose (kafka:29092)
-    and on Kubernetes (kafka:9092) with one config."""
+    deploying it does not."""
     return name.startswith("CONNECT_")
 
 
