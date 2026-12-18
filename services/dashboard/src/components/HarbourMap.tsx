@@ -7,7 +7,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef, useState } from "react";
 import type { LiveVessel } from "../api.ts";
 import { AMBER, groupColor, groupLabel, STATUS_COLOR, STATUS_LABEL } from "../groups.ts";
-import { aheadPoint } from "../logic/now.ts";
+import { aheadPoint, fitPadding } from "../logic/now.ts";
 import { clock } from "../time.ts";
 import { HARBOUR_ZONE, NORDBY_ZONE, ring } from "../zones.ts";
 
@@ -93,6 +93,13 @@ export function harbourBounds(vessels: LiveVessel[]): maplibregl.LngLatBoundsLik
     [Math.min(...lons), Math.min(...lats)],
     [Math.max(...lons), Math.max(...lats)],
   ];
+}
+
+// The open "Map layers" panel's width, or 0 when it is closed or hidden (narrow screens).
+function layersPanelWidth(): number {
+  const panel = document.querySelector<HTMLDetailsElement>("details.layers");
+  if (!panel || !panel.open || getComputedStyle(panel).display === "none") return 0;
+  return panel.offsetWidth;
 }
 
 export function HarbourMap(props: Props) {
@@ -242,7 +249,7 @@ export function HarbourMap(props: Props) {
     if (!fitted.current) {
       fitted.current = true;
       m.resize();
-      m.fitBounds(harbourBounds(vessels), { padding: 40, duration: 0, maxZoom: 14 });
+      m.fitBounds(harbourBounds(vessels), { padding: fitPadding(layersPanelWidth(), m.getContainer().clientWidth), duration: 0, maxZoom: 14 });
     }
   }, [vessels, colorBy, ready]);
 
@@ -284,7 +291,11 @@ export function HarbourMap(props: Props) {
   useEffect(() => {
     const m = map.current;
     if (!m || !fitRequest) return;
-    m.fitBounds(harbourBounds(latest.current.vessels), { padding: 40, maxZoom: 14, duration: reducedMotion() ? 0 : 600 });
+    m.fitBounds(harbourBounds(latest.current.vessels), {
+      padding: fitPadding(layersPanelWidth(), m.getContainer().clientWidth),
+      maxZoom: 14,
+      duration: reducedMotion() ? 0 : 600,
+    });
   }, [fitRequest]);
 
   return (
