@@ -73,6 +73,11 @@ export function duration(minutes: number | null | undefined): string {
   return h > 0 ? `${h} h ${m} min` : `${m} min`;
 }
 
+// A count with its noun: 1 -> "1 vessel", 12 -> "12 vessels", 1500 -> "1,500 visits".
+export function plural(n: number, noun: string): string {
+  return `${n.toLocaleString("en-GB")} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 // "how long ago", for status lines: "4 min ago", "2 h 10 min ago".
 export function ago(iso: string, now: number): string {
   const minutes = (now - new Date(iso).getTime()) / 60_000;

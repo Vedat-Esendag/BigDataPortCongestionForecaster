@@ -8,7 +8,7 @@ import {
   arrivalsPerDay, BLOCKS, cards, heatmap, inCell, inGroup, inPeriod, inPortOnDay, monthShort,
   periods, stayBins, visitsByGroup, type Period,
 } from "../logic/history.ts";
-import { clock, dateKey, dayClock, duration, weekdayDay, WEEKDAYS, WEEKDAYS_SHORT } from "../time.ts";
+import { clock, dateKey, dayClock, duration, plural, weekdayDay, WEEKDAYS, WEEKDAYS_SHORT } from "../time.ts";
 import { useApi } from "../useApi.ts";
 
 // What the details column shows: the visits behind whatever was selected.
@@ -245,7 +245,7 @@ function Stays({ rows, selected, onPick }: { rows: Visit[]; selected: Selection 
     <section className="section" aria-labelledby="stays-h">
       <div className="section-head">
         <h2 id="stays-h">Stay lengths</h2>
-        <span className="small">{n} complete visits</span>
+        <span className="small">{plural(n, "complete visit")}</span>
       </div>
       <BarChart
         bars={bins.map((b, i) => ({
@@ -335,7 +335,7 @@ function Details({ selection, rows, groupRows, group }: { selection: Selection |
     return (
       <aside className="details" aria-label="Details">
         <h2>Vessels</h2>
-        <p className="small">{vessels.length} vessels, most visits first</p>
+        <p className="small">{plural(vessels.length, "vessel")}, most visits first</p>
         <ul>
           {vessels.map(({ v, n }) => (
             <li key={v.mmsi}>
@@ -353,7 +353,7 @@ function Details({ selection, rows, groupRows, group }: { selection: Selection |
   return (
     <aside className="details" aria-label="Details">
       <h2>{title}</h2>
-      <p className="small">{list.length} visits. Select one to open the vessel.</p>
+      <p className="small">{plural(list.length, "visit")}. Select one to open the vessel.</p>
       <VisitList visits={list} onOpen={open} />
     </aside>
   );
@@ -393,7 +393,7 @@ function DayView({ date, visits }: { date: string; visits: Visit[] }) {
     <aside className="details" aria-label="Details">
       <h2>{weekdayDay(at)}</h2>
       <p className="small">
-        {bars.length} vessels in port during the day, {bars.filter((b) => dateKey(b.visit.arrival) === date && b.visit.known_arrival).length} arrived that day. Bars run from 00 to 24, Danish time.
+        {plural(bars.length, "vessel")} in port during the day, {bars.filter((b) => dateKey(b.visit.arrival) === date && b.visit.known_arrival).length} arrived that day. Bars run from 00 to 24, Danish time.
       </p>
       <ul className="timeline">
         {bars.map((b) => (
