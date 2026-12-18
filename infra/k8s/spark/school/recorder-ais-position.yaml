@@ -130,6 +130,7 @@ spec:
             requests:
               cpu: 250m
               memory: 768Mi
+              ephemeral-storage: 500Mi
             limits:
               cpu: "1"
               memory: 1280Mi # 512m driver heap plus the Python process

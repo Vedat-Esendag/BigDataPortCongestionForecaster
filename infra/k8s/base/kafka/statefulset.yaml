@@ -94,6 +94,7 @@ spec:
             requests:
               cpu: 500m
               memory: 1536Mi
+              ephemeral-storage: 500Mi
             limits:
               cpu: "1" # shared node: cap us so we cannot starve other groups
               memory: 2Gi
