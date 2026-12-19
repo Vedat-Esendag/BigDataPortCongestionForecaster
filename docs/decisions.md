@@ -262,11 +262,15 @@ were open on 3 Dec are decided: Spark on Kubernetes (item 18), DMA history strai
 
 ## 4. Known stubs
 
-Every stub carries a `TODO(Fx)` comment: `grep -rn "TODO(F" .` lists them. They belong to the
-project's first design: cleaning of live data (F4), port events (F5), features (F6), training
-(F7), the model and its loading (F8), the stateful port view (F9), the weather-delay analytics
-(F5 in the original spec, which also labels port events F5), the evaluation job (F12) and
-alert thresholds rendered from `thresholds.yaml` (F13), plus the FilePulse history mapping (F2).
-#15 left them in the repo, unused. The analysis chain (`scripts/load_dma.py`,
-`spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, the API and the dashboard)
-uses none of them.
+Every stub carried a `TODO(Fx)` comment: `git grep -n "TODO(F" -- . ':!docs'` lists the ones
+left. They belong to the project's first design: cleaning of live data (F4), port events (F5),
+features (F6), training (F7), the model and its loading (F8), the stateful port view (F9), the
+weather-delay analytics (F5 in the original spec, which also labels port events F5), the
+evaluation job (F12) and alert thresholds rendered from `thresholds.yaml` (F13), plus the FilePulse
+history mapping (F2). Of these, only F4, F5, F6, F7 and F8 are still in the repo (the grep finds
+them). F9, F12, F13 and the weather-delay stub are gone (PR #132 removed
+`analytics_weather_delay`; `weather_delay.py` replaces it), and so is the FilePulse history mapping
+(F2): `connect/` holds the Dockerfile and the three HTTP source configs, and no FilePulse mapping
+(the Dockerfile still installs the plug-in). #15 left the remaining ones in the repo, unused. The
+analysis chain (`scripts/load_dma.py`, `spark/jobs/clean_dma.py`, `esbjerg_visits.py`,
+`load_cassandra.py`, the API and the dashboard) uses none of them.

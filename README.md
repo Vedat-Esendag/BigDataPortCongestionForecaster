@@ -47,8 +47,8 @@ backfill. See [school data maintenance](docs/school-data-maintenance.md) for the
 | What | Number | Date and source |
 |---|---|---|
 | DMA days in the lake | 138 days, 2026-08-01 to 2026-12-16 (119 days to 2026-11-27 at the first load) | 19 Dec 2026: 138 day files in `/lake/landing/dma` (`GET /stats/pipeline`), newest day from the refresh-visits log; first load: docs/dma-august-to-november.md |
-| Rows DMA published for the first 119 days | 2,256,552,152 | docs/dma-august-to-november.md |
-| Esbjerg rows, first 119 days | 41,839,985: 31,088,121 kept, 10,751,864 quarantined | same |
+| Rows DMA published for the first 119 days | 2,256,552,152 | first load, 29 to 30 Nov 2026: docs/dma-august-to-november.md:17 |
+| Esbjerg rows, first 119 days | 41,839,985: 31,088,121 kept, 10,751,864 quarantined | first load, 29 to 30 Nov 2026: docs/dma-august-to-november.md:17 |
 | Visits | 2,493: 2,227 complete, 190 incomplete, 76 ambiguous | 19 Dec 2026, from `GET /visits` |
 | Merchant vessels (M2 rule) | 164 vessels, 450 visits | 19 Dec 2026, from `GET /vessels` (the Vessels page); the rule: docs/dashboard.md |
 | Cassandra | 7 tables; the visits are in `visits_by_port_month` and `stays_by_vessel` | cassandra/schema.cql |
@@ -105,8 +105,9 @@ longer has, and never empties them. The API (`services/api`) reads only Cassandr
 dashboard (`services/dashboard`) reads only the API. On school the `refresh-visits` CronJob
 (`spark/jobs/refresh_visits.py`) runs these steps every 6 hours, for at most one new DMA day per
 run. The first load ran them as one-off Kubernetes Jobs started with make targets
-([docs/runbook.md](docs/runbook.md), steps 8 to 10); those Jobs are still there for a backfill,
-with the CronJob paused ([docs/school-data-maintenance.md](docs/school-data-maintenance.md)).
+([docs/runbook.md](docs/runbook.md), steps 8 to 10). The CronJob is running. Those Jobs are still
+there for a backfill, and the CronJob needs pausing only while a backfill runs
+([docs/school-data-maintenance.md](docs/school-data-maintenance.md)).
 
 **Live.** The producer (`services/ais-producer`) subscribes to aisstream.io for the Esbjerg box
 and writes `ais.position` and `ais.static`. Kafka Connect polls Open-Meteo (hourly) and DMI (every
@@ -118,7 +119,8 @@ Every 15 minutes the `score-eta` CronJob (`spark/jobs/score_eta.py`, Spark in lo
 own pod) takes each ship's newest position from the raw zone, works out an ETA with the hybrid
 rule (distance divided by speed when it is close, the MLlib model otherwise) and writes the run
 to Cassandra. The API serves it as `/forecast` and `/live`. So far every live ETA has come from
-distance divided by speed: the model has not answered live yet.
+distance divided by speed (150 of 150 rows, 14 to 19 Dec 2026): the model has not answered live
+yet.
 
 ### Three Spark frameworks
 
@@ -220,10 +222,10 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 
 - **The live ETA is new and its model has not answered live.** Visits are history (DMA files, a few
   days late, refreshed every six hours). The live feed is scored every 15 minutes, but every live
-  ETA so far came from distance divided by speed, not from the MLlib model. The live feed sees ships
-  only inside the port box of `config/ports.yaml` (about 15 nm out to sea from Esbjerg), so most
-  ships get their first live ETA less than an hour before they arrive (46 of 57 approaches, 14 to
-  19 Dec 2026).
+  ETA so far came from distance divided by speed (150 of 150 rows, 14 to 19 Dec 2026), not from
+  the MLlib model. The live feed sees ships only inside the port box of `config/ports.yaml` (about
+  15 nm out to sea from Esbjerg), so most ships get their first live ETA less than an hour before
+  they arrive (46 of 57 approaches, 14 to 19 Dec 2026).
 - **The live AIS source ends on 31 Dec 2026 (noted 19 Dec 2026).** aisstream.io, the live AIS
   source, shuts down on 31 Dec 2026 (its own notice), so the live map and the live ETAs stop then.
   The DMA history and the Vessels and Data pages keep working. The Now page replays only runs of

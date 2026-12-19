@@ -502,13 +502,13 @@ its own pod, with scratch on the /data disk:
 | CronJob | When (UTC) | Writes | Reads |
 |---|---|---|---|
 | `vessel-profiles` | 00:40 | Cassandra `vessel_profiles` | standardized `source=dma` (static columns), raw `ais_static` after the last DMA day |
-| `dashboard-stats` | 01:20 | Cassandra `dashboard_stats` (eta_test, crew_eta, eta_live, pipeline, quality) | the model folder score-eta uses, `eta_training_history_wx`, the ETA run tables, Kafka offsets, HDFS sizes |
+| `dashboard-stats` | 01:20 | Cassandra `dashboard_stats` (eta_test, crew_eta, eta_live, pipeline, quality) | the model folder score-eta uses, `eta_training_history_wx`, the ETA run tables, Cassandra `vessel_profiles`, Kafka offsets, HDFS sizes |
 
 They have their own `spark-jobs` image pin (`kustomization.yaml` there), so moving them to a new
 build never restarts the recorders, score-eta or refresh-visits. The tables come from
-`cassandra/schema.cql` (`CREATE TABLE IF NOT EXISTS`, through the cassandra-init Job). The two
-tables are read only by the API; an API without them serves every row with the group rule applied
-and `profiled` false.
+`cassandra/schema.cql` (`CREATE TABLE IF NOT EXISTS`, through the cassandra-init Job). The API
+reads both tables, and dashboard-stats also reads `vessel_profiles`; an API without them serves
+every row with the group rule applied and `profiled` false.
 
 Never apply the whole `overlays/school` (see "Never apply a whole overlay" below): it would create
 and run `hdfs-init`. Every apply here is by label or by folder, with the server dry run first, and
