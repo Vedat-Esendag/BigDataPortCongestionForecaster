@@ -33,12 +33,32 @@ say() { echo "$(date +%H:%M:%S) $*"; }
 # 1. Checks before starting.
 kubectl --context "$CONTEXT" -n "$NS" config get-contexts "$CONTEXT" >/dev/null 2>&1 \
   || { say "no context $CONTEXT in your kubeconfig"; exit 1; }
-k get deploy api dashboard -o name >/dev/null 2>&1 \
-  || { say "the school API server does not answer: is the VPN on?"; exit 1; }
-for d in api dashboard; do
-  r=$(k get deploy "$d" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
-  [ "${r:-0}" -ge 1 ] || { say "deployment $d has no ready pod"; exit 1; }
-done
+# A failed "get": say what it means from kubectl's own error text. Only a timeout or a connection
+# error points at the VPN.
+fail_get() {
+  case "$1" in
+    *NotFound*|*"not found"*)
+      say "$2 is not in namespace $NS (context $CONTEXT)" ;;
+    *"Unable to connect"*|*"i/o timeout"*|*"context deadline exceeded"*|*"Client.Timeout"*|*"(Timeout)"*|*"TLS handshake timeout"*|*"connection refused"*|*"no route to host"*|*"network is unreachable"*|*"no such host"*)
+      say "the school API server does not answer: is the VPN on?" ;;
+    *)
+      say "$(printf '%s\n' "$1" | head -n 1)" ;;
+  esac
+  exit 1
+}
+need() { out=$(k get "$1" -o name 2>&1) || fail_get "$out" "$1"; }
+
+need "$TARGET"
+# The api and dashboard checks apply only to the dashboard case.
+if [ "$TARGET" = svc/dashboard ]; then
+  for d in api dashboard; do
+    # Read the number from stdout only, so a kubectl warning cannot end up in it. If the get fails,
+    # need() asks again and says why (missing, or no answer).
+    r=$(k get deploy/"$d" -o jsonpath='{.status.readyReplicas}' 2>/dev/null) || need "deploy/$d"
+    case "$r" in ''|*[!0-9]*) r=0 ;; esac
+    [ "$r" -ge 1 ] || { say "deployment $d has no ready pod"; exit 1; }
+  done
+fi
 if lsof -iTCP:"$LPORT" -sTCP:LISTEN >/dev/null 2>&1; then
   say "local port $LPORT is already in use"
   exit 1
@@ -46,7 +66,7 @@ fi
 
 # 2. Forward, watch, restart.
 pf=""
-trap '[ -n "$pf" ] && kill "$pf" 2>/dev/null; exit 0' INT TERM
+trap '[ -n "$pf" ] && kill "$pf" 2>/dev/null; exit 0' INT TERM HUP
 say "forwarding $TARGET to 127.0.0.1:$LPORT (log: $LOG). Ctrl+C stops it."
 while true; do
   kubectl --context "$CONTEXT" -n "$NS" port-forward --address 127.0.0.1 "$TARGET" "$LPORT:$RPORT" >"$LOG" 2>&1 &

@@ -6,11 +6,18 @@ How to show the dashboard in the oral exam (13 to 15 Jan 2027). Short version: f
 
 `scripts/demo_forward.sh` keeps a `kubectl port-forward` to school open and starts it again when it drops (a VPN blink, a pod restart).
 
-- It checks first: the kubectl context exists, the school API server answers (else it says "is the VPN on?"), the `api` and `dashboard` deployments have a ready pod, and the local port is free.
+- It checks first: the kubectl context exists, the target exists (`svc/dashboard` by default), and the local port is free. For the dashboard case it also checks that the `api` and `dashboard` deployments have a ready pod. If the school API server does not answer (timeout or connection error), it says "is the VPN on?". If something is missing, it names it.
 - Every 15 seconds it asks the dashboard page for an answer. After 3 failures in a row it restarts the forward.
 - It runs only `kubectl config get-contexts`, `kubectl get` and `kubectl port-forward`. It never changes the cluster and never switches your kubectl context.
 - It does not fix a broken pod, the VPN or the browser. After a restart, reload the browser page.
 - Stop it with Ctrl+C.
+
+### How kubectl gets the context
+
+Do one of these in every terminal, from the repo root:
+
+- `export KUBECONFIG=$PWD/infra/k8s/cluster/kubeconfig.yaml`. The file is not in git (`.gitignore:5`); it comes from the team.
+- Or run `bash`, then `source infra/k8s/cluster/env.sh`. It needs bash, not zsh: it uses `BASH_SOURCE` (`infra/k8s/cluster/env.sh:6`) and exports `KUBECONFIG` (`:15`).
 
 ## Case (a): the dashboard is on school
 
@@ -40,7 +47,7 @@ TARGET=svc/cassandra LPORT=19042 RPORT=9042 HEALTH=none scripts/demo_forward.sh
 # 2: the API on the laptop, reading school's Cassandra
 cd services/api && VISITS_SOURCE=cassandra CASSANDRA_CONTACT_POINTS=127.0.0.1 CASSANDRA_PORT=19042 uv run uvicorn api.main:app --port 8000
 # 3: the dashboard; Vite passes /api on to port 8000
-cd services/dashboard && npm ci && npm run dev
+cd services/dashboard && npm run dev
 ```
 
 Open http://localhost:5173/#/now.
@@ -52,9 +59,13 @@ Open http://localhost:5173/#/now.
 
 ### B2: saved files, no VPN
 
+Two terminals. The fixtures are outside git: saved files under `~/milestones` on Vedat's laptop, or the USB copy.
+
 ```bash
-D=~/milestones/M2/build/fixtures/dev
+# 1: the API on the laptop, reading the saved files
+D=~/milestones/M2/build/fixtures/dev   # the saved files, outside git
 cd services/api && VISITS_SOURCE=fixture VISITS_FIXTURE=$D/visits.json FORECAST_FIXTURE=$D/forecast.json DASHBOARD_FIXTURE=$D/dashboard.json uv run uvicorn api.main:app --port 8000
+# 2: the dashboard; Vite passes /api on to port 8000
 cd services/dashboard && npm run dev
 ```
 
