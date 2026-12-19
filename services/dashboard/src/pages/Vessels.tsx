@@ -2,9 +2,9 @@ import { useMemo, useState } from "react";
 import type { StripItem, VesselSummary } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { Empty, Failed, Loading } from "../components/State.tsx";
-import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel } from "../groups.ts";
+import { byGroupOrder, GROUP_NOTE, groupColor, groupLabel, kindText } from "../groups.ts";
 import { search, sortVessels, splitByGroup, type SortKey } from "../logic/vessels.ts";
-import { day, duration } from "../time.ts";
+import { day, duration, plural } from "../time.ts";
 import { useApi } from "../useApi.ts";
 
 const PAGE = 50;
@@ -45,7 +45,7 @@ export default function Vessels() {
         <div>
           <h1>Vessels</h1>
           <p className="lede">
-            Every vessel with a visit to Esbjerg harbour: {all.length} vessels, {totalVisits.toLocaleString("en-GB")} visits.
+            Every vessel with a visit to Esbjerg harbour: {plural(all.length, "vessel")}, {plural(totalVisits, "visit")}.
           </p>
         </div>
         <span className="seg" role="group" aria-label="View">
@@ -62,7 +62,7 @@ export default function Vessels() {
         <button type="button" aria-pressed={group === "all"} onClick={() => setGroup("all")}>
           <strong>All groups</strong>
           <div className="small">
-            {all.length} vessels, {totalVisits} visits
+            {plural(all.length, "vessel")}, {plural(totalVisits, "visit")}
           </div>
         </button>
         {split.map((g) => (
@@ -72,7 +72,7 @@ export default function Vessels() {
               {groupLabel(g.group)}
             </strong>
             <div className="small">
-              {g.vessels} vessels, {g.visits} visits
+              {plural(g.vessels, "vessel")}, {plural(g.visits, "visit")}
             </div>
           </button>
         ))}
@@ -140,13 +140,17 @@ function List({ rows, q, setQ, span }: {
                   </button>
                   <div className="small">
                     <span className="dot" style={{ background: groupColor(v.group), marginRight: 5 }} aria-hidden="true" />
-                    {groupLabel(v.group)}, {v.ship_type ?? "type not sent"}
+                    {kindText(v.group, v.ship_type)}
                   </div>
                 </td>
                 <td data-label="Flag">{v.flag ?? "unknown"}</td>
                 <td className="num" data-label="Length">{v.length === null ? "" : `${v.length} m`}</td>
                 <td className="num" data-label="Visits">{v.visits}</td>
-                <td className="num" data-label="Usual stay">{v.usual_stay_min === null ? "" : duration(v.usual_stay_min)}</td>
+                <td className="num" data-label="Usual stay">{v.usual_stay_min === null ? (
+                    <span className="small" title="No complete stay yet: every visit is still open or started before the data">none</span>
+                  ) : (
+                    duration(v.usual_stay_min)
+                  )}</td>
                 <td className="num" data-label="Time in port">{v.time_in_port_min === null ? "" : duration(v.time_in_port_min)}</td>
                 <td className="num" data-label="Last arrival">{v.last_arrival ? day(v.last_arrival) : ""}</td>
                 <td data-label="Visit strip">{span && <Strip items={v.strip} span={span} />}</td>

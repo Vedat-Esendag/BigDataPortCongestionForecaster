@@ -67,6 +67,14 @@ export function groupLabel(group: string): string {
   return GROUP_LABEL[group] ?? group;
 }
 
+// "Group, AIS type" for a vessel, as shown under its name. When the AIS type says the same as the
+// group (a fishing vessel in Fishing), the group is shown once instead of "Fishing, Fishing".
+export function kindText(group: string, shipType: string | null | undefined): string {
+  const label = groupLabel(group);
+  if (!shipType) return `${label}, type not sent`;
+  return shipType.toLowerCase() === label.toLowerCase() ? label : `${label}, ${shipType}`;
+}
+
 export function groupColor(group: string): string {
   return GROUP_COLOR[group] ?? GROUP_COLOR.offshore_service;
 }

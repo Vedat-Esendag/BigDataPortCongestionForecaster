@@ -6,7 +6,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { useEffect, useRef, useState } from "react";
 import type { LiveVessel } from "../api.ts";
-import { AMBER, groupColor, groupLabel, STATUS_COLOR, STATUS_LABEL } from "../groups.ts";
+import { AMBER, groupColor, kindText, STATUS_COLOR, STATUS_LABEL } from "../groups.ts";
 import { aheadPoint, fitPadding } from "../logic/now.ts";
 import { clock } from "../time.ts";
 import { HARBOUR_ZONE, NORDBY_ZONE, ring } from "../zones.ts";
@@ -322,7 +322,7 @@ export function HarbourMap(props: Props) {
           aria-hidden="true"
         >
           <strong className="cond" style={{ fontSize: 16 }}>{tip.v.name ?? `MMSI ${tip.v.mmsi}`}</strong>
-          <div className="small">{groupLabel(tip.v.group)}, {tip.v.ship_type ?? "type not sent"}</div>
+          <div className="small">{kindText(tip.v.group, tip.v.ship_type)}</div>
           <div className="small">
             {STATUS_LABEL[tip.v.status]}, position {clock(tip.v.position_ts)}
           </div>
