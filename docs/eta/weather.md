@@ -65,6 +65,8 @@ It writes `weather_experiment.json` (every number), `bands.csv`, `differences.cs
 - Delay = arrival in the harbour zone minus crew ETA, minutes. Negative: before the crew ETA.
 - Buckets: wind speed on the Beaufort steps (kn), wave height (m). A bucket under 30 arrivals is marked `small_n`.
 
+The merchant rule in this file is the weather job's own copy in `spark/jobs/weather_delay.py` (Cargo, Tanker or Passenger, 50 m or longer), without the 9 hand overrides in `config/dashboard.yaml`. With the shared rule the merchant arrivals would be 384, not 420, and 3.3 instead of 3.8 per 24 h at 0-1 m waves (checked 19 Dec 2026). The conclusions do not change.
+
 All vessels:
 
 | Wind speed | Arrivals | Ships | Mean | Median | p90 |

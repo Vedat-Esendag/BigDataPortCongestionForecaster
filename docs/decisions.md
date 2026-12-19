@@ -19,13 +19,12 @@ drift apart.
 | Node | 24 (LTS "Krypton", 24.22.1) | Newest LTS. Node 26 is still "Current" on 2026-10-27, so it is not used; the local Node 26 builds the dashboard fine |
 | Hadoop (HDFS) | 3.5.0 | The `stable` link on downloads.apache.org points to it. The official image is amd64 only, so it runs emulated on Apple Silicon |
 | Cassandra | 5.0.9 | Latest GA. The Docker tag `latest` is 6.0 **alpha**, so the version is pinned explicitly |
-| Redis | 8.8.4 | Latest. Still deployed, but nothing uses it since the API reads only Cassandra (item 5) |
 | Redpanda Console | v3.13.1 | Latest |
 | Kafka lag exporter | danielqsj/kafka_exporter v1.11.0 | Latest. See decision 7 |
 | Prometheus / Grafana | v3.15.1 / 13.2.5 | Latest |
 | uv / ruff | 0.13.6 / 0.17.3 | Latest on PyPI (the local uv is older, 0.11.7; it works) |
 | Connect plugins | see `docs/connectors.md` | Chosen by license, Kafka 4 compatibility and release recency |
-| Dashboard | React 19.3.1, Vite 8.3.5, TypeScript 7.0.2, MapLibre GL JS 6.16.0, Recharts 3.10.1 | Latest from npm (`package-lock.json`) |
+| Dashboard | React 19.3.1, Vite 8.3.5, TypeScript 7.0.2, MapLibre GL JS 6.16.0, charts are our own SVG components | Latest from npm (`package-lock.json`) |
 | Python libraries | locked by `uv.lock` | FastAPI 0.162 and cassandra-driver 3.30.1 (API), websockets 17 and confluent-kafka 2.16 (producer), and so on |
 
 ## 2. Choices made for the team
@@ -42,11 +41,12 @@ drift apart.
    connector writes to one topic. FilePulse writes every row to `ais.history.raw` and
    `ksql/history_split.sql` splits it into `ais.history.position` and `ais.history.static`.
    The analysis doesn't use this route: its DMA history goes straight into HDFS (item 24). On
-   school ksqlDB runs the split's two queries (`CSAS_HISTORY_POSITION_1`,
-   `CSAS_HISTORY_STATIC_3`, RUNNING), but no connector feeds `ais.history.raw`: it had 0 messages
-   in the read-only audit of 10 Dec 2026 (`SHOW QUERIES`, end offsets), so they write nothing.
+   school ksqlDB ran the split's two queries (`CSAS_HISTORY_POSITION_1`,
+   `CSAS_HISTORY_STATIC_3`, RUNNING), but no connector fed `ais.history.raw`: it had 0 messages
+   in the read-only audit of 10 Dec 2026 (`SHOW QUERIES`, end offsets), so they wrote nothing.
    ksqlDB had a 590 MiB memory working set on 12 Dec 16:15 UTC (the node's kubelet stats summary)
-   and asks for 300m CPU and 1 GiB. It stays deployed and unused (#86, item 5).
+   and asked for 300m CPU and 1 GiB. FilePulse and the `ksql/` split were removed in M1; the
+   text above is the record (item 5).
 3. **Weather payloads stay raw JSON.** An HTTP source cannot unpack Open-Meteo's columnar hourly
    arrays into one record per hour, so `weather.*` carry `port`, `product`, `fetched_at` and the
    raw `payload`. The recorders archive them unchanged in `/lake/raw/weather_forecast` and
@@ -54,45 +54,33 @@ drift apart.
 4. **Batch results go from Spark to Cassandra directly, with the Python driver** (changed in #21).
    `spark-cassandra-connector` is not used: it has no release for Spark 4, and our image runs
    4.2.0. `spark/jobs/load_cassandra.py` collects the curated visits on the driver (a few
-   thousand rows) and writes them with `cassandra-driver` as a full reload. The earlier route,
-   Spark to Kafka to the Cassandra sink, was dropped with the prediction design, and
+   thousand rows) and writes them with `cassandra-driver` over their old rows, then deletes what
+   the lake no longer has. The earlier route, Spark to Kafka to the Cassandra sink, was dropped
+   with the prediction design, and
    `connect/cassandra-sink.json` with it (#47): the DataStax sink never wrote a row on Kafka 4
    (`docs/connectors.md`), and going through Kafka added two hops for data that is computed in
    batch. So no Cassandra sink connector runs anywhere.
-5. **No Redis in the read path** (#46). The API reads only the visits store that `VISITS_SOURCE`
-   picks: the Cassandra visits tables (`cassandra`, as on Kubernetes) or the sample file shipped in
-   the package (`fixture`, the default, for tests and compose). It keeps no state of its own, so
-   it runs as 2 replicas behind the `api` Service. The Redis client and the `redis` dependency
-   left the API in #46, and with them the earlier choice of latest state in Redis, written by the
-   Redis sink. Redis itself still runs: it is in `infra/k8s/base` and in compose, so the school
-   overlay deploys it, and the `redis` Deployment was Running on 3 Dec 2026. Nothing reads or
-   writes it: `redis-cli dbsize` gave 0 keys on 10 Dec. It had a 46 MiB memory working set on 12
-   Dec 16:15 UTC and asks for 100m CPU, 256 MiB and a 1 GiB claim on the /data disk.
-   **Decided 13 Dec 2026 (#86): Redis and ksqlDB (item 2) stay deployed and unused until after the
-   course, and nothing new is built on them.** Both are left from the first design, which #15
-   parked: Redis held the latest state for the prediction API, ksqlDB split the DMA replay and
-   ran the outlook alerts. The analysis needs neither, and the live ETA (#78, #79) keeps its runs
-   in Cassandra. Together they hold about 0.6 GiB of memory and almost no root disk (ksqlDB 36
-   MiB, Redis none, same reading), while removing them means changing the school deployment and
-   the checks that expect them (`infra/k8s/check.sh`, `scripts/k8s_health.py`,
-   `make k8s-test-ksqldb`). Their cost is the noise: `make k8s-check` reports the ksqlDB alert
-   query as FAIL on school ([runbook.md](runbook.md)). When they go, one PR removes `ksqldb` and
-   `redis` from `infra/k8s/base/kustomization.yaml` and those checks, and the two Deployments,
-   Services and the `data-redis` claim are deleted on school by label; compose can keep them for
-   the first-design demo.
-   M1 (15 Dec 2026) removed Redis, ksqlDB, and the eight unused topics from the running system.
-   The notes above stay as the record.
+5. **No Redis in the read path** (#46). Redis and ksqlDB were deployed in the first design,
+   unused after #46, and removed in M1 (15 Dec 2026). The API reads only Cassandra, keeps no state
+   and runs 2 replicas. In the first design Redis held the latest state for the prediction API
+   and ksqlDB split the DMA replay (item 2); #15 parked that design, and on 13 Dec 2026 (#86) the
+   two were left deployed and unused until M1 took them out.
 6. **Keys are plain strings** (MMSI or port id), values are Avro. No key schemas.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler
    setup and a well-known Grafana metric set. Caveat: Spark Structured Streaming keeps offsets in
-   its checkpoint and does not commit them to Kafka, so the exporter shows lag for Connect and
-   ksqlDB but **not** for the four recorders. Prometheus, Grafana and the exporter run only in
-   compose, not on school. On school, `make k8s-health` (#58) shows each recorder's lag as the
-   messages Kafka holds beyond its last committed batch. The `spark-live` scrape in
+   its checkpoint and does not commit them to Kafka, so the exporter shows **no** lag for the four
+   recorders. Since M1 (15 Dec 2026) ksqlDB is gone and Connect runs only the three HTTP sources
+   (`connect/http-source-dmi.json`, `connect/http-source-open-meteo-marine.json`,
+   `connect/http-source-open-meteo-wind.json`), which write to Kafka and read nothing from it, and
+   dashboard-stats reads offsets with a group that never commits
+   (`spark/jobs/build_dashboard_stats.py:156-157`). So no consumer of ours has a lag the exporter
+   can show. Prometheus, Grafana and the exporter run only in compose, not on school. On school,
+   `make k8s-health` (#58) shows each recorder's lag as the messages Kafka holds beyond its last
+   committed batch. The `spark-live` scrape in
    `infra/monitoring/prometheus.yml` and the Grafana panel `TODO(F8)` belong to the first design's
    live job, which no longer exists.
-8. **Map: MapLibre GL JS with OpenFreeMap** (`https://tiles.openfreemap.org/styles/liberty`).
+8. **Map: MapLibre GL JS with OpenFreeMap** (`https://tiles.openfreemap.org/styles/positron`).
    No API key and no sign-up. Data is from OpenStreetMap; the attribution the map shows must stay.
    The service documents limits only for offline tile downloads, so interactive use is fine for
    a demo; self-host tiles if this ever carries real traffic.
@@ -106,10 +94,11 @@ drift apart.
     our namespace `bd-gr-05`, as a Kustomize base plus a school overlay. Services are reached by
     short name inside the namespace (`kafka:9092`, `schema-registry:8081`, `hdfs-namenode:8020`).
     These differ from compose (`kafka:29092`, `namenode`), so app configs need per-environment
-    values. On 3 Dec 2026 the school namespace runs the base services with persistent volumes
-    (storage class `hostpath-custom`), the 12 topics of the topic Job, 12 subjects in Schema
-    Registry, our producer, Kafka Connect, API and dashboard, and the four Spark recorders. See
-    `infra/k8s/README.md` and [runbook.md](runbook.md).
+    values. On 19 Dec 2026 the school namespace runs the base services with persistent volumes
+    (storage class `hostpath-custom`), the 4 topics of the topic Job (`ais.position`, `ais.static`,
+    `weather.forecast`, `weather.observation`), 4 subjects in Schema Registry, our producer, Kafka
+    Connect, API and dashboard, and the four Spark recorders. See `infra/k8s/README.md` and
+    [runbook.md](runbook.md).
 11. **FilePulse instead of spooldir** for the DMA CSV source, because spooldir has had no release
     since 2024-12 (see `docs/connectors.md`).
 12. **`day` columns are text** (`yyyy-MM-dd`, UTC) so no component has to convert a date type.
@@ -128,8 +117,9 @@ drift apart.
     DMI station id); the tests use invented ports to keep that case covered. DMI station `06080`
     is real: Esbjerg Lufthavn, 10.6 km from the port, checked in DMI's station list (#15). The
     zone polygons in `config/ports.yaml` are still rough placeholders (`placeholder: true`). The
-    map draws them, but the visits job uses its own harbour zone, `PORT_ZONE` in
-    `spark/common/esbjerg_r1.py`.
+    map draws the harbour zone the visits use and the Nordby ferry zone, not these polygons
+    (`services/dashboard/src/components/HarbourMap.tsx:84-85`); the visits job uses its own harbour
+    zone, `PORT_ZONE` in `spark/common/esbjerg_r1.py`.
 16. **The visits job reads every day of data on each run** (`spark/jobs/esbjerg_visits.py`, #20,
     #48). A stay must be one visit even when it spans months, so the job needs to know, at the start
     of each month, whether a ship is still inside from before. Reading each month with a margin of a
@@ -167,13 +157,8 @@ drift apart.
     uses `latest`. The packages are public, so the school node pulls them without a pull secret.
     The tags are set in `infra/k8s/overlays/school/kustomization.yaml` and
     `infra/k8s/spark/school/image/kustomization.yaml`. An image is pushed again when its code
-    changes, so the tags differ per image: on 3 Dec 2026 school runs `pf/api:87d8276`,
-    `pf/dashboard:65a2f02`, `pf/kafka-connect:dede587`, `pf/ais-producer:issue14-fixes-8aef8a9`
-    (#31; this tag also names the branch it was built from), and `spark-jobs:e02b0e0` for the
-    recorders. Main maps `spark-jobs:1d621a9` (#50). The visits and load-cassandra runs of 3 Dec
-    used it; the DMA load and clean ran on `e02b0e0` and `91da1bd`
-    ([dma-august-to-november.md](dma-august-to-november.md)), and `lake-check` and `send-fixtures`
-    on `dede587`.
+    changes, so the tags differ per image. The current tags are in the two kustomization files
+    above; this record keeps no list of them.
 20. **Spark temp and shuffle files go to the /data disk** (#28, for #22). The node's root disk is
     shared by every group and had 1.178 GiB free on 29 Nov
     ([school-deploy-2026-11-29.md](school-deploy-2026-11-29.md)), and a Spark job that writes
@@ -209,8 +194,8 @@ drift apart.
     about 3.4 GB of CSV on average (406.8 GB for 119 days), which one FilePulse task would read
     row by row. The 119
     days of August to November 2026 went in this way
-    ([dma-august-to-november.md](dma-august-to-november.md)). The FilePulse route (item 2) is still
-    in the repo; on school its two ksqlDB queries run, but no connector feeds them.
+    ([dma-august-to-november.md](dma-august-to-november.md)). The FilePulse route (item 2) was
+    removed in M1 (15 Dec 2026).
 
     **The old Aug-Nov days in `source=dma_history`: kept, never read** (decided 13 Dec 2026, #96).
     The history box has two sources in `/lake/standardized/ais_positions/`: `dma_history_main`
@@ -229,11 +214,9 @@ drift apart.
     and `open-meteo-marine-dkebj` write `weather.forecast`, `dmi-wind-dkebj-06080` writes
     `weather.observation` (deployed with `make k8s-weather-connectors`), and two more recorders
     archive both topics in `/lake/raw`. This settles the connector proposal for #15 that was here
-    (Zubeyr, 26 Nov): the Cassandra sink is gone (item 4); the HDFS, Redis and webhook sinks and the
-    FilePulse source are still in `connect/`, and `make local-up` deploys them locally, but none of
-    them runs on school. #15 was closed on 1 Dec 2026 without removing them: what is left of the
-    first design (code, topics, connector configs, Redis) stays in the repo, unused, until after
-    9 Dec.
+    (Zubeyr, 26 Nov): the Cassandra sink is gone (item 4). The sink and FilePulse configs were
+    removed from `connect/` in M1 (15 Dec 2026); the Connect image still installs the plug-ins
+    (`connect/Dockerfile:12-30`).
 26. **High availability on one node: fast recovery, not redundancy** (#24). School gives us one
     shared node, and every store keeps one copy: HDFS `dfs.replication` 1, every Kafka topic
     replication factor 1, the Cassandra keyspace replication factor 1. Three copies on the same
@@ -273,16 +256,21 @@ drift apart.
 
 ## 3. Open decisions
 
-None on 3 Dec 2026. The three that were open here are decided: Spark on Kubernetes (item 18),
-DMA history straight into HDFS (item 24) and the connectors (item 25).
+Open on 19 Dec: whether the teacher wants replicas on the one node (item 26). The three that
+were open on 3 Dec are decided: Spark on Kubernetes (item 18), DMA history straight into HDFS
+(item 24) and the connectors (item 25).
 
 ## 4. Known stubs
 
-Every stub carries a `TODO(Fx)` comment: `grep -rn "TODO(F" .` lists them. They belong to the
-project's first design: cleaning of live data (F4), port events (F5), features (F6), training
-(F7), the model and its loading (F8), the stateful port view (F9), the weather-delay analytics
-(F5 in the original spec, which also labels port events F5), the evaluation job (F12) and
-alert thresholds rendered from `thresholds.yaml` (F13), plus the FilePulse history mapping (F2).
-#15 left them in the repo, unused. The analysis chain (`scripts/load_dma.py`,
-`spark/jobs/clean_dma.py`, `esbjerg_visits.py`, `load_cassandra.py`, the API and the dashboard)
-uses none of them.
+Every stub carried a `TODO(Fx)` comment: `git grep -n "TODO(F" -- . ':!docs'` lists the ones
+left. They belong to the project's first design: cleaning of live data (F4), port events (F5),
+features (F6), training (F7), the model and its loading (F8), the stateful port view (F9), the
+weather-delay analytics (F5 in the original spec, which also labels port events F5), the
+evaluation job (F12) and alert thresholds rendered from `thresholds.yaml` (F13), plus the FilePulse
+history mapping (F2). Of these, only F4, F5, F6, F7 and F8 are still in the repo (the grep finds
+them). F9, F12, F13 and the weather-delay stub are gone (PR #132 removed
+`analytics_weather_delay`; `weather_delay.py` replaces it), and so is the FilePulse history mapping
+(F2): `connect/` holds the Dockerfile and the three HTTP source configs, and no FilePulse mapping
+(the Dockerfile still installs the plug-in). #15 left the remaining ones in the repo, unused. The
+analysis chain (`scripts/load_dma.py`, `spark/jobs/clean_dma.py`, `esbjerg_visits.py`,
+`load_cassandra.py`, the API and the dashboard) uses none of them.

@@ -1,4 +1,4 @@
-# Cassandra (and Redis): how they work in this project
+# Cassandra: how it works in this project
 
 This explains what the serving store holds, where its data comes from, why it is built the way
 it is, and how to run and inspect it. For the whole data flow see
@@ -11,7 +11,6 @@ it is, and how to run and inspect it. For the whole data flow see
 | **HDFS** | The main store (the data lake) | Raw, standardized and curated data, kept indefinitely | Real data loss |
 | **Kafka** | The conveyor belt between stages | Recent live messages only (days) | The live path stops; HDFS still has what was recorded |
 | **Cassandra** | Serving store for the dashboard | The visits of the port analysis, shaped for the dashboard's two questions | Rebuilt from HDFS by one job |
-| **Redis** | Not used by the MVP | Nothing the API reads (left over from the prediction design) | Nothing |
 
 Cassandra sits at the **end** of the batch path. It never sees raw AIS messages, and nothing
 analyses data inside it: Spark computes the visits, and Cassandra keeps them in a shape the API
@@ -22,7 +21,7 @@ can read in milliseconds.
         │  spark/jobs/esbjerg_visits.py (#20)
         ▼
 /lake/curated/visits/month=YYYY-MM            Parquet, VISITS_SCHEMA
-        │  spark/jobs/load_cassandra.py (#21), full reload
+        │  spark/jobs/load_cassandra.py (#21), writes over old rows, then deletes stale keys
         ▼
 Cassandra: visits_by_port_month, stays_by_vessel
         │  services/api (#12), read only
@@ -79,6 +78,7 @@ designed **from the dashboard's questions**, not from the shape of the data:
   (Esbjerg has a few thousand visits a month), which Cassandra needs: a partition that grows
   forever gets slow. A range across months reads one partition per month; the API finds which
   months exist with `SELECT DISTINCT port, month`, which only reads partition keys.
+  This listing is the one query that names no partition key.
 - **`mmsi` is the partition key** of `stays_by_vessel`, with `arrival DESC` as clustering order,
   so one ship's history is one partition read, newest first, with no sorting.
 - **Departures in a range** can't be read directly, because the table is ordered by arrival. The
@@ -155,6 +155,11 @@ serves a sample file instead, for development and tests).
 | `GET /vessels/{mmsi}/stays?from=&to=` | `stays_by_vessel` | one partition, newest first |
 | `GET /forecast?port=` | `eta_runs_by_port`, then `eta_ships_by_run` | the newest run (`LIMIT 1` on `scored_at DESC`), then that run's partition; ships heading in first, then waiting off port, then leaving, nearest first; `[]` when no run is stored |
 | `GET /live?port=` | `eta_runs_by_port`, then `live_positions_by_run` | the same newest run, then its live positions partition (#81); ships moving first, those in the harbour (`in_port`) last; `[]` when no run is stored |
+| `GET /vessels?port=` | `vessel_profiles` | one partition per port (`WHERE port = ?`), joined in the API with the visits of `visits_by_port_month` |
+| `GET /vessels/{mmsi}?port=` | `vessel_profiles` | the same port partition, then the one vessel; the vessel's row of the newest run comes from `/live`'s tables; 404 if it has neither a profile nor a visit |
+| `GET /stats/{name}` | `dashboard_stats` | one partition per name (`WHERE name = ?`); `name` is `eta_test`, `eta_live`, `crew_eta`, `pipeline` or `quality`; 404 until the nightly job has written it |
+| `GET /forecast/runs?port=&limit=` | `eta_runs_by_port` | the newest `limit` runs of the port (default 96, `LIMIT ?` on `scored_at DESC`) |
+| `GET /forecast/{mmsi}/runs?port=` | `eta_runs_by_port`, then `eta_ships_by_run` | the newest runs, then each run's ships partition for the runs after the last daily check; the older ETAs come from the `eta_live` stat |
 | `GET /ready` | `visits_by_port_month` | 200 if the `SELECT DISTINCT` answers, 503 if not |
 
 `/forecast` (#79) serves the tables `spark/jobs/score_eta.py` writes (#78, the live ETA in
@@ -175,11 +180,7 @@ Timestamps go out as ISO 8601 in UTC (`2026-10-01T06:10:00Z`).
 
 ---
 
-## Redis
-
-Redis is still deployed (`infra/k8s/base/redis`, compose), but nothing in the MVP reads it. It
-held the latest ETA prediction per ship in the prediction design, which is out of scope. #15
-decided to leave the unused parts in the repo rather than remove them before the deadline.
+Redis was in the first design and was removed in M1 (15 Dec 2026).
 
 ---
 

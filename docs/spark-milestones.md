@@ -93,7 +93,7 @@ Open (not fixed, for the owners):
   `unhealthy` although the registry works. Services with `required: false` start anyway
 - `connect/hdfs-parquet-sink.json` still lists `ais.position` and `ais.static`. If Connect runs,
   the lake gets a second raw copy (`/lake/raw/ais.position/dt=.../hr=...`). Remove them there;
-  `docs/architecture.md` still says the sink writes these topics
+  `docs/architecture.md` (now `docs/first-design.md`) still says the sink writes these topics
 - Spark reads `day` back as a `date` (partition type inference); the folder value is text. Set
   `spark.sql.sources.partitionColumnTypeInference.enabled=false` to read it as a string
 
