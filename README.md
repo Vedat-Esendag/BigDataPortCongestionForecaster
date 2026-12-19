@@ -5,7 +5,8 @@ Big Data and Data Science Technology, SDU. A group project.
 The Port Analysis Tool shows a port planning analyst in Esbjerg how ships used the harbour:
 when they arrived and left, how long each stay lasted, and how far each visit can be trusted. It
 is built from the AIS history the Danish Maritime Authority (DMA) publishes, and it runs on the
-course's Kubernetes cluster. Live AIS and weather are recorded next to it in the data lake.
+course's Kubernetes cluster. Live AIS and weather are recorded in the data lake, and every 15
+minutes the live ships are given an arrival-time estimate (ETA).
 
 ![The Now page, replaying a run with a vessel heading in](docs/images/dashboard-now.png)
 
@@ -51,7 +52,7 @@ backfill. See [school data maintenance](docs/school-data-maintenance.md) for the
 | Visits | 2,493: 2,227 complete, 190 incomplete, 76 ambiguous | 19 Dec 2026, from `GET /visits` |
 | Merchant vessels (M2 rule) | 164 vessels, 450 visits | 19 Dec 2026, from `GET /vessels` (the Vessels page); the rule: docs/dashboard.md |
 | Cassandra | 7 tables; the visits are in `visits_by_port_month` and `stays_by_vessel` | cassandra/schema.cql |
-| ETA accuracy (distance and speed, up to 2 h out) | 107 of 141 inside ±13 min (runs of 14 to 19 Dec 2026) | measured 19 Dec 2026, `GET /stats/eta_live` (the Data page); the range: config/dashboard.yaml |
+| ETA accuracy (distance and speed, up to 2 h out) | 59 of 83 inside ±13 min on 14 to 16 Dec 2026 (the days the range was chosen on); 48 of 58 on 17 to 19 Dec 2026 (after it) | measured 19 Dec 2026 on the stored runs with the Data page's rule (`GET /stats/eta_live` gives 107 of 141 over both); the range: config/dashboard.yaml |
 
 ## How it is built
 
@@ -98,8 +99,9 @@ flowchart LR
 `spark/jobs/clean_dma.py` keeps the rows inside the Esbjerg box and puts bad ones (invalid MMSI,
 impossible position, duplicates) in quarantine with their reason. `spark/jobs/esbjerg_visits.py`
 turns the cleaned positions into one row per visit of a ship to the harbour, with arrival,
-departure, time in port and quality. `spark/jobs/load_cassandra.py` reloads the two Cassandra
-tables from that. The API (`services/api`) reads only Cassandra, and the dashboard
+departure, time in port and quality. `spark/jobs/load_cassandra.py` writes the visits into the two
+visits tables over their old rows, then deletes the visits of the loaded months that the lake no
+longer has, and never empties them. The API (`services/api`) reads only Cassandra, and the dashboard
 (`services/dashboard`) reads only the API. Each batch step is a one-off Kubernetes Job started with
 a make target ([docs/runbook.md](docs/runbook.md), steps 8 to 10).
 
@@ -221,10 +223,11 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   19 Dec 2026).
 - **The live AIS source ends on 31 Dec 2026 (noted 19 Dec 2026).** aisstream.io, the live AIS
   source, shuts down on 31 Dec 2026 (its own notice), so the live map and the live ETAs stop then.
-  The DMA history, the Vessels and Data pages and the replay of stored runs keep working.
-  aisstream was silent on 19 Dec 2026 from about 08:14 to 12:02 UTC and from 14:14 UTC. A
-  replacement (Open Waters, AISHub data) was tested on 19 Dec and was unsuitable for live ETAs at
-  Esbjerg: snapshots every 5 minutes, 2 to 6 minutes late, no static data.
+  The DMA history and the Vessels and Data pages keep working. The Now page replays only runs of
+  its last 7 days, so its replay list is empty about a week after the last ship. aisstream was
+  silent on 19 Dec 2026 from about 08:14 to 12:02 UTC and from 14:14 UTC. A replacement (Open
+  Waters, AISHub data) was tested on 19 Dec and was unsuitable for live ETAs at Esbjerg: snapshots
+  every 5 minutes, 2 to 6 minutes late, no static data.
 - **One node, one copy of everything.** HDFS keeps one copy of each block (`dfs.replication` 1),
   every Kafka topic has replication factor 1, and the Cassandra keyspace has replication factor 1.
   A stopped pod is replaced and continues from its volume or, for Schema Registry, from Kafka:
@@ -267,8 +270,8 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 ## How the repo is organized
 
 ```
-config/            ports.yaml (everything port-specific), dashboard.yaml (groups, merchant rule, ETA range),
-                   eta_eval.yaml (ETA evaluation), thresholds.yaml (mostly unused)
+config/            ports.yaml (everything port-specific), dashboard.yaml (groups, merchant rule,
+                   ETA range), eta_eval.yaml (ETA evaluation), thresholds.yaml (mostly unused)
 schemas/avro/      one .avsc per Kafka topic: the contract between all components
 services/
   ais-producer/    aisstream WebSocket to Kafka (Python, uv)
@@ -280,7 +283,8 @@ spark/
   streaming/       kafka_to_lake.py, the recorders
   common/          shared code: Avro decoding, DMA cleaning rules, visit rules, lake paths
   tests/           pytest with a local SparkSession
-  training/        train_eta, evaluate_eta, weather_experiment (MLlib); train_congestion is not deployed
+  training/        train_eta, evaluate_eta, weather_experiment (MLlib); train_congestion is not
+                   deployed
   batch/           empty (a first-design leftover)
 connect/           one JSON per Kafka Connect connector, and the Connect image
 cassandra/         schema.cql: the 7 tables (visits, live ETA runs, vessel profiles, dashboard stats)

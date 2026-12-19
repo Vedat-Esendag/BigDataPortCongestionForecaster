@@ -610,9 +610,9 @@ kubectl -n bd-gr-05 get cronjob
 
 The images before M2 were `pf/dashboard:a5096d6` and `pf/api:1652c70`; the last command must list
 only refresh-visits and score-eta. If an undo does not give those images, apply the saved copy of
-the Deployment from before the deploy (the deploy record, kept outside the repo, holds one for each). Rows already written
-to the 2 tables stay; nothing old reads them. Then revert the pin PR in git, so the repo matches
-school again.
+the Deployment from before the deploy (the deploy record, kept outside the repo, holds one for
+each). Rows already written to the 2 tables stay; nothing old reads them. Then revert the pin PR in
+git, so the repo matches school again.
 
 ## 11. Open the dashboard: `kubectl port-forward`
 

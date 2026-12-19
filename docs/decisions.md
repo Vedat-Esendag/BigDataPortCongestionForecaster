@@ -69,10 +69,15 @@ drift apart.
 7. **Consumer lag: `kafka_exporter`, not KMinion.** Both are maintained and support Kafka 4
    (kafka_exporter reads KIP-848 consumer groups since v1.11.0). kafka_exporter has the simpler
    setup and a well-known Grafana metric set. Caveat: Spark Structured Streaming keeps offsets in
-   its checkpoint and does not commit them to Kafka, so the exporter shows lag for Connect and
-   ksqlDB but **not** for the four recorders. Prometheus, Grafana and the exporter run only in
-   compose, not on school. On school, `make k8s-health` (#58) shows each recorder's lag as the
-   messages Kafka holds beyond its last committed batch. The `spark-live` scrape in
+   its checkpoint and does not commit them to Kafka, so the exporter shows **no** lag for the four
+   recorders. Since M1 (15 Dec 2026) ksqlDB is gone and Connect runs only the three HTTP sources
+   (`connect/http-source-dmi.json`, `connect/http-source-open-meteo-marine.json`,
+   `connect/http-source-open-meteo-wind.json`), which write to Kafka and read nothing from it, and
+   dashboard-stats reads offsets with a group that never commits
+   (`spark/jobs/build_dashboard_stats.py:156-157`). So no consumer of ours has a lag the exporter
+   can show. Prometheus, Grafana and the exporter run only in compose, not on school. On school,
+   `make k8s-health` (#58) shows each recorder's lag as the messages Kafka holds beyond its last
+   committed batch. The `spark-live` scrape in
    `infra/monitoring/prometheus.yml` and the Grafana panel `TODO(F8)` belong to the first design's
    live job, which no longer exists.
 8. **Map: MapLibre GL JS with OpenFreeMap** (`https://tiles.openfreemap.org/styles/positron`).
@@ -209,8 +214,8 @@ drift apart.
     and `open-meteo-marine-dkebj` write `weather.forecast`, `dmi-wind-dkebj-06080` writes
     `weather.observation` (deployed with `make k8s-weather-connectors`), and two more recorders
     archive both topics in `/lake/raw`. This settles the connector proposal for #15 that was here
-    (Zubeyr, 26 Nov): the Cassandra sink is gone (item 4). The sink and FilePulse configs were removed
-    from `connect/` in M1 (15 Dec 2026); the Connect image still installs the plug-ins
+    (Zubeyr, 26 Nov): the Cassandra sink is gone (item 4). The sink and FilePulse configs were
+    removed from `connect/` in M1 (15 Dec 2026); the Connect image still installs the plug-ins
     (`connect/Dockerfile:12-30`).
 26. **High availability on one node: fast recovery, not redundancy** (#24). School gives us one
     shared node, and every store keeps one copy: HDFS `dfs.replication` 1, every Kafka topic
