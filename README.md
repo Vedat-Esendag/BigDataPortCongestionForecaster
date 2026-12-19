@@ -101,9 +101,12 @@ impossible position, duplicates) in quarantine with their reason. `spark/jobs/es
 turns the cleaned positions into one row per visit of a ship to the harbour, with arrival,
 departure, time in port and quality. `spark/jobs/load_cassandra.py` writes the visits into the two
 visits tables over their old rows, then deletes the visits of the loaded months that the lake no
-longer has, and never empties them. The API (`services/api`) reads only Cassandra, and the dashboard
-(`services/dashboard`) reads only the API. Each batch step is a one-off Kubernetes Job started with
-a make target ([docs/runbook.md](docs/runbook.md), steps 8 to 10).
+longer has, and never empties them. The API (`services/api`) reads only Cassandra, and the
+dashboard (`services/dashboard`) reads only the API. On school the `refresh-visits` CronJob
+(`spark/jobs/refresh_visits.py`) runs these steps every 6 hours, for at most one new DMA day per
+run. The first load ran them as one-off Kubernetes Jobs started with make targets
+([docs/runbook.md](docs/runbook.md), steps 8 to 10); those Jobs are still there for a backfill,
+with the CronJob paused ([docs/school-data-maintenance.md](docs/school-data-maintenance.md)).
 
 **Live.** The producer (`services/ais-producer`) subscribes to aisstream.io for the Esbjerg box
 and writes `ais.position` and `ais.static`. Kafka Connect polls Open-Meteo (hourly) and DMI (every
