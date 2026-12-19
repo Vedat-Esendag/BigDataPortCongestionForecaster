@@ -27,5 +27,5 @@ resources:
 images:
   - name: spark-jobs
     newName: ghcr.io/vedat-esendag/spark-jobs
-    newTag: pin-after-merge
+    newTag: 7363bc6
 # <<< IMAGE
