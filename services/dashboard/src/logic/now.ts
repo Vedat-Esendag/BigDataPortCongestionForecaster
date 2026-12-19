@@ -157,3 +157,13 @@ export function aheadPoint(
 export function replayRuns(runs: RunInfo[]): RunInfo[] {
   return runs.filter((r) => r.heading_in > 0).sort((a, b) => b.scored_at.localeCompare(a.scored_at));
 }
+
+// Padding for fitting the map to the vessels. The "Map layers" panel floats over the bottom right
+// of the map, so on wide screens the right side keeps clear of it, or the vessels there are fitted
+// under the panel. `panelWidth` is the open panel's width, or 0 when it is closed or hidden.
+export function fitPadding(panelWidth: number, mapWidth: number) {
+  const base = 40;
+  // Only when the map stays wide enough to show the harbour beside the panel.
+  const right = panelWidth > 0 && mapWidth - panelWidth >= 480 ? panelWidth + 24 : base;
+  return { top: base, bottom: base, left: base, right };
+}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
 import {
-  aheadPoint, arrivalsByHour, etaView, freshness, leadText, listOrder, matchesFilter, replayRuns,
+  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, leadText, listOrder, matchesFilter, replayRuns,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -101,4 +101,13 @@ test("the lead in words", () => {
   assert.equal(leadText(120), "2 hours");
   assert.equal(leadText(60), "1 hour");
   assert.equal(leadText(90), "90 minutes");
+});
+
+test("the map fit keeps clear of the open layers panel on a wide map", () => {
+  assert.deepEqual(fitPadding(250, 1000), { top: 40, bottom: 40, left: 40, right: 274 });
+});
+
+test("the map fit uses even padding when the panel is closed, hidden or the map is narrow", () => {
+  assert.equal(fitPadding(0, 1000).right, 40);
+  assert.equal(fitPadding(250, 600).right, 40);
 });
