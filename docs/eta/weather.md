@@ -62,6 +62,9 @@ It writes `weather_experiment.json` (every number), `bands.csv`, `differences.cs
 `spark/jobs/weather_delay.py` (`make weather-delay`) answers the question of the old `analytics_weather_delay` stub: how much later than the crew ETA do ships arrive when wind or waves are high?
 
 - One row per arrival: the snapshot nearest harbour entry that has a crew ETA, with that hour's weather. Crew ETAs more than 72 h from the snapshot time are left out (left over from another voyage or mistyped). 1,138 of 1,500 arrivals remain, 420 of them merchant (Cargo, Tanker or Passenger, 50 m or longer).
+
+The merchant rule in this file is the weather job's own copy in `spark/jobs/weather_delay.py` (Cargo, Tanker or Passenger, 50 m or longer), without the 9 hand overrides in `config/dashboard.yaml`. With the shared rule the merchant arrivals would be 384, not 420, and 3.3 instead of 3.8 per 24 h at 0-1 m waves (checked 19 Dec 2026). The conclusions do not change.
+
 - Delay = arrival in the harbour zone minus crew ETA, minutes. Negative: before the crew ETA.
 - Buckets: wind speed on the Beaufort steps (kn), wave height (m). A bucket under 30 arrivals is marked `small_n`.
 

@@ -495,8 +495,9 @@ node's root disk (the disk rule above).
 
 ### The dashboard's daily jobs (M2)
 
-Two CronJobs in `infra/k8s/spark/school/dashboard/`, each Spark in local mode in its own pod, with
-scratch on the /data disk:
+M2 went live on school on Sat 19 Dec 2026: live since 14:16 UTC, build `7363bc6` (pin PR #137, main
+`c1cec53`). It has 2 CronJobs in `infra/k8s/spark/school/dashboard/`, each Spark in local mode in
+its own pod, with scratch on the /data disk:
 
 | CronJob | When (UTC) | Writes | Reads |
 |---|---|---|---|
@@ -505,22 +506,113 @@ scratch on the /data disk:
 
 They have their own `spark-jobs` image pin (`kustomization.yaml` there), so moving them to a new
 build never restarts the recorders, score-eta or refresh-visits. The tables come from
-`cassandra/schema.cql` (`CREATE TABLE IF NOT EXISTS`, through the cassandra-init Job). Apply,
-then run each once by hand and check its rows:
+`cassandra/schema.cql` (`CREATE TABLE IF NOT EXISTS`, through the cassandra-init Job). The two
+tables are read only by the API; an API without them serves every row with the group rule applied
+and `profiled` false.
+
+Never apply the whole `overlays/school` (see "Never apply a whole overlay" below): it would create
+and run `hdfs-init`. Every apply here is by label or by folder, with the server dry run first, and
+after each apply `kubectl -n bd-gr-05 get job hdfs-init` must answer `NotFound`.
+
+The order matters, because each step needs the one before it: (1) the schema, (2) the CronJobs and
+one hand run of each, (3) the API, (4) the dashboard. The API needs the 2 tables; the dashboard
+needs the new API.
+
+**1. The Cassandra schema**, by label. The dry run must print exactly the ConfigMap and the Job:
 
 ```bash
-kubectl apply -k infra/k8s/spark/school/dashboard
-kubectl create job --from=cronjob/vessel-profiles vessel-profiles-first
-kubectl logs -f job/vessel-profiles-first
-kubectl create job --from=cronjob/dashboard-stats dashboard-stats-first
-kubectl logs -f job/dashboard-stats-first
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=cassandra-init --dry-run=server -o name
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=cassandra-init
+kubectl -n bd-gr-05 wait --for=condition=complete job/cassandra-init --timeout=900s
+kubectl -n bd-gr-05 logs job/cassandra-init
+kubectl -n bd-gr-05 get job hdfs-init   # must answer NotFound
 ```
 
+On 19 Dec cassandra-init was Complete in 8 s and the keyspace showed the 7 tables. Nothing old
+reads the new tables, so there is nothing to undo for the data.
+
+**2. The 2 CronJobs, then one hand run of each**, vessel-profiles first (it needs the schema).
+Before the apply, check `kubectl kustomize infra/k8s/spark/school/dashboard | grep 'image:'`: 2 lines
+with `spark-jobs:<SHA>`, never `pin-after-merge`.
+
+```bash
+kubectl -n bd-gr-05 apply -k infra/k8s/spark/school/dashboard --dry-run=server -o name
+kubectl -n bd-gr-05 apply -k infra/k8s/spark/school/dashboard
+kubectl -n bd-gr-05 get cronjob -o wide
+kubectl -n bd-gr-05 create job --from=cronjob/vessel-profiles vessel-profiles-first
+kubectl -n bd-gr-05 logs -f job/vessel-profiles-first
+kubectl -n bd-gr-05 get job vessel-profiles-first -o wide
+kubectl -n bd-gr-05 create job --from=cronjob/dashboard-stats dashboard-stats-first
+kubectl -n bd-gr-05 logs -f job/dashboard-stats-first
+kubectl -n bd-gr-05 get job dashboard-stats-first -o wide
+kubectl -n bd-gr-05 get job hdfs-init   # must answer NotFound
+```
+
+The CronJobs are created switched on (`suspend: false`), so they fire on their own at 00:40 and
+01:20 UTC.
+
 The profiles log ends with `wrote N rows`. The stats log has one `wrote` line per document; a
-document that fails keeps yesterday's and the job exits 1. To stop them: `kubectl patch cronjob
-vessel-profiles -p '{"spec":{"suspend":true}}'` (same for dashboard-stats); to remove them:
-`kubectl delete -k infra/k8s/spark/school/dashboard`. The two tables are read only by the API;
-an API without them serves every row with the group rule applied and `profiled` false.
+document that fails keeps yesterday's and the job exits 1. Measured on 19 Dec:
+
+| Run | Time (UTC) | Duration | Result |
+|---|---|---|---|
+| `vessel-profiles-first` | 13:53:10 to 13:56:46 | 3 min 36 s | `wrote 625 rows` (625 vessel profiles) |
+| `dashboard-stats-first` | 13:58:30 to 13:58:59 | 29 s | 5 documents written, no `FAILED` |
+
+The pod has 6 Gi memory for vessel-profiles (3 Gi for dashboard-stats); stop on `FAILED`,
+`wrote 0 rows`, exit 137 (out of memory) or a Pending pod after 5 minutes. The first runs of the
+nightly CronJobs themselves (00:40 and 01:20 UTC) had not happened when this was written; after
+01:50 UTC `vessel-profiles-<n>` and `dashboard-stats-<n>` must be Complete.
+
+**3. The API**, by label, one pod at a time behind the `/ready` probe, so it is never fully down:
+
+```bash
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=api --dry-run=server -o name
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=api
+kubectl -n bd-gr-05 rollout status deployment/api --timeout=300s
+kubectl -n bd-gr-05 get deploy api -o wide
+kubectl -n bd-gr-05 get pods -l app.kubernetes.io/name=api
+kubectl -n bd-gr-05 get job hdfs-init   # must answer NotFound
+```
+
+On 19 Dec the apply started at 14:05:18 UTC and the rollout finished at 14:05:47 UTC (29 s):
+`pf/api:7363bc6`, 2/2 Ready, 0 restarts. Do it after a score-eta run has finished.
+
+**4. The dashboard**, by label, after the API:
+
+```bash
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=dashboard --dry-run=server -o name
+kubectl -n bd-gr-05 apply -k infra/k8s/overlays/school -l app.kubernetes.io/name=dashboard
+kubectl -n bd-gr-05 rollout status deployment/dashboard --timeout=300s
+kubectl -n bd-gr-05 get deploy dashboard -o wide
+kubectl -n bd-gr-05 get job hdfs-init   # must answer NotFound
+```
+
+On 19 Dec the apply started at 14:16:01 UTC and the rollout finished at 14:16:17 UTC (16 s):
+`pf/dashboard:7363bc6`, 1/1 Ready. That is the moment M2 went live. Then check the 4 pages through
+`kubectl -n bd-gr-05 port-forward svc/dashboard 8080:8080` (section 11).
+
+**Rollback**, in this order: the dashboard first, then the API, then the CronJobs. The API must
+never go back while the new dashboard is still running, because the new dashboard is built for
+the new API.
+
+```bash
+kubectl -n bd-gr-05 rollout undo deployment/dashboard
+kubectl -n bd-gr-05 rollout status deployment/dashboard --timeout=300s
+kubectl -n bd-gr-05 get deploy dashboard -o wide
+kubectl -n bd-gr-05 rollout undo deployment/api
+kubectl -n bd-gr-05 rollout status deployment/api --timeout=300s
+kubectl -n bd-gr-05 get deploy api -o wide
+kubectl -n bd-gr-05 delete -k infra/k8s/spark/school/dashboard
+kubectl -n bd-gr-05 delete job vessel-profiles-first dashboard-stats-first --ignore-not-found
+kubectl -n bd-gr-05 get cronjob
+```
+
+The images before M2 were `pf/dashboard:a5096d6` and `pf/api:1652c70`; the last command must list
+only refresh-visits and score-eta. If an undo does not give those images, apply the saved copy of
+the Deployment from before the deploy (the deploy record, kept outside the repo, holds one for each). Rows already written
+to the 2 tables stay; nothing old reads them. Then revert the pin PR in git, so the repo matches
+school again.
 
 ## 11. Open the dashboard: `kubectl port-forward`
 
