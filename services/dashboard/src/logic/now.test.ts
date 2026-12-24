@@ -3,8 +3,8 @@ import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
 import { STALE_MIN } from "../settings.ts";
 import {
-  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, freshnessText, headText, lastPosition, leadText,
-  listOrder, matchesFilter, portLimits, replayRuns, waitText, withRun,
+  addressOf, aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, freshnessText, headText, lastPosition,
+  leadText, listOrder, matchesFilter, portLimits, replayRuns, runInAddress, waitText, withRun,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -109,6 +109,30 @@ test("the line at the top counts the ships of the run, and leaves the count out 
   assert.equal(headText(rows), "2 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
   assert.equal(headText(rows.slice(1)), "1 ship near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
   assert.equal(headText([]), "Positions come with each run, every 15 minutes.");
+});
+
+test("the run in the address", () => {
+  assert.deepEqual(runInAddress("#/now?run=2026-12-15T17:15:00Z"), { kind: "replay", run: "2026-12-15T17:15:00Z" });
+  // as a browser or a mail program may write it
+  assert.deepEqual(runInAddress("#/now?run=2026-12-15T17%3A15%3A00Z"), { kind: "replay", run: "2026-12-15T17:15:00Z" });
+  assert.deepEqual(runInAddress("#now?run=2026-12-15T17:15:00Z"), { kind: "replay", run: "2026-12-15T17:15:00Z" });
+});
+
+test("an address without a run is the live page", () => {
+  for (const address of ["", "#", "#/", "#/now", "#/now?", "#/now?other=1", "#/history", "#/history?run=2026-12-15T17:15:00Z"]) {
+    assert.deepEqual(runInAddress(address), { kind: "live" }, address);
+  }
+});
+
+test("a run that is not a time in UTC is no run", () => {
+  for (const run of ["", "yesterday", "2026-12-15", "17:15", "2026-13-45T17:15:00Z", "2026-02-30T10:00:00Z", "2026-12-15T17:15:00", "1", "2026-12-15T17:15:00Z&", "%"]) {
+    assert.deepEqual(runInAddress(`#/now?run=${encodeURIComponent(run)}`), { kind: "nonsense" }, run);
+  }
+});
+
+test("an address made for a run leads back to it", () => {
+  assert.equal(addressOf("2026-12-15T17:15:00Z"), "#/now?run=2026-12-15T17:15:00Z");
+  assert.equal(addressOf(null), "#/now");
 });
 
 const fc = (o: Partial<ForecastVessel>): ForecastVessel => ({

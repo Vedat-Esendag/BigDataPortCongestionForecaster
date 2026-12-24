@@ -77,6 +77,9 @@ const silentFeed = async (page) => {
   await page.route(/\/api\/forecast\/runs\?/, runList([newest, ...stored]));
 };
 
+// The run to show at the exam: 15 Dec 18:15 Danish time, 57 ships, 3 of them coming in
+const REPLAY = "2026-12-15T17:15:00Z";
+
 for (const width of WIDTHS) {
   test(`every page at ${width} px, with no page errors and no horizontal scroll`, async () => {
     await Promise.all(PAGES.map(async (path) => {
@@ -98,6 +101,7 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByText("No vessels heading in").waitFor();
     await page.getByRole("button", { name: "Show an earlier run" }).click();
     await page.getByText(/Replay of .*, not live\./).waitFor();
+    assert.match(page.url(), /#\/now\?run=2026-12-15T23:00:00Z$/);
     await page.getByText("Our ETA").first().waitFor();
     await settle(page);
     await page.screenshot({ path: `${OUT}/now-replay-1440.png`, fullPage: true });
@@ -217,6 +221,73 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByText("No ETA run is stored yet.", { exact: true }).waitFor();
     assert.equal(await page.getByRole("alert").count(), 0, "nothing failed");
     await page.screenshot({ path: `${OUT}/now-empty-1440.png`, fullPage: true });
+    await page.close();
+  });
+
+  test("Now: the address of a run opens its replay, on a silent day and for a run that is not in the list", async () => {
+    const { page, errors } = await open(`now?run=${REPLAY}`, {
+      now: EXAM,
+      routes: async (p) => {
+        await silentFeed(p);
+        await p.route(/\/api\/forecast\/runs\?/, async (r) => r.fulfill({ json: await api("/forecast/runs?limit=3") }));
+      },
+    });
+    const shown = async () => {
+      await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
+      await page.getByText("57 ships near the port at the 18:15 run.").waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0, "nothing about the live feed in a replay");
+    };
+    await shown();
+    await page.reload();
+    await shown();
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: Back to live and the browser's Back button", async () => {
+    const { page } = await open("now");
+    await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
+    await page.getByLabel("Find a vessel").fill("a");
+    await page.goto(`${BASE}/?now=${FRESH}#/now?run=${REPLAY}`);
+    const bar = page.getByText("Replay of Tue 15 Dec 18:15, not live.");
+    await bar.waitFor();
+    await page.locator(".vessel-row").first().click();
+    await page.locator(".selected-card").waitFor();
+    await page.goBack();
+    await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
+    assert.equal(await bar.count(), 0);
+    assert.equal(await page.locator(".selected-card").count(), 0, "a ship of another run is not selected any more");
+    assert.equal(await page.getByLabel("Find a vessel").inputValue(), "a", "the search stays");
+    await page.goForward();
+    await bar.waitFor();
+    await page.getByRole("button", { name: "Back to live" }).click();
+    await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
+    assert.match(page.url(), /#\/now$/);
+    await page.close();
+  });
+
+  test("Now: the address of a run that is not stored, and one that is no time", async () => {
+    for (const [run, text] of [["2026-12-15T17:20:00Z", "No run is stored at Tue 15 Dec 18:20."], ["yesterday", "This address does not name a run."]]) {
+      const asked = [];
+      const { page, errors } = await open(`now?run=${run}`, { routes: (p) => p.on("request", (r) => asked.push(r.url())) });
+      await page.getByText(text).waitFor();
+      await settle(page);
+      assert.equal(await page.locator(".vessel-row, canvas").count(), 0, "the message stands in place of the list and the map");
+      assert.equal(await page.getByText("not live").count(), 0, "it is no replay");
+      assert.equal(await page.getByRole("alert").count(), 0);
+      if (run === "yesterday") assert.deepEqual(asked.filter((u) => u.includes("/api/") && u.includes("yesterday")), []);
+      await page.getByRole("button", { name: "Back to live" }).click();
+      await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  });
+
+  test("Now: a stored run without ships", async () => {
+    const { page } = await open(`now?run=${REPLAY}`, { routes: (p) => p.route(/\/api\/(live|forecast)\?run=/, answer([])) });
+    await page.getByText("No ships in this run: the live feed was silent then.").waitFor();
+    await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
+    assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
     await page.close();
   });
 

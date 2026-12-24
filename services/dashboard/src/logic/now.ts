@@ -4,6 +4,22 @@ import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.
 import { STALE_MIN } from "../settings.ts";
 import { ago, clock, dateKey, dayClock, hour, plural, weekday } from "../time.ts";
 
+// ---- the run in the address: #/now?run=2026-12-15T17:15:00Z
+
+export type Place = { kind: "live" } | { kind: "replay"; run: string } | { kind: "nonsense" };
+
+export function runInAddress(address: string): Place {
+  const [page, query] = address.replace(/^#\/?/, "").split("?");
+  const run = new URLSearchParams(query).get("run");
+  if (run === null || (page !== "" && page !== "now")) return { kind: "live" };
+  // Only a time in UTC, as the API writes it, and one that exists: 30 Feb would come back as 2 Mar
+  const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/.test(run) ? Date.parse(run) : NaN;
+  const exists = Number.isFinite(time) && new Date(time).toISOString().startsWith(run.slice(0, 16));
+  return exists ? { kind: "replay", run } : { kind: "nonsense" };
+}
+
+export const addressOf = (run: string | null) => (run ? `#/now?run=${run}` : "#/now");
+
 // ---- how fresh the live page is
 
 // What is wrong with the live page, if anything. `since` is the time the page says it with.

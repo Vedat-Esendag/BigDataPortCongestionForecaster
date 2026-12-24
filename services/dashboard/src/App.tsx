@@ -81,7 +81,7 @@ export default function App() {
       <main id="main" tabIndex={-1}>
         <ErrorBoundary resetKey={address} fallback={<PageFailed />}>
           <Suspense fallback={<p className="loading">Loading the page</p>}>
-            {page === "now" && <Now />}
+            {page === "now" && <Now address={address} />}
             {page === "history" && <History />}
             {page === "vessels" && <Vessels />}
             {page === "data" && <Data />}

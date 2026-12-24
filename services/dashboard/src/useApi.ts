@@ -10,6 +10,8 @@ import { useCallback, useEffect, useState } from "react";
 export interface ApiState<T> {
   data: T | null;
   error: string | null;
+  // The HTTP status behind `error`, null when the API did not answer at all. 404: no such run or vessel
+  status: number | null;
   loading: boolean;
   // When the shown answer was received (ms), null before the first one
   receivedAt: number | null;
@@ -19,6 +21,7 @@ export interface ApiState<T> {
 interface Entry {
   data: unknown;
   error: string | null;
+  status: number | null;
   receivedAt: number | null;
   pending: Promise<void> | null;
   listeners: Set<() => void>;
@@ -30,7 +33,7 @@ const TIMEOUT_MS = 20_000;
 function entry(path: string): Entry {
   let e = cache.get(path);
   if (!e) {
-    e = { data: null, error: null, receivedAt: null, pending: null, listeners: new Set() };
+    e = { data: null, error: null, status: null, receivedAt: null, pending: null, listeners: new Set() };
     cache.set(path, e);
   }
   return e;
@@ -49,6 +52,7 @@ async function load(path: string): Promise<void> {
   const e = entry(path);
   if (e.pending) return e.pending;
   e.pending = (async () => {
+    e.status = null;
     try {
       const response = await fetch("/api" + path, {
         cache: "no-store",
@@ -62,6 +66,7 @@ async function load(path: string): Promise<void> {
           detail = undefined;
         }
         e.error = describeFailure(path, response.status, detail);
+        e.status = response.status;
       } else {
         e.data = await response.json();
         e.error = null;
@@ -101,11 +106,12 @@ export function useApi<T>(
     };
   }, [path, pollMs, maxAgeMs]);
 
-  if (!path) return { data: null, error: null, loading: false, receivedAt: null, retry };
+  if (!path) return { data: null, error: null, status: null, loading: false, receivedAt: null, retry };
   const e = entry(path);
   return {
     data: e.data as T | null,
     error: e.error,
+    status: e.status,
     loading: e.data === null && e.error === null,
     receivedAt: e.receivedAt,
     retry,

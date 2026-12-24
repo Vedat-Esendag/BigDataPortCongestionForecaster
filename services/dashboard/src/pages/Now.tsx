@@ -9,8 +9,8 @@ import {
   STATUS_LABEL,
 } from "../groups.ts";
 import {
-  arrivalsByHour, countBy, etaView, freshness, freshnessText, headText, lastPosition, listOrder, matchesFilter,
-  replayRuns, withRun, type Freshness, type LiveFilter, type LiveShare,
+  addressOf, arrivalsByHour, countBy, etaView, freshness, freshnessText, headText, lastPosition, listOrder,
+  matchesFilter, replayRuns, runInAddress, withRun, type Freshness, type LiveFilter, type LiveShare,
 } from "../logic/now.ts";
 import { RUNS_LOADED } from "../settings.ts";
 import { clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.ts";
@@ -19,12 +19,18 @@ import { useApi, type ApiState } from "../useApi.ts";
 const POLL = 60_000;
 const STATUSES: Status[] = ["heading_in", "waiting_off_port", "leaving", "in_port"];
 
-export default function Now() {
+// Showing another run is going to its address, so a link, a reload and the Back button work.
+const showRun = (run: string | null) => {
+  window.location.hash = addressOf(run);
+};
+
+export default function Now({ address }: { address: string }) {
   const openVessel = useOpenVessel();
-  const [replay, setReplay] = useState<string | null>(null);
-  const q = replay ? `?run=${encodeURIComponent(replay)}` : "";
-  const live = useApi<LiveVessel[]>(`/live${q}`, replay ? {} : { pollMs: POLL });
-  const forecast = useApi<ForecastVessel[]>(`/forecast${q}`, replay ? {} : { pollMs: POLL });
+  const place = runInAddress(address);
+  const replay = place.kind === "replay" ? place.run : null;
+  const ask = (path: string) => (place.kind === "nonsense" ? null : replay ? `${path}?run=${encodeURIComponent(replay)}` : path);
+  const live = useApi<LiveVessel[]>(ask("/live"), replay ? {} : { pollMs: POLL });
+  const forecast = useApi<ForecastVessel[]>(ask("/forecast"), replay ? {} : { pollMs: POLL });
   // The header asks for the newest run every minute (App.tsx), and this page gets the same answer
   const newest = useApi<RunInfo[]>("/forecast/runs?limit=1");
   const lastRun = newest.data?.[0] ?? null;
@@ -40,6 +46,12 @@ export default function Now() {
   const [showHeading, setShowHeading] = useState(false);
   const [focus, setFocus] = useState<MapFocus | null>(null);
   const [fit, setFit] = useState(0);
+  // Another run has other ships: let the selected one go. The search and the filters stay.
+  const [shownRun, setShownRun] = useState(replay);
+  if (shownRun !== replay) {
+    setShownRun(replay);
+    setSelected(null);
+  }
 
   const rows = live.data ?? [];
   const shown = useMemo(() => rows.filter((v) => matchesFilter(v, filter)).sort(listOrder), [rows, filter]);
@@ -63,20 +75,47 @@ export default function Now() {
   const merchantCount = rows.filter((v) => v.merchant).length;
   const groups = [...new Set(rows.map((v) => v.group))].sort(byGroupOrder);
 
+  const head = (
+    <div className="page-head">
+      <div>
+        <h1>Harbour</h1>
+        <p className="lede">{headText(rows)}</p>
+      </div>
+    </div>
+  );
+  const noRun =
+    place.kind === "nonsense"
+      ? "This address does not name a run."
+      : replay && live.status === 404
+        ? `No run is stored at ${dayClock(replay)}.`
+        : null;
+  if (noRun) {
+    return (
+      <>
+        {head}
+        <div className="message" role="status">
+          <strong>{noRun}</strong>
+          <button type="button" className="btn" onClick={() => showRun(null)}>
+            Back to live
+          </button>
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>Harbour</h1>
-          <p className="lede">{headText(rows)}</p>
-        </div>
-      </div>
+      {head}
 
       {replay && (
         <div className="replay-label" role="status">
           <strong>Replay of {dayClock(replay)}, not live.</strong>
-          <span>The map and the list show that run's vessels and ETAs.</span>
-          <button type="button" className="btn" onClick={() => setReplay(null)}>
+          <span>
+            {live.data && !rows.length
+              ? "No ships in this run: the live feed was silent then."
+              : "The map and the list show that run's vessels and ETAs."}
+          </span>
+          <button type="button" className="btn" onClick={() => showRun(null)}>
             Back to live
           </button>
         </div>
@@ -280,7 +319,7 @@ export default function Now() {
             />
           ))}
           {forecast.data && !coming.length && (
-            <NobodyComing lastRun={lastRun} runs={runs} replay={replay} stale={paused} onReplay={setReplay} />
+            <NobodyComing lastRun={lastRun} runs={runs} replay={replay} stale={paused} onReplay={showRun} />
           )}
         </section>
 
