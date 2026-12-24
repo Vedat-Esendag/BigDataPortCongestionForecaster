@@ -2,40 +2,80 @@
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
 import { STALE_MIN } from "../settings.ts";
-import { dateKey, hour, plural, weekday } from "../time.ts";
+import { ago, clock, dateKey, dayClock, hour, plural, weekday } from "../time.ts";
 
-export interface Freshness {
-  newestPosition: string | null;
-  lastRun: string | null;
-  positionsStale: boolean;
-  runStale: boolean;
-  stale: boolean;
-  // Minutes since the older of the two stale times, for the banner
-  staleSinceMin: number | null;
+// ---- how fresh the live page is
+
+// What is wrong with the live page, if anything. `since` is the time the page says it with.
+export type Freshness =
+  | { kind: "loading" | "current" }
+  // No ETA run is stored at all
+  | { kind: "no_runs" }
+  // No ships in the newest run: since the last position, null when no stored run has one
+  | { kind: "silent"; since: string | null }
+  // The time of the newest run could not be loaded
+  | { kind: "run_unknown" }
+  // The ETA job stopped: since its last run
+  | { kind: "run_stopped"; since: string }
+  // The run is fresh, but its newest position is not. A few minutes in every feed outage
+  | { kind: "old_positions"; since: string };
+
+const newestOf = (times: (string | null)[]): string | null =>
+  times.reduce((m, t) => (t !== null && (m === null || Date.parse(t) > Date.parse(m)) ? t : m), null);
+
+// The last position any of these runs saw. The newest runs of a long outage have none.
+export const lastPosition = (runs: RunInfo[]) => newestOf(runs.map((r) => r.data_until));
+
+// `ships` and `newest` are the last answers for the newest run, null before they are in. The first
+// problem that fits is the one the page shows.
+export function freshness(
+  ships: LiveVessel[] | null,
+  newest: { data: RunInfo[] | null; error: string | null },
+  lastSeen: string | null,
+  now: number,
+): Freshness {
+  const old = (time: string | null) => time === null || now - Date.parse(time) > STALE_MIN * 60_000;
+  const run = newest.data?.[0] ?? null;
+  if (newest.data && !run) return { kind: "no_runs" };
+  if (ships && !ships.length && old(lastSeen) && (run || lastSeen)) return { kind: "silent", since: lastSeen };
+  if (newest.error && (!run || old(run.scored_at))) return { kind: "run_unknown" };
+  if (!run || !ships) return { kind: "loading" };
+  if (old(run.scored_at)) return { kind: "run_stopped", since: run.scored_at };
+  const position = newestOf(ships.map((v) => v.position_ts));
+  return position && old(position) ? { kind: "old_positions", since: position } : { kind: "current" };
 }
 
-const maxIso = (values: string[]) =>
-  values.reduce<string | null>((m, v) => (m === null || v > m ? v : m), null);
+// The state in words, a sentence each; null when there is nothing to say.
+export function freshnessText(state: Freshness, now: number): string[] | null {
+  const at = (time: string) => `${dayClock(time)} (${ago(time, now)}).`;
+  switch (state.kind) {
+    case "no_runs":
+      return ["No ETA run is stored yet."];
+    case "silent": {
+      const silent = "The live feed is silent, so the list and the map are empty.";
+      return state.since ? [`No new positions since ${at(state.since)}`, silent] : [silent];
+    }
+    case "run_unknown":
+      return ["The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are."];
+    case "run_stopped":
+      return [`The last ETA run was at ${at(state.since)}`, "The ETAs are paused until a new run comes in."];
+    case "old_positions":
+      return [`No new positions since ${at(state.since)}`, "The ETAs are paused until new positions come in."];
+    default:
+      return null;
+  }
+}
 
-export function freshness(live: LiveVessel[], runs: RunInfo[], now: number): Freshness {
-  const newestPosition = maxIso(live.map((r) => r.position_ts));
-  const lastRun = runs.length ? maxIso(runs.map((r) => r.scored_at)) : null;
-  const age = (iso: string | null) => (iso === null ? null : (now - Date.parse(iso)) / 60_000);
-  const posAge = age(newestPosition);
-  const runAge = age(lastRun);
-  const positionsStale = posAge === null || posAge > STALE_MIN;
-  const runStale = runAge === null || runAge > STALE_MIN;
-  const ages = [positionsStale ? posAge : null, runStale ? runAge : null].filter(
-    (a): a is number => a !== null,
-  );
-  return {
-    newestPosition,
-    lastRun,
-    positionsStale,
-    runStale,
-    stale: positionsStale || runStale,
-    staleSinceMin: ages.length ? Math.max(...ages) : null,
-  };
+// The stored runs, newest first, with one more; the same list when the run is in it already.
+export function withRun(runs: RunInfo[], run: RunInfo): RunInfo[] {
+  if (runs.some((r) => r.scored_at === run.scored_at)) return runs;
+  return [...runs, run].sort((a, b) => b.scored_at.localeCompare(a.scored_at));
+}
+
+// The line under the page's title. Without ships it has no count: a silent feed is not "0 ships".
+export function headText(ships: LiveVessel[]): string {
+  const count = ships.length ? `${plural(ships.length, "ship")} near the port at the ${clock(ships[0].scored_at)} run. ` : "";
+  return `${count}Positions come with each run, every 15 minutes.`;
 }
 
 export interface EtaView {

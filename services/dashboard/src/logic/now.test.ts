@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
+import { STALE_MIN } from "../settings.ts";
 import {
-  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, leadText, listOrder, matchesFilter, portLimits,
-  replayRuns, waitText,
+  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, freshnessText, headText, lastPosition, leadText,
+  listOrder, matchesFilter, portLimits, replayRuns, waitText, withRun,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -18,18 +19,96 @@ const run = (scored_at: string, heading_in = 0): RunInfo => ({
 });
 const T = (iso: string) => Date.parse(iso);
 
-test("fresh when the newest position and the last run are under 30 minutes old", () => {
-  const f = freshness([live({})], [run("2026-12-15T16:00:00Z")], T("2026-12-15T16:20:00Z"));
-  assert.equal(f.stale, false);
-  assert.equal(f.newestPosition, "2026-12-15T15:58:00Z");
+// Minutes after the run of 15 Dec 17:00 Danish time
+const after = (min: number) => new Date(T("2026-12-15T16:00:00Z") + min * 60_000).toISOString();
+const state = (o: { ships?: LiveVessel[] | null; newest?: RunInfo[] | null; error?: string | null; last?: string | null; now: number }) =>
+  freshness(
+    o.ships === undefined ? [live({ position_ts: after(-2) })] : o.ships,
+    { data: o.newest === undefined ? [run(after(0))] : o.newest, error: o.error ?? null },
+    o.last ?? null,
+    T(after(o.now)),
+  );
+
+test("current while the newest run and its newest position are at most STALE_MIN old", () => {
+  assert.deepEqual(state({ now: 0 }), { kind: "current" });
+  assert.deepEqual(state({ now: STALE_MIN, ships: [live({ position_ts: after(0) })] }), { kind: "current" });
 });
 
-test("stale when positions or runs are older than 30 minutes, or there are none", () => {
-  const late = freshness([live({})], [run("2026-12-15T16:00:00Z")], T("2026-12-15T16:45:00Z"));
-  assert.deepEqual([late.stale, late.positionsStale, late.runStale, late.staleSinceMin], [true, true, true, 47]);
-  const feedOnly = freshness([live({ position_ts: "2026-12-15T15:10:00Z" })], [run("2026-12-15T16:00:00Z")], T("2026-12-15T16:05:00Z"));
-  assert.deepEqual([feedOnly.positionsStale, feedOnly.runStale], [true, false]);
-  assert.equal(freshness([], [], T("2026-12-15T16:05:00Z")).stale, true);
+test("the ETA job stopped when the newest run is older, also when its positions are old too", () => {
+  assert.deepEqual(state({ now: STALE_MIN + 1 }), { kind: "run_stopped", since: after(0) });
+  assert.deepEqual(state({ now: STALE_MIN + 1, ships: [live({ position_ts: after(5) })] }), { kind: "run_stopped", since: after(0) });
+});
+
+test("a fresh run with old positions: since its newest position", () => {
+  const ships = [live({ mmsi: 1, position_ts: after(-9) }), live({ mmsi: 2, position_ts: after(-3) }), live({ mmsi: 3, position_ts: after(-7) })];
+  assert.deepEqual(state({ now: STALE_MIN - 3, ships }), { kind: "current" });
+  assert.deepEqual(state({ now: STALE_MIN - 2, ships }), { kind: "old_positions", since: after(-3) });
+});
+
+test("a silent feed: no ships and an old last position, whatever the age of the run", () => {
+  const last = after(-60 * 24 * 5);
+  assert.deepEqual(state({ now: 5, ships: [], last }), { kind: "silent", since: last });
+  assert.deepEqual(state({ now: STALE_MIN + 90, ships: [], last }), { kind: "silent", since: last });
+  assert.deepEqual(state({ now: 5, ships: [] }), { kind: "silent", since: null }, "no stored run has a position");
+  assert.deepEqual(state({ now: 5, ships: [], last: after(-1) }), { kind: "current" }, "the feed runs, only no ship is near");
+});
+
+test("the newest run could not be loaded: its age is unknown, unless the last answer is still fresh", () => {
+  assert.deepEqual(state({ now: 5, newest: null, error: "down" }), { kind: "run_unknown" });
+  assert.deepEqual(state({ now: 5, ships: null, newest: null, error: "down" }), { kind: "run_unknown" });
+  assert.deepEqual(state({ now: 5, error: "down" }), { kind: "current" });
+  assert.deepEqual(state({ now: STALE_MIN + 1, error: "down" }), { kind: "run_unknown" });
+});
+
+test("no run stored, and nothing said before the answers are in", () => {
+  assert.deepEqual(state({ now: 5, ships: [], newest: [] }), { kind: "no_runs" });
+  assert.deepEqual(state({ now: 5, ships: null }), { kind: "loading" });
+  assert.deepEqual(state({ now: 5, newest: null }), { kind: "loading" });
+  assert.deepEqual(state({ now: 5, ships: [], newest: null }), { kind: "loading" });
+});
+
+test("what each state says, with its time", () => {
+  const now = T("2026-12-24T17:20:00Z");
+  assert.equal(freshnessText({ kind: "current" }, now), null);
+  assert.equal(freshnessText({ kind: "loading" }, now), null);
+  assert.deepEqual(freshnessText({ kind: "silent", since: "2026-12-19T14:14:20Z" }, now), [
+    "No new positions since Sat 19 Dec 15:14 (5 d 3 h ago).",
+    "The live feed is silent, so the list and the map are empty.",
+  ]);
+  assert.deepEqual(freshnessText({ kind: "silent", since: null }, now), ["The live feed is silent, so the list and the map are empty."]);
+  assert.deepEqual(freshnessText({ kind: "run_stopped", since: "2026-12-24T16:15:00Z" }, now), [
+    "The last ETA run was at Thu 24 Dec 17:15 (1 h 5 min ago).",
+    "The ETAs are paused until a new run comes in.",
+  ]);
+  assert.deepEqual(freshnessText({ kind: "old_positions", since: "2026-12-24T16:49:00Z" }, now), [
+    "No new positions since Thu 24 Dec 17:49 (31 min ago).",
+    "The ETAs are paused until new positions come in.",
+  ]);
+  assert.deepEqual(freshnessText({ kind: "no_runs" }, now), ["No ETA run is stored yet."]);
+});
+
+test("the last position is the newest data_until, also when the newest runs have none", () => {
+  const runs = [run(after(30)), run(after(15)), run(after(0)), run(after(-15))];
+  runs[0].data_until = null;
+  runs[1].data_until = null;
+  assert.equal(lastPosition(runs), after(0));
+  assert.equal(lastPosition([runs[0], runs[1]]), null);
+  assert.equal(lastPosition([]), null);
+});
+
+test("a new run joins the list once, in its place", () => {
+  const list = [run(after(0)), run(after(-15))];
+  const joined = withRun(list, run(after(15)));
+  assert.deepEqual(joined.map((r) => r.scored_at), [after(15), after(0), after(-15)]);
+  assert.equal(withRun(joined, run(after(15))), joined, "the same list when it is already there");
+  assert.deepEqual(withRun([], run(after(0))).length, 1);
+});
+
+test("the line at the top counts the ships of the run, and leaves the count out without ships", () => {
+  const rows = [live({ mmsi: 1, scored_at: "2026-12-15T17:15:00Z" }), live({ mmsi: 2, scored_at: "2026-12-15T17:15:00Z" })];
+  assert.equal(headText(rows), "2 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
+  assert.equal(headText(rows.slice(1)), "1 ship near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
+  assert.equal(headText([]), "Positions come with each run, every 15 minutes.");
 });
 
 const fc = (o: Partial<ForecastVessel>): ForecastVessel => ({

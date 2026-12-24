@@ -53,6 +53,30 @@ async function settle(page) {
   await page.waitForTimeout(700);
 }
 
+// ---- the saved runs, served as another moment
+
+const api = async (path) => (await fetch(`${BASE}/api${path}`)).json();
+const answer = (json) => (route) => route.fulfill({ json });
+const runList = (runs) => (route) => route.fulfill({ json: runs.slice(0, Number(new URL(route.request().url()).searchParams.get("limit"))) });
+
+// The run at `run` as the newest one: no later run is in the list
+const newestRun = (run) => async (page) => {
+  const runs = (await api("/forecast/runs?limit=2000")).filter((r) => r.scored_at <= run);
+  assert.equal(runs[0].scored_at, run);
+  await page.route(/\/api\/(live|forecast)$/, (r) => r.continue({ url: `${r.request().url()}?run=${run}` }));
+  await page.route(/\/api\/forecast\/runs\?/, runList(runs));
+};
+
+// The exam days: the feed has been silent since the last saved run, and the ETA job finds no
+// position any more, so its newest run has no `data_until`
+const EXAM = "2027-01-13T09:05:00Z";
+const silentFeed = async (page) => {
+  const stored = await api("/forecast/runs?limit=2000");
+  const newest = { ...stored[0], scored_at: "2027-01-13T09:00:00Z", data_until: null, ships: 0, heading_in: 0, waiting_off_port: 0, leaving: 0 };
+  await page.route(/\/api\/(live|forecast)$/, answer([]));
+  await page.route(/\/api\/forecast\/runs\?/, runList([newest, ...stored]));
+};
+
 for (const width of WIDTHS) {
   test(`every page at ${width} px, with no page errors and no horizontal scroll`, async () => {
     await Promise.all(PAGES.map(async (path) => {
@@ -83,13 +107,65 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
-  test("Now: stale feed banner when positions and runs are an hour old", async () => {
+  test("Now: a silent feed says since when, and claims no last positions", async () => {
+    const { page, errors } = await open("now", { now: EXAM, routes: silentFeed });
+    const message = page.getByRole("alert").filter({ hasText: "No new positions since Wed 16 Dec 01:14 (28 d 8 h ago)." });
+    await message.waitFor();
+    assert.match(await message.innerText(), /The live feed is silent, so the list and the map are empty\./);
+    assert.equal(await page.getByText(/last known positions/).count(), 0);
+    assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+    assert.equal(await page.getByRole("alert").count(), 1, "one message only");
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: a silent feed without any known position says so without a time", async () => {
+    const { page } = await open("now", {
+      now: EXAM,
+      routes: async (p) => {
+        await silentFeed(p);
+        await p.route(/\/api\/forecast\/runs\?/, async (r) => r.fulfill({ json: [{ ...(await api("/forecast/runs?limit=1"))[0], scored_at: "2027-01-13T09:00:00Z", data_until: null }] }));
+      },
+    });
+    const message = page.getByRole("alert").filter({ hasText: "The live feed is silent" });
+    await message.waitFor();
+    assert.equal(await message.innerText(), "The live feed is silent, so the list and the map are empty.");
+    await page.close();
+  });
+
+  test("Now: the ETA job stopped", async () => {
     const { page } = await open("now", { now: STALE });
-    const banner = page.getByRole("alert").filter({ hasText: "No new positions since" });
-    await banner.waitFor();
-    assert.match(await banner.innerText(), /ETAs are paused/);
-    await settle(page);
-    await page.screenshot({ path: `${OUT}/now-stale-1440.png`, fullPage: true });
+    const message = page.getByRole("alert");
+    await message.waitFor();
+    assert.equal(await message.innerText(), "The last ETA run was at Wed 16 Dec 01:15 (1 h 5 min ago). The ETAs are paused until a new run comes in.");
+    await page.close();
+  });
+
+  test("Now: a fresh run whose newest position is over 30 minutes old", async () => {
+    const { page } = await open("now", { now: "2026-12-15T13:42:00Z", routes: newestRun("2026-12-15T13:15:00Z") });
+    const message = page.getByRole("alert");
+    await message.waitFor();
+    assert.equal(await message.innerText(), "No new positions since Tue 15 Dec 14:11 (31 min ago). The ETAs are paused until new positions come in.");
+    await page.close();
+  });
+
+  test("Now: the run list loads once, the newest run every minute", async () => {
+    const asked = [];
+    const { page } = await open("now", {
+      routes: async (p) => {
+        await p.clock.install();
+        p.on("request", (r) => asked.push(new URL(r.url()).search));
+      },
+    });
+    const times = (search) => asked.filter((x) => x === search).length;
+    await page.locator(".vessel-row").first().waitFor();
+    const before = times("?limit=1");
+    for (let minute = 0; minute < 3; minute += 1) {
+      await page.clock.fastForward(61_000);
+      await settle(page);
+    }
+    assert.ok(times("?limit=1") >= before + 3, `the newest run was asked for ${times("?limit=1") - before} times in 3 minutes`);
+    assert.equal(times("?limit=2000"), 1);
     await page.close();
   });
 
@@ -120,24 +196,26 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
-  test("Now: runs that fail to load are not reported as no runs", async () => {
+  test("Now: without the newest run the page can't tell how fresh it is", async () => {
     const { page } = await open("now", {
-      routes: (p) => p.route(/\/api\/forecast\/runs/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
+      routes: (p) => p.route(/\/api\/forecast\/runs\?limit=1$/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
     });
-    await page.getByText(/The list of ETA runs could not be loaded/).waitFor();
-    assert.equal(await page.getByText("No ETA run is stored.").count(), 0);
+    const message = page.getByRole("alert").filter({ hasText: "The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are." });
+    await message.waitFor();
+    assert.ok(await message.getByRole("button", { name: "Try again" }).isVisible());
+    assert.equal(await page.getByText("No ETA run is stored").count(), 0);
     await page.close();
   });
 
-  test("Now: no runs and no vessels yet", async () => {
+  test("Now: no runs and no ships yet", async () => {
     const { page } = await open("now", {
       routes: async (p) => {
-        await p.route(/\/api\/(live|forecast)(\?.*)?$/, (r) => r.fulfill({ json: [] }));
-        await p.route(/\/api\/forecast\/runs/, (r) => r.fulfill({ json: [] }));
+        await p.route(/\/api\/(live|forecast)(\?.*)?$/, answer([]));
+        await p.route(/\/api\/forecast\/runs/, answer([]));
       },
     });
-    await page.getByText("No ETA run is stored.").waitFor();
-    await page.getByText("No vessel was in the port box in this run.").waitFor();
+    await page.getByText("No ETA run is stored yet.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0, "nothing failed");
     await page.screenshot({ path: `${OUT}/now-empty-1440.png`, fullPage: true });
     await page.close();
   });

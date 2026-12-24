@@ -16,3 +16,6 @@ export const GAUGE = { yellow: 3, red: 5 };
 
 // The positions and the ETA runs count as stale when the newest is older than this.
 export const STALE_MIN = 30;
+
+// How many stored ETA runs the page loads to find those worth replaying. The API gives at most 2000.
+export const RUNS_LOADED = 2000;

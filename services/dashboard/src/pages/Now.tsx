@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { EtaLive, ForecastVessel, LiveVessel, RunInfo, StatDocument, Status, VesselDetail, Visit } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { BarChart } from "../components/BarChart.tsx";
@@ -9,9 +9,11 @@ import {
   STATUS_LABEL,
 } from "../groups.ts";
 import {
-  arrivalsByHour, countBy, etaView, freshness, listOrder, matchesFilter, replayRuns, type LiveFilter, type LiveShare,
+  arrivalsByHour, countBy, etaView, freshness, freshnessText, headText, lastPosition, listOrder, matchesFilter,
+  replayRuns, withRun, type Freshness, type LiveFilter, type LiveShare,
 } from "../logic/now.ts";
-import { ago, clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.ts";
+import { RUNS_LOADED } from "../settings.ts";
+import { clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.ts";
 import { useApi, type ApiState } from "../useApi.ts";
 
 const POLL = 60_000;
@@ -23,7 +25,10 @@ export default function Now() {
   const q = replay ? `?run=${encodeURIComponent(replay)}` : "";
   const live = useApi<LiveVessel[]>(`/live${q}`, replay ? {} : { pollMs: POLL });
   const forecast = useApi<ForecastVessel[]>(`/forecast${q}`, replay ? {} : { pollMs: POLL });
-  const runs = useApi<RunInfo[]>("/forecast/runs?limit=672", { pollMs: POLL });
+  // The header asks for the newest run every minute (App.tsx), and this page gets the same answer
+  const newest = useApi<RunInfo[]>("/forecast/runs?limit=1");
+  const lastRun = newest.data?.[0] ?? null;
+  const runs = useRuns(lastRun);
   const visits = useApi<Visit[]>("/visits");
   const liveCheck = useApi<StatDocument<EtaLive>>("/stats/eta_live");
 
@@ -38,11 +43,9 @@ export default function Now() {
 
   const rows = live.data ?? [];
   const shown = useMemo(() => rows.filter((v) => matchesFilter(v, filter)).sort(listOrder), [rows, filter]);
-  // Freshness is judged only once the runs are loaded: "not loaded yet" or "failed" is not "none"
-  const fresh = runs.data ? freshness(rows, runs.data, now()) : null;
-  const lastRun = runs.data?.[0] ?? null;
-  // While the feed or the runs are stale, the last run's ETAs are shown greyed, as paused
-  const paused = !replay && Boolean(fresh?.stale);
+  const state: Freshness = replay ? { kind: "current" } : freshness(live.data, newest, lastPosition(runs), now());
+  // While the positions or the runs are old, the last run's ETAs are shown greyed, as paused
+  const paused = state.kind !== "current" && state.kind !== "loading";
   const forecastRun = forecast.data?.[0]?.scored_at ?? null;
   const etaByVessel = useMemo(() => new Map((forecast.data ?? []).map((f) => [f.mmsi, f])), [forecast.data]);
   const coming = (forecast.data ?? []).filter((f) => f.status === "heading_in");
@@ -55,7 +58,6 @@ export default function Now() {
     : null;
   const sel = rows.find((v) => v.mmsi === selected) ?? null;
   const zoomTo = (mmsi: number) => setFocus({ mmsi, n: Date.now() });
-  const runAt = rows[0]?.scored_at ?? forecast.data?.[0]?.scored_at ?? null;
 
   const statusCounts = countBy(rows, (v) => v.status);
   const merchantCount = rows.filter((v) => v.merchant).length;
@@ -66,11 +68,7 @@ export default function Now() {
       <div className="page-head">
         <div>
           <h1>Harbour</h1>
-          <p className="lede">
-            {live.data
-              ? `${rows.length} vessels with a position in the 30 minutes before the ETA run${runAt ? ` at ${clock(runAt)}` : ""}. Positions come with each run, every 15 minutes.`
-              : "Vessels in the port box from the latest ETA run."}
-          </p>
+          <p className="lede">{headText(rows)}</p>
         </div>
       </div>
 
@@ -84,28 +82,7 @@ export default function Now() {
         </div>
       )}
 
-      {!replay && runs.error && !runs.data && (
-        <div className="banner stale" role="alert">
-          <strong>The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are. </strong>
-          {runs.error}{" "}
-          <button type="button" className="btn" onClick={runs.retry}>
-            Try again
-          </button>
-        </div>
-      )}
-
-      {!replay && live.data && fresh?.stale && (
-        <div className="banner stale" role="alert">
-          <strong>
-            {fresh.positionsStale && fresh.newestPosition
-              ? `No new positions since ${dayClock(fresh.newestPosition)} (${ago(fresh.newestPosition, now())}). `
-              : ""}
-            {fresh.runStale && lastRun ? `The last ETA run was at ${dayClock(lastRun.scored_at)} (${ago(lastRun.scored_at, now())}). ` : ""}
-            {!lastRun ? "No ETA run is stored. " : ""}
-          </strong>
-          The map shows the last known positions, and ETAs are paused until new runs come in.
-        </div>
-      )}
+      <FreshnessMessage state={state} error={newest.error} retry={newest.retry} />
 
       {live.error && !live.data ? (
         <Failed title="The map and the list could not be loaded" error={live.error} retry={live.retry} />
@@ -303,7 +280,7 @@ export default function Now() {
             />
           ))}
           {forecast.data && !coming.length && (
-            <NobodyComing lastRun={lastRun} runs={runs.data ?? []} replay={replay} stale={paused} onReplay={setReplay} />
+            <NobodyComing lastRun={lastRun} runs={runs} replay={replay} stale={paused} onReplay={setReplay} />
           )}
         </section>
 
@@ -319,6 +296,37 @@ export default function Now() {
         </section>
       </div>
     </>
+  );
+}
+
+// Every stored run the page knows, newest first. The long list loads once; each newer run joins it,
+// so a page left open keeps up.
+function useRuns(newest: RunInfo | null): RunInfo[] {
+  const stored = useApi<RunInfo[]>(`/forecast/runs?limit=${RUNS_LOADED}`);
+  const [joined, setJoined] = useState<RunInfo[]>([]);
+  useEffect(() => {
+    if (newest) setJoined((runs) => withRun(runs, newest));
+  }, [newest]);
+  return useMemo(() => joined.reduce(withRun, stored.data ?? []), [joined, stored.data]);
+}
+
+function FreshnessMessage({ state, error, retry }: { state: Freshness; error: string | null; retry: () => void }) {
+  const text = freshnessText(state, now());
+  if (!text) return null;
+  if (state.kind === "no_runs") return <p className="message" style={{ marginBottom: 16 }} role="status">{text}</p>;
+  const [first, ...rest] = text;
+  return (
+    <div className="banner stale" role="alert">
+      <strong>{first}</strong> {rest.join(" ")}
+      {state.kind === "run_unknown" && (
+        <>
+          {error}{" "}
+          <button type="button" className="btn" onClick={retry}>
+            Try again
+          </button>
+        </>
+      )}
+    </div>
   );
 }
 
