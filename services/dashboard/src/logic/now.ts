@@ -95,7 +95,7 @@ export function freshnessText(state: Freshness, now: number, earlier: boolean | 
     case "ships_unknown":
       return [
         "The newest ships could not be loaded.",
-        state.run ? `The list and the map show the ${clock(state.run)} run, and its ETAs are paused.` : "The list and the map are empty.",
+        state.run ? `The list and the map show the ${clock(state.run)} run.` : "The list and the map are empty.",
       ];
     default:
       return null;

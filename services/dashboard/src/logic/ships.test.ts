@@ -78,6 +78,12 @@ test("the search takes a part of the name or the MMSI, also for a ship without a
   assert.deepEqual(found(" wind "), ["WINDSUPPLIER", "WIND PEAK"]);
   assert.deepEqual(found("32"), ["MMSI 32"]);
   assert.deepEqual(found("mmsi 3"), ["MMSI 32"]);
+  assert.deepEqual(found("13"), ["FIRMUS"], "the MMSI of a ship with a name");
+  assert.deepEqual(found("2"), ["WINDSUPPLIER", "BALDER R", "MMSI 32"], "12, 21 and 32: any part of it");
+});
+
+test("only ships coming in are judged, also when others have a row of ETAs", () => {
+  assert.deepEqual(names(SHIPS.filter((s) => s.judged)), ["MASTER", "WINDSUPPLIER", "FIRMUS", "DANPILOT LIMA"]);
 });
 
 test("each filter has its count, after the search, the merchant button and the group", () => {
@@ -129,7 +135,13 @@ test("the two ETAs of a late ship", () => {
 });
 
 test("a ship that is not late, one that sent no ETA, and one of which the API sends no range", () => {
-  assert.deepEqual(cells({ crew_eta: "2026-12-15T17:30:00Z" })?.predicted.note, "on time");
+  const verdict = (crew_eta: string) => {
+    const { predicted, late } = cells({ crew_eta })!;
+    return [predicted.note, late];
+  };
+  assert.deepEqual(verdict("2026-12-15T17:30:00Z"), ["on time", false]);
+  assert.deepEqual(verdict("2026-12-15T17:10:00Z"), ["21 min later", false]);
+  assert.deepEqual(verdict("2026-12-15T18:00:00Z"), ["29 min early", false]);
   assert.deepEqual(cells({ crew_eta: null }), {
     provided: { time: "None", note: "not sent" },
     predicted: { time: "18:31", range: "±13 min", note: "" },

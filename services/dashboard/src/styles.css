@@ -414,6 +414,10 @@ main {
   min-height: 30px;
 }
 
+.replay-label .btn:focus-visible {
+  outline-color: var(--white);
+}
+
 /* ---------------------------------------------------------------- Now */
 
 .now-title {
@@ -866,6 +870,11 @@ main {
   position: absolute;
   inset: 0;
   z-index: 0;
+}
+
+/* The map fills its box, which would cut off an outline around it */
+.maplibregl-canvas:focus-visible {
+  outline-offset: -3px;
 }
 
 .map-missing {

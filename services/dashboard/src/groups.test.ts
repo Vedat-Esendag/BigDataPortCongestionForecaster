@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindText, typeName } from "./groups.ts";
+import { kindText, LATE_COLOR, NO_ETA_TYPES, STATUS_COLOR, STATUS_LABEL, typeName } from "./groups.ts";
 
 test("the group and the AIS type are both shown when they differ", () => {
   assert.equal(kindText("merchant", "Tanker"), "Merchant, Tanker");
@@ -22,4 +22,14 @@ test("the ship type in plain words", () => {
   assert.equal(typeName("SAR"), "Rescue");
   assert.equal(typeName("Cargo"), "Cargo");
   assert.equal(typeName(null), "Type not received");
+});
+
+test("the four states, with the colours and words the page, the map and the side panel share", () => {
+  assert.deepEqual(STATUS_COLOR, { heading_in: "#E39B00", waiting_off_port: "#B4502A", leaving: "#75629E", in_port: "#2B6A93" });
+  assert.deepEqual(STATUS_LABEL, { heading_in: "Coming in", waiting_off_port: "Waiting off port", leaving: "Leaving", in_port: "In port" });
+  assert.ok(!Object.values(STATUS_COLOR).includes(LATE_COLOR), "late has a colour of its own");
+});
+
+test("the harbour's own boats get no ETA", () => {
+  assert.deepEqual([...NO_ETA_TYPES].sort(), ["Pilot", "Port tender", "SAR", "Tug"]);
 });

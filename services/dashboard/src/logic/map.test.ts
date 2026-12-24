@@ -56,6 +56,9 @@ test("the map fits the ships on the first load, on another run and back on live"
   assert.equal(fitsAgain({ run: null, ships: true }, RUN, ships), true);
   assert.equal(fitsAgain({ run: RUN, ships: true }, null, ships), true);
   assert.equal(fitsAgain({ run: RUN, ships: true }, null, []), true, "back on a silent feed");
+  assert.equal(fitsAgain({ run: RUN, ships: null }, RUN, ships), true, "picked before, its ships only came now");
+  assert.equal(fitsAgain({ run: RUN, ships: null }, RUN, []), true, "a run without ships: the harbour");
+  assert.equal(fitsAgain({ run: RUN, ships: null }, RUN, null), false);
 });
 
 test("new positions of the same run leave the map where it is", () => {

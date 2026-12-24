@@ -28,17 +28,18 @@ export function mapLabel(ships: number): string {
     : "Map of Esbjerg harbour without ships.";
 }
 
-// The run the map was last fitted to (null: live), and whether it had ships then.
+// The run the map was last fitted to (null: live), and whether it had ships then: null while they
+// load, because then it still has to fit them.
 export interface Fitted {
   run: string | null;
-  ships: boolean;
+  ships: boolean | null;
 }
 
 // Does the map have to fit the ships again? New positions of the same run leave it where the user
 // put it. `ships` is null while the run loads.
 export function fitsAgain(fitted: Fitted | null, run: string | null, ships: LiveVessel[] | null): boolean {
   if (!ships) return false;
-  if (!fitted || fitted.run !== run) return true;
+  if (!fitted || fitted.run !== run || fitted.ships === null) return true;
   return !fitted.ships && ships.length > 0;
 }
 

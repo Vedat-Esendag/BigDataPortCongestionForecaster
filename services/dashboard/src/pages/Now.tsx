@@ -103,11 +103,13 @@ export default function Now({ address }: { address: string }) {
         {replay && (
           <div className="replay-label" role="status">
             <strong>Replay of {dayClock(replay)}, not live.</strong>
-            <span>
-              {live.data && !rows.length
-                ? "No ships in this run: the live feed was silent then."
-                : "The map and the list show that run's ships and ETAs."}
-            </span>
+            {live.data && (
+              <span>
+                {rows.length
+                  ? `The map and the list show that run's ships${etaRows ? " and ETAs" : ""}.`
+                  : "No ships in this run: the live feed was silent then."}
+              </span>
+            )}
             <button type="button" className="btn" onClick={() => showRun(null)}>
               Back to live
             </button>
@@ -210,9 +212,15 @@ function FreshnessMessage({ state, earlier, failed }: {
   if (!text) return null;
   if (state.kind === "no_runs") return <p className="message" style={{ marginBottom: 16 }} role="status">{text}</p>;
   const [first, ...rest] = text;
+  // The age, in brackets, is new every minute. Not for screen readers: they would read it all again
+  const [said, age] = first.split(/(?= \()/);
   return (
     <div className="banner stale" role="alert">
-      <strong>{first}</strong> {rest.join(" ")}
+      <strong>
+        {said}
+        {age && <span aria-hidden="true">{age}</span>}
+      </strong>{" "}
+      {rest.join(" ")}
       {failed && (
         <>
           {" "}

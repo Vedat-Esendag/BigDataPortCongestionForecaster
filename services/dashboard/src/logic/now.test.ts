@@ -109,7 +109,7 @@ test("what each state says, with its time", () => {
   assert.deepEqual(freshnessText({ kind: "no_runs" }, now), ["No ETA run is stored yet."]);
   assert.deepEqual(freshnessText({ kind: "ships_unknown", run: "2026-12-24T17:00:00Z" }, now), [
     "The newest ships could not be loaded.",
-    "The list and the map show the 18:00 run, and its ETAs are paused.",
+    "The list and the map show the 18:00 run.",
   ]);
   assert.deepEqual(freshnessText({ kind: "ships_unknown", run: null }, now), ["The newest ships could not be loaded.", "The list and the map are empty."]);
 });

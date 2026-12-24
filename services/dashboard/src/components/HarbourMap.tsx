@@ -136,17 +136,18 @@ export function HarbourMap({ ships, etas, run, all, selected, hovered, onSelect,
   };
 
   useEffect(() => {
-    if (!map || !fitsAgain(fitted.current, run, all)) return;
-    fitted.current = { run, ships: Boolean(all?.length) };
-    fit(false);
+    if (!map) return;
+    const again = fitsAgain(fitted.current, run, all);
+    if (again || fitted.current?.run !== run) fitted.current = { run, ships: all && all.length > 0 };
+    if (again) fit(false);
   }, [map, run, all]);
 
   // On the screen, in pixels from the map's top left corner: a ship, the size of the map, and what
-  // floats over it (the buttons, the weather note, the card)
+  // lies over it (the buttons, the weather note, the card, the credits)
   const at = (s: Ship) => map!.project([s.v.lon, s.v.lat]);
   const screen = (el: HTMLElement) => {
     const { left, top, width, height } = el.getBoundingClientRect();
-    const over = [...(el.closest(".map-wrap")?.querySelectorAll(".float") ?? [])].map((f) => {
+    const over = [...(el.closest(".map-wrap")?.querySelectorAll(".float, .maplibregl-ctrl-attrib") ?? [])].map((f) => {
       const r = f.getBoundingClientRect();
       return { left: r.left - left, top: r.top - top, right: r.right - left, bottom: r.bottom - top };
     });

@@ -359,10 +359,12 @@ describe("Now", { concurrency: 4 }, () => {
       await page.clock.fastForward(61_000);
       const message = page.getByRole("alert").filter({ hasText: "The newest ships could not be loaded." });
       await message.waitFor();
-      assert.equal(oneLine(await message.innerText()), "The newest ships could not be loaded. The list and the map show the 18:00 run, and its ETAs are paused. The API answered /live, but its database is unavailable. Try again");
+      assert.equal(oneLine(await message.innerText()), "The newest ships could not be loaded. The list and the map show the 18:00 run. The API answered /live, but its database is unavailable. Try again");
       assert.equal(await page.getByRole("alert").count(), 1, `one message for ${paths}`);
-      assert.match(await rowText(page, "FIRMUS"), /Wait unknown$/);
-      assert.match(await gaugeWords(page), /^Late ships unknown/);
+      // /forecast already has the ETAs of the newer run, or it kept the ones of this run
+      const kept = paths.includes("/forecast");
+      assert.match(await rowText(page, "FIRMUS"), kept ? /Predicted ETA 18:11 ±13 min paused Wait unknown$/ : /Provided ETA – Predicted ETA – Wait unknown$/);
+      assert.equal(await gaugeWords(page), `Late ships unknown ${kept ? "The ETAs are paused." : "The ETAs could not be loaded."}`);
       assert.match(await filterCounts(page), /, – Late,/);
       moment.down = [];
       await message.getByRole("button", { name: "Try again" }).click();
@@ -521,6 +523,18 @@ describe("Now", { concurrency: 4 }, () => {
     await page.waitForTimeout(600);
     const text = await pin(page, "WINDSUPPLIER").locator(".pin-text").boundingBox();
     assert.ok(lies(text, box), `the text of WINDSUPPLIER lies on the map: ${JSON.stringify([text, box])}`);
+    // and one just above the credits at the bottom left
+    await page.getByRole("button", { name: "Reset the map" }).click();
+    await page.waitForTimeout(600);
+    const from = middle(await pin(page, "FIRMUS").locator("svg").boundingBox());
+    await page.mouse.move(box.x + 500, box.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 500 + (box.x + 110 - from.x), box.y + 200 + (box.y + box.height - 18 - from.y), { steps: 5 });
+    await page.waitForTimeout(250);
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    const [name, credits] = [await pin(page, "FIRMUS").locator(".pin-text").boundingBox(), await page.locator(".maplibregl-ctrl-attrib").boundingBox()];
+    assert.ok(name.y + name.height <= credits.y || name.x >= credits.x + credits.width, `the credits cover no text: ${JSON.stringify([name, credits])}`);
     await page.getByRole("button", { name: "Reset the map" }).click();
     await pin(page, "ARK GERMANIA").waitFor({ state: "detached" });
     await page.close();
@@ -598,6 +612,69 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Back to live" }).click();
     await page.getByText("not live").waitFor({ state: "detached" });
     await allInView("back to live", 57);
+    await page.close();
+  });
+
+  test("Now: the map fits a run you come back to before the next one had loaded", async () => {
+    const { page } = await open(`now?run=${REPLAY}`, {
+      routes: async (p) => {
+        await p.clock.install();
+        await p.route((url) => url.pathname === "/api/live" && url.searchParams.get("run") === "2026-12-15T17:00:00Z", () => {}); // never answers
+      },
+    });
+    const place = async () => middle(await pin(page, "FIRMUS").locator("svg").boundingBox());
+    await page.clock.runFor(1_500);
+    const fitted = await place();
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await page.clock.runFor(1_500);
+    assert.notDeepEqual(await place(), fitted);
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await panel(page).getByText("Loading the ships").waitFor();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await page.getByText("at the 18:15 run").waitFor();
+    await page.clock.runFor(1_500);
+    assert.deepEqual(await place(), fitted);
+    await page.close();
+  });
+
+  test("Now: the replay bar only says what the page shows", async () => {
+    const bar = page => page.locator(".replay-label");
+    const at = async (path) => (await open(`now?run=${REPLAY}`, { routes: (p) => p.route(new RegExp(`/api${path}\\?run=`), down) })).page;
+    const [ships, etas, both] = await Promise.all([at("/live"), at("/forecast"), at("/nothing")]);
+    assert.equal(oneLine(await bar(ships).innerText()), "Replay of Tue 15 Dec 18:15, not live. Back to live");
+    assert.equal(oneLine(await bar(etas).innerText()), "Replay of Tue 15 Dec 18:15, not live. The map and the list show that run's ships. Back to live");
+    assert.equal(oneLine(await bar(both).innerText()), "Replay of Tue 15 Dec 18:15, not live. The map and the list show that run's ships and ETAs. Back to live");
+    await Promise.all([ships, etas, both].map((p) => p.close()));
+  });
+
+  test("Now: a message is read out once, not again every minute", async () => {
+    const { page } = await open("now", { now: "", routes: async (p) => {
+      await p.clock.install({ time: "2026-12-15T18:20:00Z" });
+      await newestRun(REPLAY)(p);
+    } });
+    const message = page.getByRole("alert");
+    await message.waitFor();
+    const [seen, heard] = [await message.innerText(), await message.ariaSnapshot()];
+    await page.clock.fastForward(125_000);
+    await page.getByText("(1 h 7 min ago)").waitFor();
+    assert.notEqual(await message.innerText(), seen);
+    assert.equal(await message.ariaSnapshot(), heard);
+    await page.close();
+  });
+
+  test("Now: the focus can be seen on the map and on the replay bar", async () => {
+    const { page } = await open(`now?run=${REPLAY}`);
+    await page.keyboard.press("Tab");
+    const outline = async (locator) => {
+      await locator.focus();
+      return locator.evaluate((el) => {
+        const { outlineColor, outlineOffset } = getComputedStyle(el);
+        return { visible: el.matches(":focus-visible"), outlineColor, inside: parseFloat(outlineOffset) < 0 };
+      });
+    };
+    const canvas = await outline(map(page).locator("canvas"));
+    assert.deepEqual([canvas.visible, canvas.inside], [true, true], "the map fills its box, so an outline around it would be cut off");
+    assert.deepEqual(await outline(page.getByRole("button", { name: "Back to live" })), { visible: true, outlineColor: "rgb(255, 255, 255)", inside: false });
     await page.close();
   });
 
