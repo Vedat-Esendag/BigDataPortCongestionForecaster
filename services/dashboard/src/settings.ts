@@ -19,3 +19,6 @@ export const STALE_MIN = 30;
 
 // How many stored ETA runs the page loads to find those worth replaying. The API gives at most 2000.
 export const RUNS_LOADED = 2000;
+
+// How many of those get a button.
+export const RUN_BUTTONS = 15;

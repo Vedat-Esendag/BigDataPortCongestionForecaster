@@ -3,6 +3,7 @@ import type { EtaLive, ForecastVessel, LiveVessel, RunInfo, StatDocument, Status
 import { useOpenVessel } from "../App.tsx";
 import { BarChart } from "../components/BarChart.tsx";
 import { HarbourMap, type ColorBy, type MapFocus } from "../components/HarbourMap.tsx";
+import { RunButtons } from "../components/RunButtons.tsx";
 import { Failed, Loading } from "../components/State.tsx";
 import {
   AMBER, byGroupOrder, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_COLOR,
@@ -34,7 +35,7 @@ export default function Now({ address }: { address: string }) {
   // The header asks for the newest run every minute (App.tsx), and this page gets the same answer
   const newest = useApi<RunInfo[]>("/forecast/runs?limit=1");
   const lastRun = newest.data?.[0] ?? null;
-  const runs = useRuns(lastRun);
+  const { runs, list } = useRuns(lastRun);
   const visits = useApi<Visit[]>("/visits");
   const liveCheck = useApi<StatDocument<EtaLive>>("/stats/eta_live");
 
@@ -77,10 +78,11 @@ export default function Now({ address }: { address: string }) {
 
   const head = (
     <div className="page-head">
-      <div>
+      <div className="now-title">
         <h1>Harbour</h1>
         <p className="lede">{headText(rows)}</p>
       </div>
+      <RunButtons runs={runs} list={list} place={place} onShow={showRun} />
     </div>
   );
   const noRun =
@@ -121,7 +123,12 @@ export default function Now({ address }: { address: string }) {
         </div>
       )}
 
-      <FreshnessMessage state={state} error={newest.error} retry={newest.retry} />
+      <FreshnessMessage
+        state={state}
+        earlier={list.data ? replayRuns(runs).length > 0 : null}
+        error={newest.error}
+        retry={newest.retry}
+      />
 
       {live.error && !live.data ? (
         <Failed title="The map and the list could not be loaded" error={live.error} retry={live.retry} />
@@ -319,7 +326,7 @@ export default function Now({ address }: { address: string }) {
             />
           ))}
           {forecast.data && !coming.length && (
-            <NobodyComing lastRun={lastRun} runs={runs} replay={replay} stale={paused} onReplay={showRun} />
+            <NobodyComing lastRun={lastRun} replay={replay !== null} stale={paused} />
           )}
         </section>
 
@@ -340,17 +347,19 @@ export default function Now({ address }: { address: string }) {
 
 // Every stored run the page knows, newest first. The long list loads once; each newer run joins it,
 // so a page left open keeps up.
-function useRuns(newest: RunInfo | null): RunInfo[] {
-  const stored = useApi<RunInfo[]>(`/forecast/runs?limit=${RUNS_LOADED}`);
+function useRuns(newest: RunInfo | null): { runs: RunInfo[]; list: ApiState<RunInfo[]> } {
+  const list = useApi<RunInfo[]>(`/forecast/runs?limit=${RUNS_LOADED}`);
   const [joined, setJoined] = useState<RunInfo[]>([]);
   useEffect(() => {
     if (newest) setJoined((runs) => withRun(runs, newest));
   }, [newest]);
-  return useMemo(() => joined.reduce(withRun, stored.data ?? []), [joined, stored.data]);
+  return { runs: useMemo(() => joined.reduce(withRun, list.data ?? []), [joined, list.data]), list };
 }
 
-function FreshnessMessage({ state, error, retry }: { state: Freshness; error: string | null; retry: () => void }) {
-  const text = freshnessText(state, now());
+function FreshnessMessage({ state, earlier, error, retry }: {
+  state: Freshness; earlier: boolean | null; error: string | null; retry: () => void;
+}) {
+  const text = freshnessText(state, now(), earlier);
   if (!text) return null;
   if (state.kind === "no_runs") return <p className="message" style={{ marginBottom: 16 }} role="status">{text}</p>;
   const [first, ...rest] = text;
@@ -462,12 +471,7 @@ function ComingRow({ f, share, paused, onPick }: {
   );
 }
 
-function NobodyComing({ lastRun, runs, replay, stale, onReplay }: {
-  lastRun: RunInfo | null; runs: RunInfo[]; replay: string | null; stale: boolean; onReplay: (run: string) => void;
-}) {
-  const earlier = replayRuns(runs).filter((r) => r.scored_at !== replay);
-  const [pick, setPick] = useState<string>("");
-  const choice = pick || earlier[0]?.scored_at || "";
+function NobodyComing({ lastRun, replay, stale }: { lastRun: RunInfo | null; replay: boolean; stale: boolean }) {
   return (
     <div className="message" role="status">
       <strong>No vessels heading in</strong>
@@ -476,23 +480,6 @@ function NobodyComing({ lastRun, runs, replay, stale, onReplay }: {
         : stale
           ? `None in the last run${lastRun ? ` (${clock(lastRun.scored_at)})` : ""}, which is out of date: see the warning above.`
           : `The feed and the ETA job are running${lastRun ? `; the last run was at ${clock(lastRun.scored_at)}` : ""}. Esbjerg is often quiet for hours, even in daytime.`}
-      {earlier.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end", marginTop: 10 }}>
-          <label className="field">
-            Earlier runs with vessels heading in
-            <select value={choice} onChange={(e) => setPick(e.target.value)}>
-              {earlier.slice(0, 50).map((r) => (
-                <option key={r.scored_at} value={r.scored_at}>
-                  {dayClock(r.scored_at)}, {r.heading_in} heading in
-                </option>
-              ))}
-            </select>
-          </label>
-          <button type="button" className="btn primary" onClick={() => onReplay(choice)}>
-            Show an earlier run
-          </button>
-        </div>
-      )}
     </div>
   );
 }

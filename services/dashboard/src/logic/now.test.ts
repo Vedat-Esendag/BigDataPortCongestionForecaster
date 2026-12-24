@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
-import { STALE_MIN } from "../settings.ts";
+import { RUN_BUTTONS, RUNS_LOADED, STALE_MIN } from "../settings.ts";
 import {
-  addressOf, aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, freshnessText, headText, lastPosition,
+  addressOf, aheadPoint, arrivalsByHour, comingIn, etaView, fitPadding, freshness, freshnessText, headText, lastPosition,
   leadText, listOrder, matchesFilter, portLimits, replayRuns, runInAddress, waitText, withRun,
 } from "./now.ts";
 
@@ -76,6 +76,9 @@ test("what each state says, with its time", () => {
     "The live feed is silent, so the list and the map are empty.",
   ]);
   assert.deepEqual(freshnessText({ kind: "silent", since: null }, now), ["The live feed is silent, so the list and the map are empty."]);
+  assert.equal(freshnessText({ kind: "silent", since: null }, now, true)?.[1], "Pick an earlier run above to see one with ships.");
+  assert.equal(freshnessText({ kind: "silent", since: null }, now, false)?.[1], `None of the newest ${RUNS_LOADED} runs has a ship coming in.`);
+  assert.equal(freshnessText({ kind: "run_stopped", since: "2026-12-24T16:15:00Z" }, now, true)?.length, 2, "only a silent feed points to the buttons");
   assert.deepEqual(freshnessText({ kind: "run_stopped", since: "2026-12-24T16:15:00Z" }, now), [
     "The last ETA run was at Thu 24 Dec 17:15 (1 h 5 min ago).",
     "The ETAs are paused until a new run comes in.",
@@ -197,8 +200,36 @@ test("the heading line and the runs to replay", () => {
   assert.ok(Math.abs(lat - 55.45) < 1e-9 && lon > 8.3);
   assert.equal(aheadPoint(55.45, 8.3, 0.2, 90), null);
   assert.equal(aheadPoint(55.45, 8.3, 6, null), null);
-  const runs = [run("2026-12-15T16:00:00Z", 2), run("2026-12-15T16:15:00Z"), run("2026-12-15T15:45:00Z", 1)];
-  assert.deepEqual(replayRuns(runs).map((r) => r.scored_at.slice(11, 16)), ["16:00", "15:45"]);
+});
+
+// Runs every 15 minutes, newest first, with these many ships coming in
+const runsWith = (...coming: number[]) => coming.map((n, i) => run(after(-15 * i), n));
+const times = (runs: RunInfo[]) => runs.map((r) => (T(r.scored_at) - T(after(0))) / 60_000);
+
+test("the run buttons are the earlier runs with a ship coming in, oldest first", () => {
+  assert.deepEqual(times(replayRuns(runsWith(0, 2, 0, 1, 3))), [-60, -45, -15]);
+  assert.deepEqual(replayRuns(runsWith(0, 0, 0)), []);
+  assert.deepEqual(replayRuns([]), []);
+});
+
+test("the newest run has no button of its own: Latest shows it", () => {
+  assert.deepEqual(times(replayRuns(runsWith(4, 0, 1))), [-30]);
+  assert.deepEqual(replayRuns(runsWith(4)), []);
+});
+
+test("no more buttons than the settings file says, and then the newest ones", () => {
+  const runs = replayRuns(runsWith(...new Array(RUN_BUTTONS + 10).fill(1)));
+  assert.equal(runs.length, RUN_BUTTONS);
+  assert.deepEqual([times(runs)[0], times(runs).at(-1)], [-15 * RUN_BUTTONS, -15]);
+});
+
+test("the count on Latest, and none when the newest run saw no ships", () => {
+  assert.equal(comingIn(run(after(0), 3)), 3);
+  assert.equal(comingIn(run(after(0), 0)), 0);
+  assert.equal(comingIn({ ...run(after(0)), data_until: after(-30) }), 0, "a position of 30 minutes before still counts");
+  assert.equal(comingIn({ ...run(after(0)), data_until: after(-31) }), null);
+  assert.equal(comingIn({ ...run(after(0)), data_until: null }), null);
+  assert.equal(comingIn(null), null, "not loaded");
 });
 
 test("the lead in words", () => {

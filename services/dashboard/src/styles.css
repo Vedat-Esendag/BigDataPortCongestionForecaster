@@ -412,6 +412,58 @@ main {
 
 /* ---------------------------------------------------------------- Now */
 
+.now-title {
+  flex: 1 1 320px;
+}
+
+.runs {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The run buttons stay on one line. If it does not fit it scrolls sideways by itself, and written
+   from right to left it then starts at its right end, at "Latest" */
+.run-line {
+  overflow-x: auto;
+  direction: rtl;
+  /* room for the focus outline, which the scrolling box would cut off */
+  margin: 0 -5px -5px;
+  padding: 5px;
+}
+
+.run-line > div {
+  display: flex;
+  gap: 3px;
+  width: max-content;
+  direction: ltr;
+}
+
+.run {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 3px 5px;
+  border: 1px solid #c3cdd4;
+  border-radius: 6px;
+  background: var(--white);
+  font-size: 13px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.run:hover {
+  border-color: var(--ink);
+}
+
+.run[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--white);
+}
+
+.run > * {
+  display: block;
+}
+
 .now-grid {
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);

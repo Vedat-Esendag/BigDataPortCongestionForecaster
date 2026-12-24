@@ -80,6 +80,8 @@ const silentFeed = async (page) => {
 // The run to show at the exam: 15 Dec 18:15 Danish time, 57 ships, 3 of them coming in
 const REPLAY = "2026-12-15T17:15:00Z";
 
+const runButton = (page, name) => page.getByRole("button", { name, exact: true });
+
 for (const width of WIDTHS) {
   test(`every page at ${width} px, with no page errors and no horizontal scroll`, async () => {
     await Promise.all(PAGES.map(async (path) => {
@@ -99,9 +101,8 @@ describe("Now", { concurrency: 4 }, () => {
   test("Now: nobody heading in, then a replay labelled as not live", async () => {
     const { page, errors } = await open("now");
     await page.getByText("No vessels heading in").waitFor();
-    await page.getByRole("button", { name: "Show an earlier run" }).click();
-    await page.getByText(/Replay of .*, not live\./).waitFor();
-    assert.match(page.url(), /#\/now\?run=2026-12-15T23:00:00Z$/);
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
     await page.getByText("Our ETA").first().waitFor();
     await settle(page);
     await page.screenshot({ path: `${OUT}/now-replay-1440.png`, fullPage: true });
@@ -111,11 +112,90 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: a button for each of the newest 15 runs with a ship coming in, then Latest", async () => {
+    const { page } = await open("now");
+    await runButton(page, "Latest, 0 coming in").waitFor();
+    const buttons = page.getByRole("group", { name: /^ETA runs/ }).getByRole("button");
+    await buttons.nth(15).waitFor();
+    const texts = (await buttons.allInnerTexts()).map((t) => t.split(/\s*\n\s*/).join(" | "));
+    assert.equal(texts.length, 16);
+    assert.equal(texts[0], "1 | 16:30 | 15 Dec");
+    assert.ok(texts.includes("3 | 18:15 | 15 Dec"));
+    assert.equal(texts[14], "1 | 00:00 | 16 Dec");
+    assert.equal(texts[15], "0 | Latest");
+    assert.equal(new Set((await Promise.all((await buttons.all()).map((b) => b.boundingBox()))).map((b) => b.y)).size, 1, "all on one line");
+    await page.close();
+  });
+
+  test("Now: Latest is not among the runs, when a ship is coming in now", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await runButton(page, "Latest, 3 coming in").waitFor();
+    const buttons = page.getByRole("group", { name: /^ETA runs/ }).getByRole("button");
+    await buttons.nth(15).waitFor();
+    assert.equal(await buttons.count(), 16);
+    assert.equal(await runButton(page, "Tue 15 Dec 18:00, 1 coming in").count(), 1);
+    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").count(), 0);
+    await page.close();
+  });
+
+  test("Now: picking a run changes the address, lets the ship go and keeps the search and the filters", async () => {
+    const { page } = await open("now");
+    await page.getByLabel("Find a vessel").fill("a");
+    await page.getByLabel(/^Merchant only/).check();
+    await page.locator(".vessel-row").first().click();
+    await page.locator(".selected-card").waitFor();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
+    assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
+    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").getAttribute("aria-pressed"), "true");
+    assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator(".selected-card").count(), 0);
+    assert.equal(await page.getByLabel("Find a vessel").inputValue(), "a");
+    assert.ok(await page.getByLabel(/^Merchant only/).isChecked());
+    await runButton(page, "Latest, 0 coming in").click();
+    await page.getByText("not live").waitFor({ state: "detached" });
+    assert.match(page.url(), /#\/now$/);
+    assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "true");
+    await page.close();
+  });
+
+  test("Now: on a phone the run buttons scroll sideways by themselves and start at Latest", async () => {
+    const { page } = await open("now", { width: 375 });
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
+    await settle(page);
+    const inView = async (name) => {
+      const box = await runButton(page, name).boundingBox();
+      return box.x >= 0 && box.x + box.width <= 375;
+    };
+    assert.ok(await inView("Latest, 0 coming in"));
+    assert.ok(!(await inView("Tue 15 Dec 18:15, 3 coming in")));
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").focus();
+    assert.ok(await inView("Tue 15 Dec 18:15, 3 coming in"), "the keyboard brings a button into view");
+    assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 1, "the page itself does not scroll sideways");
+    await page.close();
+  });
+
+  test("Now: the list of runs failed: the error stands in place of the buttons, the rest works", async () => {
+    let down = true;
+    const { page } = await open("now", {
+      routes: (p) => p.route(/\/api\/forecast\/runs\?limit=2000$/, (r) => (down ? r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } }) : r.continue())),
+    });
+    const place = page.locator(".runs");
+    await place.getByRole("button", { name: "Try again" }).waitFor();
+    assert.equal(await place.getByRole("button").count(), 1, "no run buttons");
+    assert.ok(await page.locator(".vessel-row").first().isVisible());
+    down = false;
+    await place.getByRole("button", { name: "Try again" }).click();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
+    await page.close();
+  });
+
   test("Now: a silent feed says since when, and claims no last positions", async () => {
     const { page, errors } = await open("now", { now: EXAM, routes: silentFeed });
     const message = page.getByRole("alert").filter({ hasText: "No new positions since Wed 16 Dec 01:14 (28 d 8 h ago)." });
     await message.waitFor();
-    assert.match(await message.innerText(), /The live feed is silent, so the list and the map are empty\./);
+    assert.match(await message.innerText(), /The live feed is silent, so the list and the map are empty\. Pick an earlier run above to see one with ships\.$/);
+    assert.equal(await runButton(page, "Latest").innerText(), "–\nLatest");
     assert.equal(await page.getByText(/last known positions/).count(), 0);
     assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
     assert.equal(await page.getByRole("alert").count(), 1, "one message only");
@@ -129,6 +209,20 @@ describe("Now", { concurrency: 4 }, () => {
       routes: async (p) => {
         await silentFeed(p);
         await p.route(/\/api\/forecast\/runs\?/, async (r) => r.fulfill({ json: [{ ...(await api("/forecast/runs?limit=1"))[0], scored_at: "2027-01-13T09:00:00Z", data_until: null }] }));
+      },
+    });
+    const message = page.getByRole("alert").filter({ hasText: "The live feed is silent" });
+    await message.waitFor();
+    assert.equal(await message.innerText(), "The live feed is silent, so the list and the map are empty. None of the newest 2000 runs has a ship coming in.");
+    await page.close();
+  });
+
+  test("Now: a silent feed without the list of runs does not point to buttons that are not there", async () => {
+    const { page } = await open("now", {
+      now: EXAM,
+      routes: async (p) => {
+        await silentFeed(p);
+        await p.route(/\/api\/forecast\/runs\?limit=2000$/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } }));
       },
     });
     const message = page.getByRole("alert").filter({ hasText: "The live feed is silent" });
@@ -340,7 +434,7 @@ describe("Now", { concurrency: 4 }, () => {
     await settle(page);
     const seen = new Set();
     const noOutline = [];
-    for (let i = 0; i < 100; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       await page.keyboard.press("Tab");
       const info = await page.evaluate(() => {
         const el = document.activeElement;
@@ -355,7 +449,7 @@ describe("Now", { concurrency: 4 }, () => {
       seen.add(info.label);
       if (!info.outline) noOutline.push(info.label);
     }
-    for (const want of ["Skip to the page", "Now", "History", "Find a vessel", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
+    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a vessel", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
       assert.ok([...seen].some((s) => s.startsWith(want)), `Tab did not reach ${want}; reached: ${[...seen].slice(0, 12).join(" / ")}`);
     }
     assert.deepEqual(noOutline, [], "every focused element shows an outline");

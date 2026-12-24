@@ -1,8 +1,8 @@
 // The rules of the Now page, as pure functions (now.test.ts).
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
-import { STALE_MIN } from "../settings.ts";
-import { ago, clock, dateKey, dayClock, hour, plural, weekday } from "../time.ts";
+import { RUN_BUTTONS, RUNS_LOADED, STALE_MIN } from "../settings.ts";
+import { ago, clock, dateKey, dayClock, hour, minutesBetween, plural, weekday } from "../time.ts";
 
 // ---- the run in the address: #/now?run=2026-12-15T17:15:00Z
 
@@ -61,15 +61,19 @@ export function freshness(
   return position && old(position) ? { kind: "old_positions", since: position } : { kind: "current" };
 }
 
-// The state in words, a sentence each; null when there is nothing to say.
-export function freshnessText(state: Freshness, now: number): string[] | null {
+// The state in words, a sentence each; null when there is nothing to say. `earlier`: is there a
+// button for an earlier run with ships, null while the list of runs is not there.
+export function freshnessText(state: Freshness, now: number, earlier: boolean | null = null): string[] | null {
   const at = (time: string) => `${dayClock(time)} (${ago(time, now)}).`;
   switch (state.kind) {
     case "no_runs":
       return ["No ETA run is stored yet."];
     case "silent": {
-      const silent = "The live feed is silent, so the list and the map are empty.";
-      return state.since ? [`No new positions since ${at(state.since)}`, silent] : [silent];
+      const text = ["The live feed is silent, so the list and the map are empty."];
+      if (state.since) text.unshift(`No new positions since ${at(state.since)}`);
+      if (earlier) text.push("Pick an earlier run above to see one with ships.");
+      if (earlier === false) text.push(`None of the newest ${RUNS_LOADED} runs has a ship coming in.`);
+      return text;
     }
     case "run_unknown":
       return ["The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are."];
@@ -86,6 +90,21 @@ export function freshnessText(state: Freshness, now: number): string[] | null {
 export function withRun(runs: RunInfo[], run: RunInfo): RunInfo[] {
   if (runs.some((r) => r.scored_at === run.scored_at)) return runs;
   return [...runs, run].sort((a, b) => b.scored_at.localeCompare(a.scored_at));
+}
+
+// The earlier runs with a ship coming in, oldest first: the ones with a button. `runs`: newest
+// first. The newest has none, because "Latest" shows it.
+export function replayRuns(runs: RunInfo[]): RunInfo[] {
+  return runs.slice(1).filter((r) => r.heading_in > 0).slice(0, RUN_BUTTONS).reverse();
+}
+
+// A run sees the ships with a position in the 30 minutes before it (spark/common/eta_live.py)
+const SEEN_MIN = 30;
+
+// How many ships were coming in at a run, null when it saw no ships at all or is not loaded.
+export function comingIn(run: RunInfo | null): number | null {
+  if (!run?.data_until || minutesBetween(run.data_until, run.scored_at) > SEEN_MIN) return null;
+  return run.heading_in;
 }
 
 // The line under the page's title. Without ships it has no count: a silent feed is not "0 ships".
@@ -252,11 +271,6 @@ export function aheadPoint(
   const dLat = (nm * Math.cos(rad)) / 60;
   const dLon = (nm * Math.sin(rad)) / (60 * Math.cos((lat * Math.PI) / 180));
   return [lon + dLon, lat + dLat];
-}
-
-// Earlier runs worth replaying: those that had vessels heading in, newest first.
-export function replayRuns(runs: RunInfo[]): RunInfo[] {
-  return runs.filter((r) => r.heading_in > 0).sort((a, b) => b.scored_at.localeCompare(a.scored_at));
 }
 
 // Padding for fitting the map to the vessels. The "Map layers" panel floats over the bottom right
