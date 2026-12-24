@@ -48,20 +48,32 @@ export const GROUP_COLOR: Record<string, string> = {
 };
 
 export const STATUS_LABEL: Record<string, string> = {
-  heading_in: "Heading in",
+  heading_in: "Coming in",
   waiting_off_port: "Waiting off port",
   leaving: "Leaving",
   in_port: "In port",
 };
 
 export const STATUS_COLOR: Record<string, string> = {
-  in_port: "#1C2A35",
   heading_in: "#E39B00",
-  waiting_off_port: "#B45309",
-  leaving: "#5B6B78",
+  waiting_off_port: "#B4502A",
+  leaving: "#75629E",
+  in_port: "#2B6A93",
 };
 
+export const LATE_COLOR = "#B8322A";
+
 export const AMBER = "#E39B00";
+
+// The AIS type in plain words.
+export function typeName(shipType: string | null): string {
+  if (shipType === null) return "Type not received";
+  return { HSC: "Fast craft", SAR: "Rescue" }[shipType] ?? shipType;
+}
+
+// Boats based in the harbour: score-eta gives them no ETA (HARBOUR_CRAFT_TYPES in
+// spark/common/eta_dataset.py).
+export const NO_ETA_TYPES = ["Pilot", "Port tender", "Tug", "SAR"];
 
 export function groupLabel(group: string): string {
   return GROUP_LABEL[group] ?? group;

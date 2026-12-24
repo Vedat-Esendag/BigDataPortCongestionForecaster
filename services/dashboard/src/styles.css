@@ -1,8 +1,9 @@
 /* Port Analysis Tool. Style rules: ~/milestones/M2/design/README.md (approved 16 Dec 2026).
    Type: Barlow for text, Barlow Semi Condensed for headings, vessel names and big numbers.
-   Colour from nautical charts: ink, paper, depth blue (merchant, primary), signal amber (heading
-   in, the one accent), danger red (errors and a stale feed only). Only panels that float over the
-   map are cards; page sections are separated by space and a 2 px ink rule. */
+   Colour from nautical charts: ink, paper, depth blue (merchant, primary), signal amber (coming
+   in, the one accent), red (errors, a stale feed and late ships, nothing else). Only the ship panel
+   and what floats over the map are cards; page sections are separated by space and a 2 px ink
+   rule. */
 
 :root {
   --ink: #1c2a35;
@@ -15,6 +16,7 @@
   --amber-soft: #fff4dc;
   --danger: #b42318;
   --danger-soft: #fdecea;
+  --late: #b8322a;
   --muted: #4e5b66;
   --sounding: #7b8790;
   --rule: #dce1e5;
@@ -391,12 +393,14 @@ main {
 }
 
 .banner {
+  margin-bottom: 14px;
   padding: 10px 14px;
   border-left: 4px solid var(--danger);
   font-size: 15px;
 }
 
 .replay-label {
+  margin-bottom: 14px;
   background: var(--ink);
   color: var(--white);
   padding: 8px 14px;
@@ -466,89 +470,344 @@ main {
 
 .now-grid {
   display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: 0;
-  border: 1px solid var(--rule);
-  background: var(--white);
+  grid-template-columns: 440px minmax(0, 1fr);
+  gap: 14px;
 }
 
-.vessel-list {
+.ship-panel {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--rule);
-  min-height: 0;
-  max-height: calc(100vh - 150px);
   height: 720px;
+  max-height: calc(100vh - 150px);
+  background: var(--white);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
 }
 
-.vessel-list-controls {
-  padding: 12px;
+.ship-controls {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--rule);
 }
 
-.vessel-list ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  flex: 1;
+.ship-search {
+  display: flex;
+  gap: 8px;
 }
 
-.vessel-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) auto;
-  gap: 10px;
+.ship-search label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
   align-items: center;
-  text-align: left;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.ship-search input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
   border: 0;
-  border-bottom: 1px solid var(--soft);
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.ship-search button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
   background: var(--white);
-  padding: 8px 12px;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.vessel-row:hover,
-.vessel-row.hover {
-  background: #f3f6f8;
+/* Six filters in one row. The dots are the map's colours, so this row is its legend too */
+.ship-filters {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
+  overflow: hidden;
 }
 
-.vessel-row[aria-current="true"] {
+.ship-filters button {
+  min-height: 44px;
+  padding: 2px 0;
+  border: 0;
+  background: var(--white);
+  font-size: 13px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.ship-filters .count {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ship-search button:hover,
+.ship-filters button:hover {
+  background: #f1f5f8;
+}
+
+.ship-search button[aria-pressed="true"],
+.ship-filters button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--white);
+}
+
+/* These lie against an edge that would cut the outline off */
+.ship-filters button:focus-visible,
+.ship-row:focus-visible {
+  outline-offset: -3px;
+}
+
+.ship-filters button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--white);
+}
+
+.ship-chip {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
   background: var(--row-on);
-  box-shadow: inset 3px 0 0 var(--depth);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.vessel-row .name {
+.gauge {
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.gauge svg {
+  display: block;
+}
+
+.gauge .arc {
+  fill: none;
+  stroke: #c3cdd4;
+  stroke-width: 17px;
+}
+
+.gauge:not(.grey) .arc.green {
+  stroke: #5b9e78;
+}
+
+.gauge:not(.grey) .arc.yellow {
+  stroke: #f0b429;
+}
+
+.gauge:not(.grey) .arc.red {
+  stroke: var(--late);
+}
+
+.needle,
+.needle-hub {
+  fill: var(--ink);
+}
+
+.gauge.yellow {
+  background: #fef8ea;
+}
+
+.gauge.red {
+  background: #fdf0ee;
+}
+
+.gauge-title {
   font-family: var(--cond);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.gauge-action {
+  margin-top: 3px;
   font-weight: 600;
-  font-size: 16px;
-  display: block;
+  color: #2f6b4a;
+}
+
+.gauge.yellow .gauge-action {
+  color: #8a5200;
+}
+
+.gauge.red .gauge-action {
+  color: var(--late);
+}
+
+.gauge .small {
+  margin-top: 3px;
+}
+
+.ship-list {
+  /* holds the visually hidden labels of its rows, which are placed against it */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ship-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ship-list > .loading,
+.ship-empty {
+  padding: 14px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.eta-head,
+.ship-row.coming {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 104px;
+}
+
+.eta-head {
+  gap: 10px;
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.eta-head > *,
+.ship-group {
+  font-family: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ship-group {
+  padding: 12px 14px 5px;
+}
+
+.eta-note {
+  padding: 8px 14px 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.ship-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 14px;
+  border: 0;
+  background: var(--white);
+  text-align: left;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ship-row .name {
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.vessel-row .sub {
-  font-size: 13px;
-  color: var(--muted);
+.ship-row:hover,
+.ship-row.hover {
+  background: #f1f5f8;
+}
+
+.ship-row[aria-current="true"] {
+  background: #dceaf2;
+}
+
+.ship-row.coming {
+  gap: 4px 10px;
+  align-items: start;
+  padding: 10px 14px;
+  border-bottom: 1px solid #ebeff2;
+}
+
+.ship-row.coming .name {
   display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.vessel-row .right {
+.ship-row.coming .small,
+.ship-row .time,
+.ship-row .gap {
+  display: block;
+}
+
+/* "out of date, 14 Dec" breaks after the comma, not inside the date */
+.ship-row.coming .small {
+  text-wrap: balance;
+}
+
+.ship-row .time {
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.ship-row .range {
+  font-size: 13px;
+}
+
+.ship-row .gap {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ship-row .gap.late {
+  color: var(--late);
+}
+
+/* ETAs of an old run or from old positions: shown, but clearly not current */
+.ship-row .paused .time {
+  color: #6b7782;
+}
+
+.ship-row .wait {
+  grid-column: 1 / -1;
+  min-height: 1.45em;
   font-size: 13px;
   color: var(--muted);
-  text-align: right;
 }
 
-.vessel-row .right.in {
-  color: var(--amber-text);
-  font-weight: 600;
+.ship-row .wait.maybe {
+  color: #8a4b00;
+}
+
+.ship-row .not-predicted {
+  grid-column: 2 / -1;
 }
 
 .map-wrap {
@@ -687,54 +946,10 @@ main {
   gap: 5px;
 }
 
-.map-stale {
-  left: 12px;
-  right: 12px;
-  bottom: 30px;
-  max-width: 560px;
-  padding: 10px 12px;
-  border-left: 4px solid var(--danger);
-}
-
 .now-below {
   display: grid;
-  grid-template-columns: 1.3fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 0 40px;
-}
-
-.coming-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 8px 16px;
-  text-align: left;
-  border: 0;
-  border-bottom: 1px solid var(--rule);
-  background: none;
-  padding: 10px 0;
-  cursor: pointer;
-}
-
-.coming-row:hover {
-  background: #f3f6f8;
-}
-
-.coming-row .label {
-  display: block;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.coming-row .eta {
-  font-family: var(--cond);
-  font-weight: 700;
-  font-size: 22px;
-  color: var(--amber-text);
-}
-
-.coming-row .passed {
-  color: #6b7782;
-  text-decoration: line-through;
 }
 
 .group-bars button {
@@ -1231,12 +1446,19 @@ tr.clickable:hover {
 /* ---------------------------------------------------------------- narrower screens */
 
 @media (max-width: 1100px) {
-  .now-below {
-    grid-template-columns: 1fr 1fr;
+  /* the panel above the map, both as wide as the page */
+  .now-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .now-below > :first-child {
-    grid-column: 1 / -1;
+  .ship-panel {
+    height: auto;
+    max-height: none;
+  }
+
+  .ship-list {
+    flex: none;
+    max-height: 460px;
   }
 
   .history-grid {
@@ -1271,16 +1493,13 @@ tr.clickable:hover {
     padding: 8px 9px;
   }
 
-  .now-grid {
-    grid-template-columns: 1fr;
+  .ship-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .vessel-list {
-    border-right: 0;
-    border-top: 1px solid var(--rule);
-    height: auto;
-    max-height: 420px;
-    order: 2;
+  .eta-head,
+  .ship-row.coming {
+    grid-template-columns: minmax(0, 1fr) 72px 96px;
   }
 
   .map-wrap {
@@ -1396,9 +1615,4 @@ tr.clickable:hover {
   outline: 3px solid var(--focus);
   outline-offset: 1px;
   box-shadow: none;
-}
-
-/* the last run's ETAs while the feed is stale: shown, but clearly not current */
-.coming-row.paused .eta {
-  color: #5b6770;
 }

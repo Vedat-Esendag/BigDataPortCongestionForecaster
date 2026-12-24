@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
+import type { LiveVessel, RunInfo, Visit } from "../api.ts";
 import { RUN_BUTTONS, RUNS_LOADED, STALE_MIN } from "../settings.ts";
 import {
-  addressOf, aheadPoint, arrivalsByHour, comingIn, etaView, fitPadding, freshness, freshnessText, headText, lastPosition,
-  leadText, listOrder, matchesFilter, portLimits, replayRuns, runInAddress, waitText, withRun,
+  addressOf, aheadPoint, arrivalsByHour, comingIn, fitPadding, freshness, freshnessText, headText, lastPosition,
+  portLimits, replayRuns, runInAddress, waitText, withRun,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -138,41 +138,6 @@ test("an address made for a run leads back to it", () => {
   assert.equal(addressOf(null), "#/now");
 });
 
-const fc = (o: Partial<ForecastVessel>): ForecastVessel => ({
-  ...(live({}) as unknown as ForecastVessel), data_until: null, model_version: "v", destination: null,
-  distance_nm: 4, closing_speed_kn: 8, status: "heading_in", eta: "2026-12-15T16:30:00Z",
-  minutes_to_arrival: 30, method: "distance_speed", crew_eta: null, range_min: 13, ...o,
-});
-
-test("our ETA shows the range only for distance and speed within 2 hours", () => {
-  const v = etaView(fc({}), { inside: 50, n: 66, maxLeadMin: 120 });
-  assert.equal(v.range, "±13 min");
-  assert.match(v.note, /held 76 % of the time live \(50 of 66 ETAs up to 2 hours out\)/);
-  assert.equal(etaView(fc({ method: "model", range_min: null }), null).range, null);
-  assert.match(etaView(fc({ method: "model", range_min: null }), null).note, /No live accuracy yet/);
-  assert.match(etaView(fc({ range_min: null, minutes_to_arrival: 150 }), null).note, /No range/);
-});
-
-test("a crew ETA not after the run time counts as already passed", () => {
-  assert.equal(etaView(fc({ crew_eta: "2026-12-15T16:00:00Z" }), null).crewPassed, true);
-  assert.equal(etaView(fc({ crew_eta: "2026-12-15T16:40:00Z" }), null).crewPassed, false);
-  assert.equal(etaView(fc({}), null).crewPassed, null);
-});
-
-test("the list filter and order", () => {
-  const rows = [
-    live({ mmsi: 3, name: "TUG", group: "tugs_pilots", merchant: false }),
-    live({ mmsi: 2, name: "ARK DANIA", status: "heading_in" }),
-    live({ mmsi: 1, name: "BALDER R", group: "dredging", merchant: false, status: "heading_in" }),
-  ];
-  assert.deepEqual([...rows].sort(listOrder).map((r) => r.mmsi), [2, 1, 3]);
-  const all = { q: "", status: "all" as const, group: "all", merchantOnly: false };
-  assert.equal(rows.filter((r) => matchesFilter(r, { ...all, merchantOnly: true })).length, 1);
-  assert.equal(rows.filter((r) => matchesFilter(r, { ...all, q: "balder" })).length, 1);
-  assert.equal(rows.filter((r) => matchesFilter(r, { ...all, q: "3" })).length, 1);
-  assert.equal(rows.filter((r) => matchesFilter(r, { ...all, status: "heading_in", group: "dredging" })).length, 1);
-});
-
 const visit = (arrival: string, known = true): Visit => ({
   port: "dkebj", visit_id: arrival, mmsi: 1, name: "A", ship_type: "Cargo", length: 100,
   large: true, arrival, departure: null, stay_min: null, quality: "complete",
@@ -195,7 +160,7 @@ test("arrivals by hour average over every such weekday, known arrivals only", ()
   assert.equal(a.perDay, 1);
 });
 
-test("the heading line and the runs to replay", () => {
+test("the heading line of a moving vessel", () => {
   const [lon, lat] = aheadPoint(55.45, 8.3, 6, 90, 10) as [number, number];
   assert.ok(Math.abs(lat - 55.45) < 1e-9 && lon > 8.3);
   assert.equal(aheadPoint(55.45, 8.3, 0.2, 90), null);
@@ -230,12 +195,6 @@ test("the count on Latest, and none when the newest run saw no ships", () => {
   assert.equal(comingIn({ ...run(after(0)), data_until: after(-31) }), null);
   assert.equal(comingIn({ ...run(after(0)), data_until: null }), null);
   assert.equal(comingIn(null), null, "not loaded");
-});
-
-test("the lead in words", () => {
-  assert.equal(leadText(120), "2 hours");
-  assert.equal(leadText(60), "1 hour");
-  assert.equal(leadText(90), "90 minutes");
 });
 
 test("the map fit keeps clear of the open layers panel on a wide map", () => {

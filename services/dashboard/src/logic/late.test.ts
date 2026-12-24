@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GAUGE, LATE_MIN, ON_TIME_MIN, OUT_OF_DATE_MIN } from "../settings.ts";
 import {
-  dial, fineText, gapText, gauge, judge, levelOf, needle, smallerText, unjudgedText, type Verdict,
+  dial, fineText, gapText, gauge, gaugeText, judge, levelOf, needle, smallerText, unjudgedText, type Verdict,
 } from "./late.ts";
 
 // A ship whose own ETA is 12:00 UTC, with ours `gap` minutes later
@@ -115,4 +115,34 @@ test("why merchant ships can't be judged, and the smaller ships", () => {
   assert.equal(smallerText(gauge([])), null);
   assert.equal(smallerText(gauge(ships(1, "late", false))), "+ 1 smaller ship late");
   assert.equal(smallerText(gauge(ships(2, "late", false))), "+ 2 smaller ships late");
+});
+
+test("the words beside the dial, for each colour", () => {
+  const limits = { yellow: 3, red: 5 };
+  const words = (...groups: ReturnType<typeof ships>[]) => gaugeText("current", gauge(groups.flat(), limits), "", limits);
+  assert.deepEqual(words(ships(1, "late"), ships(1, "late", false)), {
+    level: "green", title: "1 merchant ship late", action: "Normal crew is enough",
+    note: "+ 1 smaller ship late. Up to 2 is fine, 5 or more is serious.",
+  });
+  assert.deepEqual(words(ships(3, "late")).action, "Get extra people ready");
+  assert.deepEqual(words(ships(5, "late")).action, "Call in more people");
+  assert.equal(words().title, "0 merchant ships late");
+  assert.equal(
+    words(ships(1, "no_eta")).note,
+    "Up to 2 is fine, 5 or more is serious. 1 incoming merchant ship can't be judged: no ETA sent.",
+  );
+});
+
+test("the gauge never says 0 late when it does not know", () => {
+  const limits = { yellow: 1, red: 5 };
+  const one = gauge([...ships(1, "no_eta"), ...ships(2, "late", false)], limits);
+  assert.deepEqual(gaugeText("current", one, "", limits), {
+    level: null, title: "Late ships unknown", action: "",
+    note: "1 incoming merchant ship can't be judged: no ETA sent. + 2 smaller ships late.",
+  });
+  const none = gauge([], limits);
+  assert.deepEqual(gaugeText("paused", none, ""), { level: null, title: "Late ships unknown", action: "", note: "The ETAs are paused." });
+  assert.deepEqual(gaugeText("failed", none, ""), { level: null, title: "Late ships unknown", action: "", note: "The ETAs could not be loaded." });
+  assert.deepEqual(gaugeText("no_ships", none, "No ships in this run."), { level: null, title: "Late ships unknown", action: "", note: "No ships in this run." });
+  assert.deepEqual(gaugeText("loading", none, ""), { level: null, title: "Loading the ETAs", action: "", note: "" });
 });

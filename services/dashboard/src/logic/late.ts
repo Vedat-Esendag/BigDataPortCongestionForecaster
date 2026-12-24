@@ -17,7 +17,7 @@ export interface Judged {
 
 const minute = (iso: string) => Math.floor(Date.parse(iso) / 60_000);
 
-export function judge(f: Pick<ForecastVessel, "eta" | "crew_eta"> | undefined): Judged {
+export function judge(f: Pick<ForecastVessel, "eta" | "crew_eta"> | null | undefined): Judged {
   if (!f?.eta) return { verdict: "not_predicted", gap: null };
   if (!f.crew_eta) return { verdict: "no_eta", gap: null };
   const gap = minute(f.eta) - minute(f.crew_eta);
@@ -33,6 +33,10 @@ export function gapText({ verdict, gap }: Judged): string {
   if (gap === null || verdict === "out_of_date") return "";
   return `${shortDuration(Math.abs(gap))} ${verdict}`;
 }
+
+// What the page knows of the ETAs of the run it shows. Only current ones are judged: paused ones are
+// from an old run or from old positions.
+export type EtaState = "current" | "paused" | "loading" | "failed" | "no_ships";
 
 // ---- the gauge: how many merchant ships are late
 
@@ -92,6 +96,39 @@ export function smallerText({ smallerLate }: Gauge): string | null {
 
 export function fineText({ yellow, red }: GaugeLimits = GAUGE): string {
   return `${yellow > 1 ? `Up to ${yellow - 1}` : "0"} is fine, ${red} or more is serious.`;
+}
+
+const ACTION: Record<Level, string> = {
+  green: "Normal crew is enough",
+  yellow: "Get extra people ready",
+  red: "Call in more people",
+};
+
+export interface GaugeText {
+  // The colour of the dial, null for grey
+  level: Level | null;
+  title: string;
+  action: string;
+  note: string;
+}
+
+// The words beside the dial. While it is grey they never give a number of late merchant ships.
+// `noShips`: why the run has no ships.
+export function gaugeText(state: EtaState, g: Gauge, noShips: string, limits: GaugeLimits = GAUGE): GaugeText {
+  const unknown = (note: string) => ({ level: null, title: "Late ships unknown", action: "", note });
+  if (state === "loading") return { ...unknown(""), title: "Loading the ETAs" };
+  if (state === "paused") return unknown("The ETAs are paused.");
+  if (state === "failed") return unknown("The ETAs could not be loaded.");
+  if (state === "no_ships") return unknown(noShips);
+  const smaller = g.smallerLate ? `${smallerText(g)}.` : null;
+  const note = (...parts: (string | null)[]) => parts.filter(Boolean).join(" ");
+  if (!g.level) return unknown(note(unjudgedText(g), smaller));
+  return {
+    level: g.level,
+    title: `${plural(g.late, "merchant ship")} late`,
+    action: ACTION[g.level],
+    note: note(smaller, fineText(limits), unjudgedText(g)),
+  };
 }
 
 // The dial runs from 0 to a little past red. A colour starts half a ship before its limit, so the

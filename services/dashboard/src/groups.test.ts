@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kindText } from "./groups.ts";
+import { kindText, typeName } from "./groups.ts";
 
 test("the group and the AIS type are both shown when they differ", () => {
   assert.equal(kindText("merchant", "Tanker"), "Merchant, Tanker");
@@ -15,4 +15,11 @@ test("the group is shown once when the AIS type says the same", () => {
 
 test("a vessel that sent no type says so", () => {
   assert.equal(kindText("offshore_service", null), "Offshore and service, type not sent");
+});
+
+test("the ship type in plain words", () => {
+  assert.equal(typeName("HSC"), "Fast craft");
+  assert.equal(typeName("SAR"), "Rescue");
+  assert.equal(typeName("Cargo"), "Cargo");
+  assert.equal(typeName(null), "Type not received");
 });

@@ -1,6 +1,6 @@
 // The rules of the Now page, as pure functions (now.test.ts).
 
-import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
+import type { LiveVessel, RunInfo, Visit } from "../api.ts";
 import { RUN_BUTTONS, RUNS_LOADED, STALE_MIN } from "../settings.ts";
 import { ago, clock, dateKey, dayClock, hour, minutesBetween, plural, weekday } from "../time.ts";
 
@@ -111,70 +111,6 @@ export function comingIn(run: RunInfo | null): number | null {
 export function headText(ships: LiveVessel[]): string {
   const count = ships.length ? `${plural(ships.length, "ship")} near the port at the ${clock(ships[0].scored_at)} run. ` : "";
   return `${count}Positions come with each run, every 15 minutes.`;
-}
-
-export interface EtaView {
-  // The range text next to our ETA, or null when none is shown
-  range: string | null;
-  // One line on where the ETA comes from and how far to trust it
-  note: string;
-  // The crew's ETA is not after the run time: shown greyed as already passed
-  crewPassed: boolean | null;
-}
-
-// How the range did live: inside of n ETAs that got a range (those up to maxLeadMin out).
-export interface LiveShare {
-  inside: number;
-  n: number;
-  maxLeadMin: number;
-}
-
-export function etaView(f: ForecastVessel, liveShare: LiveShare | null): EtaView {
-  const crewPassed = f.crew_eta === null ? null : Date.parse(f.crew_eta) <= Date.parse(f.scored_at);
-  if (f.method === "model") {
-    return { range: null, note: "From the model. No live accuracy yet: the model has not answered live before.", crewPassed };
-  }
-  if (f.range_min === null) {
-    return { range: null, note: "From distance and speed. No range: more than 2 hours out, too few such approaches to measure.", crewPassed };
-  }
-  const held = liveShare && liveShare.n > 0
-    ? `, held ${Math.round((100 * liveShare.inside) / liveShare.n)} % of the time live (${liveShare.inside} of ${liveShare.n} ETAs up to ${leadText(liveShare.maxLeadMin)} out)`
-    : "";
-  return { range: `±${f.range_min} min`, note: `From distance and speed${held}.`, crewPassed };
-}
-
-// 120 -> "2 hours", 90 -> "90 minutes"
-export function leadText(minutes: number): string {
-  if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
-  return `${minutes} minutes`;
-}
-
-export interface LiveFilter {
-  q: string;
-  status: Status | "all";
-  group: string | "all";
-  merchantOnly: boolean;
-}
-
-export function matchesFilter(v: LiveVessel, f: LiveFilter): boolean {
-  const q = f.q.trim().toLowerCase();
-  return (
-    (f.status === "all" || v.status === f.status) &&
-    (f.group === "all" || v.group === f.group) &&
-    (!f.merchantOnly || v.merchant) &&
-    (!q || (v.name ?? "").toLowerCase().includes(q) || String(v.mmsi).includes(q))
-  );
-}
-
-// Vessels moving first (heading in, waiting, leaving), then in port; merchant first, by name.
-export function listOrder(a: LiveVessel, b: LiveVessel): number {
-  const rank: Record<string, number> = { heading_in: 0, waiting_off_port: 1, leaving: 2, in_port: 3 };
-  return (
-    rank[a.status] - rank[b.status] ||
-    Number(b.merchant) - Number(a.merchant) ||
-    (a.name ?? "~").localeCompare(b.name ?? "~") ||
-    a.mmsi - b.mmsi
-  );
 }
 
 export function countBy<T>(rows: T[], key: (r: T) => string): Record<string, number> {

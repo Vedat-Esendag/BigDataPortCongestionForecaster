@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import { chromium } from "playwright-core";
+import { fineText, gauge, gaugeText } from "./src/logic/late.ts";
+import { GAUGE } from "./src/settings.ts";
 
 const BASE = process.env.BASE ?? "http://localhost:5173";
 const OUT = process.env.SCREENS ?? "screens";
@@ -82,6 +84,33 @@ const REPLAY = "2026-12-15T17:15:00Z";
 
 const runButton = (page, name) => page.getByRole("button", { name, exact: true });
 
+// ---- the ship panel, as one line of text for each part
+
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+const panel = (page) => page.getByRole("region", { name: "Ships", exact: true });
+const rows = (page) => panel(page).locator(".ship-row");
+const row = (page, name) => rows(page).filter({ hasText: name });
+const rowText = async (page, name) => oneLine(await row(page, name).innerText());
+const filterButton = (page, label) => page.getByRole("group", { name: "Filter ships" }).getByRole("button", { name: label });
+const filterCounts = async (page) =>
+  (await page.getByRole("group", { name: "Filter ships" }).getByRole("button").allInnerTexts()).map(oneLine).join(", ");
+const gaugeBox = (page) => page.getByRole("region", { name: "Late ships" });
+const gaugeWords = async (page) => oneLine(await gaugeBox(page).innerText());
+// What the gauge says about these merchant ships, by the limits in settings.ts
+const expectedGauge = (...verdicts) => {
+  const { title, action, note } = gaugeText("current", gauge(verdicts.map((verdict) => ({ merchant: true, verdict }))), "");
+  return oneLine(`${title} ${action} ${note}`);
+};
+
+// Ships of another run in the answers: `change` gets the rows of /live and /forecast
+const changed = (run, change) => async (page) => {
+  const [ships, etas] = [await api(`/live?run=${run}`), await api(`/forecast?run=${run}`)];
+  change(ships, etas);
+  await newestRun(run)(page);
+  await page.route(/\/api\/live$/, answer(ships));
+  await page.route(/\/api\/forecast$/, answer(etas));
+};
+
 for (const width of WIDTHS) {
   test(`every page at ${width} px, with no page errors and no horizontal scroll`, async () => {
     await Promise.all(PAGES.map(async (path) => {
@@ -98,17 +127,203 @@ for (const width of WIDTHS) {
 
 // Every check has its own page, so four can run at a time
 describe("Now", { concurrency: 4 }, () => {
-  test("Now: nobody heading in, then a replay labelled as not live", async () => {
+  test("Now: nobody coming in, then a replay labelled as not live", async () => {
     const { page, errors } = await open("now");
-    await page.getByText("No vessels heading in").waitFor();
+    await page.getByText("No ships were coming in at this run.").waitFor();
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
-    await page.getByText("Our ETA").first().waitFor();
+    await row(page, "FIRMUS").waitFor();
     await settle(page);
     await page.screenshot({ path: `${OUT}/now-replay-1440.png`, fullPage: true });
     await page.getByRole("button", { name: "Back to live" }).click();
-    await page.getByText("No vessels heading in").waitFor();
+    await page.getByText("No ships were coming in at this run.").waitFor();
     assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: ships coming in, with both ETAs, how late they are and the wait", async () => {
+    const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
+    assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
+    const wait = "No wait expected. 53 ships in port, the most seen before is 69.";
+    assert.deepEqual((await Promise.all([0, 1, 2].map((i) => rows(page).nth(i).innerText()))).map(oneLine), [
+      `FIRMUS Fast craft, 4.3 nm out Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${wait}`,
+      `MASTER Fast craft, 4.8 nm out Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${wait}`,
+      `WINDSUPPLIER Passenger, 3.2 nm out Provided ETA None not sent Predicted ETA 18:20 ±13 min ${wait}`,
+    ]);
+    assert.equal(await gaugeWords(page), `0 merchant ships late Normal crew is enough + 1 smaller ship late. ${fineText(GAUGE)}`);
+    await panel(page).getByText("The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.").waitFor();
+    assert.equal(await rowText(page, "BALDER R"), "BALDER R Dredging");
+    assert.equal(await rows(page).count(), 57);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: the filters and the search change the list, never the gauge", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "FIRMUS").waitFor();
+    const words = await gaugeWords(page);
+    const left = async (label) => {
+      await filterButton(page, label).click();
+      assert.equal(await filterButton(page, label).getAttribute("aria-pressed"), "true");
+      assert.equal(await gaugeWords(page), words, label);
+      return rows(page).count();
+    };
+    assert.equal(await left("1 Late"), 1);
+    assert.equal(await left("3 Coming in"), 3);
+    assert.equal(await left("1 Waiting"), 1);
+    assert.equal(await left("0 Leaving"), 0);
+    await panel(page).getByText("No ships were leaving at this run.").waitFor();
+    assert.equal(await left("53 In port"), 53);
+    assert.equal(await left("57 All"), 57);
+    await page.getByLabel("Find a ship").fill("firm");
+    assert.equal(await filterCounts(page), "1 All, 1 Coming in, 1 Late, 0 Waiting, 0 Leaving, 0 In port");
+    assert.equal(await gaugeWords(page), words);
+    await page.getByLabel("Find a ship").fill("");
+    await page.getByRole("button", { name: "Merchant only" }).click();
+    assert.equal(await filterCounts(page), "3 All, 0 Coming in, 0 Late, 0 Waiting, 0 Leaving, 3 In port");
+    assert.equal(await gaugeWords(page), words);
+    await panel(page).getByText("No incoming ship matches the filters.").waitFor();
+    await filterButton(page, "0 Late").click();
+    await panel(page).getByText("No incoming ship matches the filters.").waitFor();
+    await page.close();
+  });
+
+  test("Now: a late merchant ship, one whose own ETA is out of date, and one without an ETA", async () => {
+    const at = async (run, now) => (await open("now", { now, routes: newestRun(run) })).page;
+    const [late, old, pilot] = await Promise.all([
+      at("2026-12-15T13:15:00Z", "2026-12-15T13:20:00Z"),
+      at("2026-12-15T12:45:00Z", "2026-12-15T12:50:00Z"),
+      at("2026-12-15T16:45:00Z", "2026-12-15T16:50:00Z"),
+    ]);
+    await row(late, "ROTRA VENTE").getByText("1 h 18 late").waitFor();
+    await row(late, "ROTRA VENTE").getByText("No wait expected. 3 merchant ships in port, the most seen before is 14.").waitFor();
+    assert.equal(await gaugeWords(late), expectedGauge("late"));
+
+    await row(old, "ROTRA VENTE").getByText("out of date, 9 Dec").waitFor();
+    assert.equal(await gaugeWords(old), expectedGauge("out_of_date"));
+    assert.match(await gaugeWords(old), /1 incoming merchant ship can't be judged: its ETA is out of date\./);
+
+    await row(pilot, "EMBLA R").getByText("2 h 07 early").waitFor();
+    assert.match(await rowText(pilot, "DANPILOT LIMA"), /^DANPILOT LIMA Pilot Not predicted Pilot boats, tugs, port tenders and rescue vessels get no ETA\. No wait expected\./);
+    await Promise.all([late, old, pilot].map((p) => p.close()));
+  });
+
+  test("Now: the gauge in yellow, in red, and grey when unjudged ships could change it", async () => {
+    // Six merchant ships in port become ships coming in; `crew` gives the ETA each of them sent
+    const incoming = (n, crew) => changed(REPLAY, (ships, etas) => {
+      for (const v of ships.filter((s) => s.status === "in_port").slice(0, n)) {
+        Object.assign(v, { status: "heading_in", merchant: true });
+        etas.push({ ...etas[0], mmsi: v.mmsi, name: v.name, merchant: true, status: "heading_in", eta: "2026-12-15T17:40:00Z", crew_eta: crew, range_min: 13 });
+      }
+    });
+    const LATE_CREW = "2026-12-15T15:00:00Z";
+    const look = async (routes) => {
+      const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes });
+      await gaugeBox(page).getByText(/late|unknown/i).first().waitFor();
+      await page.waitForFunction(() => !document.body.innerText.includes("Loading the ETAs"));
+      const stroke = await gaugeBox(page).locator("path.arc").evaluateAll((arcs) => arcs.map((a) => getComputedStyle(a).stroke));
+      const found = { words: await gaugeWords(page), colours: new Set(stroke).size, needle: await gaugeBox(page).locator(".needle").count(), late: (await filterButton(page, /Late$/).innerText()).split(/\s/)[0] };
+      await gaugeBox(page).screenshot({ path: `${OUT}/gauge-${found.words.split(" ").slice(0, 2).join("-")}.png` });
+      await page.close();
+      return found;
+    };
+    const [yellow, red, grey] = await Promise.all([
+      look(incoming(GAUGE.yellow, LATE_CREW)),
+      look(incoming(GAUGE.red, LATE_CREW)),
+      look(incoming(GAUGE.red, null)),
+    ]);
+    assert.match(yellow.words, new RegExp(`^${GAUGE.yellow} merchant ships? late Get extra people ready`));
+    assert.match(red.words, new RegExp(`^${GAUGE.red} merchant ships late Call in more people`));
+    assert.deepEqual([yellow.colours, yellow.needle, red.colours, red.needle], [3, 1, 3, 1]);
+    assert.match(grey.words, new RegExp(`^Late ships unknown ${GAUGE.red} incoming merchant ships can't be judged: ${GAUGE.red} sent no ETA\\.`));
+    assert.deepEqual([grey.colours, grey.needle], [1, 0], "grey, and no needle");
+    assert.equal(grey.late, "1", "FIRMUS is known to be late");
+  });
+
+  test("Now: when the port is as full as it ever was, a ship may have to wait", async () => {
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: changed(REPLAY, (ships) => {
+        const parked = ships.find((v) => v.status === "in_port");
+        for (let i = 0; i < 16; i += 1) ships.push({ ...parked, mmsi: 900 + i, name: `EXTRA ${i}` });
+      }),
+    });
+    await row(page, "FIRMUS").getByText("May have to wait. 69 ships in port, the most seen before is 69.").waitFor();
+    await page.close();
+  });
+
+  test("Now: paused ETAs are never called late or early, whatever paused them", async () => {
+    const down = (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } });
+    const states = {
+      "the ETA job stopped": { now: "2026-12-15T18:20:00Z", routes: newestRun(REPLAY), ship: "FIRMUS" },
+      "old positions": { now: "2026-12-15T13:42:00Z", routes: newestRun("2026-12-15T13:15:00Z"), ship: "ROTRA VENTE" },
+      "the newest run is unknown": {
+        now: "2026-12-15T17:20:00Z",
+        routes: async (p) => {
+          await newestRun(REPLAY)(p);
+          await p.route(/\/api\/forecast\/runs\?limit=1$/, down);
+        },
+        ship: "FIRMUS",
+      },
+    };
+    await Promise.all(Object.entries(states).map(async ([name, { now, routes, ship }]) => {
+      const { page } = await open("now", { now, routes });
+      await page.getByRole("alert").waitFor();
+      await row(page, ship).getByText("paused").waitFor();
+      const text = oneLine(await panel(page).innerText());
+      assert.doesNotMatch(text, /\d (late|later|early)|on time|\blate ships? late/, name);
+      assert.match(await rowText(page, ship), /Predicted ETA \d\d:\d\d ±13 min paused Wait unknown$/, name);
+      assert.equal(await gaugeWords(page), "Late ships unknown The ETAs are paused.", name);
+      assert.match(await filterCounts(page), /, – Late,/, name);
+      await filterButton(page, "– Late").click();
+      await panel(page).locator(".ship-list").getByText("Late ships unknown").waitFor();
+      if (ship === "FIRMUS") await page.screenshot({ path: `${OUT}/now-paused-1440.png` });
+      await page.close();
+    }));
+  });
+
+  test("Now: the ETAs failed to load: the ships stay, and Try again brings the ETAs", async () => {
+    let down = true;
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await newestRun(REPLAY)(p);
+        await p.route(/\/api\/forecast$/, (r) => (down ? r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } }) : r.fallback()));
+      },
+    });
+    const failed = panel(page).getByRole("alert").filter({ hasText: "The ETAs could not be loaded" });
+    await failed.waitFor();
+    assert.equal(await filterCounts(page), "57 All, 3 Coming in, – Late, 1 Waiting, 0 Leaving, 53 In port");
+    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Provided ETA – Predicted ETA – No wait expected\./);
+    assert.equal(await gaugeWords(page), "Late ships unknown The ETAs could not be loaded.");
+    down = false;
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await row(page, "FIRMUS").getByText("5 h 31 late").waitFor();
+    assert.equal(await failed.count(), 0);
+    await page.close();
+  });
+
+  test("Now: old ETAs never stand beside the ships of a newer run", async () => {
+    let run = "2026-12-15T17:00:00Z";
+    let down = false;
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await p.clock.install();
+        await newestRun(REPLAY)(p);
+        await p.route(/\/api\/live$/, (r) => r.continue({ url: `${r.request().url()}?run=${run}` }));
+        await p.route(/\/api\/forecast$/, (r) =>
+          down ? r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } }) : r.continue({ url: `${r.request().url()}?run=2026-12-15T17:00:00Z` }));
+      },
+    });
+    await row(page, "FIRMUS").getByText("5 h 11 late").waitFor();
+    run = REPLAY;
+    down = true;
+    await page.clock.fastForward(61_000);
+    await panel(page).getByRole("alert").filter({ hasText: "The ETAs could not be loaded" }).waitFor();
+    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Provided ETA – Predicted ETA –/);
+    assert.equal(await gaugeWords(page), "Late ships unknown The ETAs could not be loaded.");
     await page.close();
   });
 
@@ -140,9 +355,9 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: picking a run changes the address, lets the ship go and keeps the search and the filters", async () => {
     const { page } = await open("now");
-    await page.getByLabel("Find a vessel").fill("a");
-    await page.getByLabel(/^Merchant only/).check();
-    await page.locator(".vessel-row").first().click();
+    await page.getByLabel("Find a ship").fill("a");
+    await page.getByRole("button", { name: "Merchant only" }).click();
+    await page.locator(".ship-row").first().click();
     await page.locator(".selected-card").waitFor();
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
@@ -150,8 +365,8 @@ describe("Now", { concurrency: 4 }, () => {
     assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").getAttribute("aria-pressed"), "true");
     assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "false");
     assert.equal(await page.locator(".selected-card").count(), 0);
-    assert.equal(await page.getByLabel("Find a vessel").inputValue(), "a");
-    assert.ok(await page.getByLabel(/^Merchant only/).isChecked());
+    assert.equal(await page.getByLabel("Find a ship").inputValue(), "a");
+    assert.equal(await page.getByRole("button", { name: "Merchant only" }).getAttribute("aria-pressed"), "true");
     await runButton(page, "Latest, 0 coming in").click();
     await page.getByText("not live").waitFor({ state: "detached" });
     assert.match(page.url(), /#\/now$/);
@@ -183,7 +398,7 @@ describe("Now", { concurrency: 4 }, () => {
     const place = page.locator(".runs");
     await place.getByRole("button", { name: "Try again" }).waitFor();
     assert.equal(await place.getByRole("button").count(), 1, "no run buttons");
-    assert.ok(await page.locator(".vessel-row").first().isVisible());
+    assert.ok(await page.locator(".ship-row").first().isVisible());
     down = false;
     await place.getByRole("button", { name: "Try again" }).click();
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
@@ -199,6 +414,10 @@ describe("Now", { concurrency: 4 }, () => {
     assert.equal(await page.getByText(/last known positions/).count(), 0);
     assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
     assert.equal(await page.getByRole("alert").count(), 1, "one message only");
+    assert.equal(await filterCounts(page), "– All, – Coming in, – Late, – Waiting, – Leaving, – In port");
+    assert.equal(await gaugeWords(page), "Late ships unknown No positions: the live feed is silent.");
+    assert.equal(oneLine(await panel(page).locator(".ship-list").innerText()), "No positions: the live feed is silent.");
+    assert.doesNotMatch(await page.locator("main").innerText(), /\b0 (merchant ships )?late/i);
     assert.deepEqual(errors, []);
     await page.close();
   });
@@ -211,7 +430,8 @@ describe("Now", { concurrency: 4 }, () => {
         await p.route(/\/api\/forecast\/runs\?/, async (r) => r.fulfill({ json: [{ ...(await api("/forecast/runs?limit=1"))[0], scored_at: "2027-01-13T09:00:00Z", data_until: null }] }));
       },
     });
-    const message = page.getByRole("alert").filter({ hasText: "The live feed is silent" });
+    // the last sentence needs the list of runs, which may come later than the rest
+    const message = page.getByRole("alert").filter({ hasText: "None of the newest" });
     await message.waitFor();
     assert.equal(await message.innerText(), "The live feed is silent, so the list and the map are empty. None of the newest 2000 runs has a ship coming in.");
     await page.close();
@@ -256,7 +476,7 @@ describe("Now", { concurrency: 4 }, () => {
       },
     });
     const times = (search) => asked.filter((x) => x === search).length;
-    await page.locator(".vessel-row").first().waitFor();
+    await page.locator(".ship-row").first().waitFor();
     const before = times("?limit=1");
     for (let minute = 0; minute < 3; minute += 1) {
       await page.clock.fastForward(61_000);
@@ -279,21 +499,6 @@ describe("Now", { concurrency: 4 }, () => {
     }
   });
 
-  test("Now: in a stale state the last run's ETAs are shown as paused, with their run time", async () => {
-    // The newest fixture run has nobody heading in: serve the 23:00 UTC run (ARCTIC OCEAN heading in) as
-    // the newest, an hour and twenty minutes before the page's clock
-    const older = await (await fetch(`${BASE}/api/forecast?run=2026-12-15T23:00:00Z`)).json();
-    const { page } = await open("now", {
-      now: STALE,
-      routes: (p) => p.route(/\/api\/forecast$/, (r) => r.fulfill({ json: older })),
-    });
-    await page.getByText(/These ETAs are from the run at .*out of date/).waitFor();
-    await page.getByText(/Our ETA from the 00:00 run, paused/).waitFor();
-    assert.equal(await page.locator(".vessel-row .right.in").count(), 0, "no live-looking ETA in the list");
-    await page.screenshot({ path: `${OUT}/now-stale-paused-1440.png`, fullPage: true });
-    await page.close();
-  });
-
   test("Now: without the newest run the page can't tell how fresh it is", async () => {
     const { page } = await open("now", {
       routes: (p) => p.route(/\/api\/forecast\/runs\?limit=1$/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
@@ -313,6 +518,8 @@ describe("Now", { concurrency: 4 }, () => {
       },
     });
     await page.getByText("No ETA run is stored yet.", { exact: true }).waitFor();
+    assert.equal(await gaugeWords(page), "Late ships unknown No positions: no ETA run is stored yet.");
+    assert.match(await filterCounts(page), /^– All, – Coming in, – Late/);
     assert.equal(await page.getByRole("alert").count(), 0, "nothing failed");
     await page.screenshot({ path: `${OUT}/now-empty-1440.png`, fullPage: true });
     await page.close();
@@ -341,17 +548,17 @@ describe("Now", { concurrency: 4 }, () => {
   test("Now: Back to live and the browser's Back button", async () => {
     const { page } = await open("now");
     await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
-    await page.getByLabel("Find a vessel").fill("a");
+    await page.getByLabel("Find a ship").fill("a");
     await page.goto(`${BASE}/?now=${FRESH}#/now?run=${REPLAY}`);
     const bar = page.getByText("Replay of Tue 15 Dec 18:15, not live.");
     await bar.waitFor();
-    await page.locator(".vessel-row").first().click();
+    await page.locator(".ship-row").first().click();
     await page.locator(".selected-card").waitFor();
     await page.goBack();
     await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
     assert.equal(await bar.count(), 0);
     assert.equal(await page.locator(".selected-card").count(), 0, "a ship of another run is not selected any more");
-    assert.equal(await page.getByLabel("Find a vessel").inputValue(), "a", "the search stays");
+    assert.equal(await page.getByLabel("Find a ship").inputValue(), "a", "the search stays");
     await page.goForward();
     await bar.waitFor();
     await page.getByRole("button", { name: "Back to live" }).click();
@@ -366,7 +573,7 @@ describe("Now", { concurrency: 4 }, () => {
       const { page, errors } = await open(`now?run=${run}`, { routes: (p) => p.on("request", (r) => asked.push(r.url())) });
       await page.getByText(text).waitFor();
       await settle(page);
-      assert.equal(await page.locator(".vessel-row, canvas").count(), 0, "the message stands in place of the list and the map");
+      assert.equal(await page.locator(".ship-row, canvas").count(), 0, "the message stands in place of the list and the map");
       assert.equal(await page.getByText("not live").count(), 0, "it is no replay");
       assert.equal(await page.getByRole("alert").count(), 0);
       if (run === "yesterday") assert.deepEqual(asked.filter((u) => u.includes("/api/") && u.includes("yesterday")), []);
@@ -382,6 +589,8 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByText("No ships in this run: the live feed was silent then.").waitFor();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
     assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+    assert.equal(await gaugeWords(page), "Late ships unknown No ships in this run.");
+    assert.match(await filterCounts(page), /^– All, – Coming in, – Late/);
     await page.close();
   });
 
@@ -402,12 +611,12 @@ describe("Now", { concurrency: 4 }, () => {
     const { page } = await open("now", {
       routes: (p) => p.route(/\/api\/vessels\/\d+\/stays/, (r) => r.fulfill({ json: { detail: "not a list of visits" } })),
     });
-    await page.locator(".vessel-row").first().click();
+    await page.locator(".ship-row").first().click();
     await page.getByRole("button", { name: "Open vessel" }).click();
     await page.getByRole("dialog").getByText("This vessel could not be shown.").waitFor();
     await page.getByRole("button", { name: "Close vessel details" }).click();
     await page.getByRole("dialog").waitFor({ state: "detached" });
-    assert.ok(await page.locator(".vessel-row").first().isVisible());
+    assert.ok(await page.locator(".ship-row").first().isVisible());
     await page.close();
   });
 
@@ -422,7 +631,7 @@ describe("Now", { concurrency: 4 }, () => {
     });
     await page.getByText("The map can't start, because this browser has no WebGL. The list works without it.").waitFor();
     assert.equal(await page.locator("canvas").count(), 0);
-    await page.locator(".vessel-row").first().click();
+    await page.locator(".ship-row").first().click();
     await page.getByRole("button", { name: "Open vessel" }).waitFor();
     assert.deepEqual(errors, []);
     await page.screenshot({ path: `${OUT}/now-no-webgl-1440.png` });
@@ -449,12 +658,12 @@ describe("Now", { concurrency: 4 }, () => {
       seen.add(info.label);
       if (!info.outline) noOutline.push(info.label);
     }
-    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a vessel", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
+    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a ship", "Merchant only", "52All", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
       assert.ok([...seen].some((s) => s.startsWith(want)), `Tab did not reach ${want}; reached: ${[...seen].slice(0, 12).join(" / ")}`);
     }
     assert.deepEqual(noOutline, [], "every focused element shows an outline");
     // a vessel by keyboard: focus the first list row, Enter selects, then open the panel
-    await page.locator(".vessel-row").first().focus();
+    await page.locator(".ship-row").first().focus();
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Open vessel" }).focus();
     await page.keyboard.press("Enter");
