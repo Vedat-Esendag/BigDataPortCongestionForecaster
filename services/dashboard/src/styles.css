@@ -468,17 +468,51 @@ main {
   display: block;
 }
 
+/* The first screen. On a wide window it is as high as the window: the panel and the map get what the
+   title, the run buttons and a message leave of it, and only the ship list scrolls */
 .now-grid {
   display: grid;
   grid-template-columns: 440px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 14px;
+}
+
+@media (min-width: 1101px) {
+  .top-inner {
+    min-height: 60px;
+  }
+
+  .now-screen:has(> .now-grid) {
+    display: flex;
+    flex-direction: column;
+    /* the header, the space above the page and as much below it */
+    min-height: calc(100vh - 60px - 20px - 20px);
+  }
+
+  .now-grid {
+    flex: 1 0 480px;
+    /* not as high as its content, which is every row of the list */
+    min-height: 0;
+    max-height: 780px;
+  }
+}
+
+/* A window that is higher than all of it needs no fitting: no hole under the map */
+@media (min-width: 1101px) and (min-height: 1040px) {
+  .now-screen:has(> .now-grid) {
+    min-height: 0;
+  }
+
+  .now-grid {
+    flex: none;
+    height: 780px;
+  }
 }
 
 .ship-panel {
   display: flex;
   flex-direction: column;
-  height: 720px;
-  max-height: calc(100vh - 150px);
+  min-height: 0;
   background: var(--white);
   border: 1px solid var(--rule);
   border-radius: 10px;
@@ -812,20 +846,28 @@ main {
 
 .map-wrap {
   position: relative;
-  height: 720px;
-  max-height: calc(100vh - 150px);
-  min-height: 420px;
+  min-height: 0;
 }
 
-.map-wrap > .map {
+.map-box {
+  position: absolute;
+  inset: 0;
+  /* what lies on the map stays under what floats over it */
+  isolation: isolate;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #c3c8cc;
+}
+
+.map-box > .map {
   /* maplibre-gl.css sets the container to position: relative; this must win */
   position: absolute;
   inset: 0;
+  z-index: 0;
 }
 
 .map-missing {
-  position: absolute;
-  inset: 0;
   display: grid;
   place-content: center;
   padding: 24px;
@@ -833,18 +875,136 @@ main {
   background: var(--soft);
 }
 
+/* One ship: 28 px to click on, with a dot or an arrow in the middle and its name beside it */
+.pin {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.pin.selected {
+  box-shadow: inset 0 0 0 3px var(--ink);
+}
+
+.pin svg {
+  width: 22px;
+  height: 22px;
+}
+
+.pin.merchant svg {
+  width: 28px;
+  height: 28px;
+}
+
+.pin path {
+  stroke: var(--white);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.pin .still {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--white);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(28, 42, 53, 0.4);
+}
+
+.pin.merchant .still {
+  width: 16px;
+  height: 16px;
+}
+
+/* HarbourMap.tsx moves it (translate) to where it can be read */
+.pin-text {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: 16px -50%;
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: var(--white);
+  box-shadow: 0 1px 4px rgba(28, 42, 53, 0.3);
+  font-family: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.map-buttons {
+  left: 12px;
+  bottom: 28px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.map-buttons button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: var(--white);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.map-buttons button + button {
+  border-top: 1px solid var(--rule);
+}
+
+.map-buttons button:hover {
+  background: #f1f5f8;
+}
+
+.map-buttons button:focus-visible {
+  outline-offset: -3px;
+}
+
+.map-note {
+  left: 12px;
+  top: 12px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 12px;
+}
+
+.weather {
+  right: 12px;
+  bottom: 28px;
+  width: min(320px, calc(100% - 90px));
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.weather strong {
+  font-size: 16px;
+}
+
+.weather p {
+  margin-top: 2px;
+  text-wrap: balance;
+}
+
 .float {
   position: absolute;
-  background: rgba(255, 255, 255, 0.97);
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(28, 42, 53, 0.16);
   z-index: 2;
+  background: var(--white);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(28, 42, 53, 0.16);
 }
 
 .selected-card {
   top: 12px;
-  left: 12px;
+  right: 12px;
   width: 320px;
   max-width: calc(100% - 24px);
   padding: 14px;
@@ -912,25 +1072,6 @@ main {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
-}
-
-.layers {
-  right: 12px;
-  bottom: 30px;
-  padding: 10px 12px;
-  width: 250px;
-  font-size: 13px;
-}
-
-.layers summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.layers .check {
-  font-size: 13px;
-  margin-top: 6px;
 }
 
 .legend {
@@ -1449,11 +1590,14 @@ tr.clickable:hover {
   /* the panel above the map, both as wide as the page */
   .now-grid {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
   }
 
-  .ship-panel {
-    height: auto;
-    max-height: none;
+  .map-box {
+    position: relative;
+    inset: auto;
+    height: 62vh;
+    min-height: 360px;
   }
 
   .ship-list {
@@ -1502,9 +1646,12 @@ tr.clickable:hover {
     grid-template-columns: minmax(0, 1fr) 72px 96px;
   }
 
-  .map-wrap {
-    height: 62vh;
-    min-height: 360px;
+  /* the weather note under the map, which has no room for it */
+  .weather {
+    position: static;
+    width: auto;
+    margin-top: 8px;
+    box-shadow: none;
   }
 
   .selected-card {
@@ -1512,10 +1659,6 @@ tr.clickable:hover {
     right: 8px;
     width: auto;
     top: 8px;
-  }
-
-  .layers {
-    display: none;
   }
 
   .now-below,
@@ -1609,10 +1752,12 @@ tr.clickable:hover {
   }
 }
 
-/* MapLibre's own controls show focus with a faint glow; use the page's focus outline */
-.maplibregl-ctrl button:focus-visible,
-.maplibregl-ctrl-attrib-button:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 1px;
-  box-shadow: none;
+/* The credits of the map stay in one line under the zoom buttons */
+.maplibregl-ctrl-bottom-left > .maplibregl-ctrl-attrib {
+  margin: 0;
+  padding: 1px 8px;
+  background: rgba(255, 255, 255, 0.92);
+  font-family: var(--text);
+  font-size: 11px;
+  color: var(--muted);
 }

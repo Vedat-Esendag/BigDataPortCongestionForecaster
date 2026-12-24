@@ -1,15 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ForecastVessel, LiveVessel, RunInfo, Status, VesselDetail, Visit } from "../api.ts";
+import type { ForecastVessel, LiveVessel, RunInfo, VesselDetail, Visit } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { BarChart } from "../components/BarChart.tsx";
-import { HarbourMap, type ColorBy, type MapFocus } from "../components/HarbourMap.tsx";
+import { HarbourMap } from "../components/HarbourMap.tsx";
 import { RunButtons } from "../components/RunButtons.tsx";
 import { ShipPanel } from "../components/ShipPanel.tsx";
 import { Failed, Loading } from "../components/State.tsx";
-import {
-  AMBER, byGroupOrder, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_COLOR,
-  STATUS_LABEL,
-} from "../groups.ts";
+import { AMBER, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_LABEL } from "../groups.ts";
 import {
   addressOf, arrivalsByHour, countBy, freshness, freshnessText, headText, lastPosition, portLimits, replayRuns,
   runInAddress, waitText, withRun, type Freshness,
@@ -20,7 +17,6 @@ import { clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.
 import { useApi, type ApiState } from "../useApi.ts";
 
 const POLL = 60_000;
-const STATUSES: Status[] = ["heading_in", "waiting_off_port", "leaving", "in_port"];
 
 // Showing another run is going to its address, so a link, a reload and the Back button work.
 const showRun = (run: string | null) => {
@@ -43,11 +39,6 @@ export default function Now({ address }: { address: string }) {
   const [filter, setFilter] = useState<LiveFilter>({ q: "", show: "all", group: "all", merchantOnly: false });
   const [selected, setSelected] = useState<number | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
-  const [colorBy, setColorBy] = useState<ColorBy>("group");
-  const [showZones, setShowZones] = useState(true);
-  const [showHeading, setShowHeading] = useState(false);
-  const [focus, setFocus] = useState<MapFocus | null>(null);
-  const [fit, setFit] = useState(0);
   // Another run has other ships: let the selected one go. The search and the filters stay.
   const [shownRun, setShownRun] = useState(replay);
   if (shownRun !== replay) {
@@ -64,15 +55,11 @@ export default function Now({ address }: { address: string }) {
   const paused = etas === "paused";
   const ships = useMemo(() => shipsOf(live.data ?? [], etaRows, etas), [live.data, etaRows, etas]);
   const visible = useMemo(() => shown(ships, filter), [ships, filter]);
-  const drawn = useMemo(() => visible.map((s) => s.v), [visible]);
   const etaByVessel = new Map((etaRows ?? []).map((f) => [f.mmsi, f]));
   const limits = useMemo(() => (visits.data ? portLimits(visits.data) : null), [visits.data]);
   const waitOf = (s: Ship) =>
     paused ? waitText(s.v.merchant, rows, null) : visits.loading ? null : waitText(s.v.merchant, rows, limits);
   const sel = rows.find((v) => v.mmsi === selected) ?? null;
-  const zoomTo = (mmsi: number) => setFocus({ mmsi, n: Date.now() });
-
-  const groups = [...new Set(rows.map((v) => v.group))].sort(byGroupOrder);
 
   const head = (
     <div className="page-head">
@@ -105,122 +92,77 @@ export default function Now({ address }: { address: string }) {
 
   return (
     <>
-      {head}
+      <div className="now-screen">
+        {head}
 
-      {replay && (
-        <div className="replay-label" role="status">
-          <strong>Replay of {dayClock(replay)}, not live.</strong>
-          <span>
-            {live.data && !rows.length
-              ? "No ships in this run: the live feed was silent then."
-              : "The map and the list show that run's ships and ETAs."}
-          </span>
-          <button type="button" className="btn" onClick={() => showRun(null)}>
-            Back to live
-          </button>
-        </div>
-      )}
+        {replay && (
+          <div className="replay-label" role="status">
+            <strong>Replay of {dayClock(replay)}, not live.</strong>
+            <span>
+              {live.data && !rows.length
+                ? "No ships in this run: the live feed was silent then."
+                : "The map and the list show that run's ships and ETAs."}
+            </span>
+            <button type="button" className="btn" onClick={() => showRun(null)}>
+              Back to live
+            </button>
+          </div>
+        )}
 
-      <FreshnessMessage
-        state={state}
-        earlier={list.data ? replayRuns(runs).length > 0 : null}
-        error={newest.error}
-        retry={newest.retry}
-      />
+        <FreshnessMessage
+          state={state}
+          earlier={list.data ? replayRuns(runs).length > 0 : null}
+          error={newest.error}
+          retry={newest.retry}
+        />
 
-      {live.error && !live.data ? (
-        <Failed title="The map and the list could not be loaded" error={live.error} retry={live.retry} />
-      ) : (
-        <div className="now-grid">
-          <ShipPanel
-            ships={ships}
-            shown={visible}
-            filter={filter}
-            onFilter={setFilter}
-            etas={etas}
-            fresh={state.kind}
-            waitOf={waitOf}
-            failed={failed === null ? null : { error: failed, retry: () => { live.retry(); forecast.retry(); } }}
-            selected={selected}
-            hovered={hovered}
-            onSelect={(mmsi) => {
-              setSelected(mmsi);
-              zoomTo(mmsi);
-            }}
-            onHover={setHovered}
-          />
-
-          <div className="map-wrap">
-            <HarbourMap
-              vessels={drawn}
-              colorBy={colorBy}
+        {live.error && !live.data ? (
+          <Failed title="The map and the list could not be loaded" error={live.error} retry={live.retry} />
+        ) : (
+          <div className="now-grid">
+            <ShipPanel
+              ships={ships}
+              shown={visible}
+              filter={filter}
+              onFilter={setFilter}
+              etas={etas}
+              fresh={state.kind}
+              waitOf={waitOf}
+              failed={failed === null ? null : { error: failed, retry: () => { live.retry(); forecast.retry(); } }}
               selected={selected}
               hovered={hovered}
-              showZones={showZones}
-              showHeading={showHeading}
-              focus={focus}
-              fitRequest={fit}
               onSelect={setSelected}
               onHover={setHovered}
             />
-            {live.loading && (
-              <div className="float" style={{ left: 12, top: 12, padding: 10 }}>
-                <Loading what="the vessels" />
-              </div>
-            )}
-            {sel && (
-              <SelectedCard
-                v={sel}
-                f={etaByVessel.get(sel.mmsi) ?? null}
-                paused={paused}
-                onClose={() => setSelected(null)}
-                onZoom={() => zoomTo(sel.mmsi)}
-                onOpen={() => openVessel(sel.mmsi)}
+
+            <div className="map-wrap">
+              <HarbourMap
+                ships={visible}
+                etas={etas}
+                run={replay}
+                all={live.data}
+                selected={selected}
+                hovered={hovered}
+                onSelect={setSelected}
+                onHover={setHovered}
               />
-            )}
-            <details className="float layers" open>
-              <summary>Map layers</summary>
-              <label className="check">
-                <input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} />
-                <span>Harbour zone (solid) and Nordby ferry zone (dashed)</span>
-              </label>
-              <label className="check">
-                <input type="checkbox" checked={showHeading} onChange={(e) => setShowHeading(e.target.checked)} />
-                <span>Next 10 minutes at current speed and course</span>
-              </label>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
-                <span>Colour by</span>
-                <span className="seg" role="group" aria-label="Colour by">
-                  <button type="button" aria-pressed={colorBy === "group"} onClick={() => setColorBy("group")}>
-                    Group
-                  </button>
-                  <button type="button" aria-pressed={colorBy === "state"} onClick={() => setColorBy("state")}>
-                    State
-                  </button>
-                </span>
-              </div>
-              <div className="legend">
-                {colorBy === "group"
-                  ? [...groups.map((g) => [g, groupColor(g), groupLabel(g)]), ["heading_in", AMBER, "Heading in (any group)"]].map(([k, c, l]) => (
-                      <span key={k}>
-                        <span className="dot" style={{ background: c }} aria-hidden="true" />
-                        {l}
-                      </span>
-                    ))
-                  : STATUSES.map((s) => (
-                      <span key={s}>
-                        <span className="dot" style={{ background: STATUS_COLOR[s] }} aria-hidden="true" />
-                        {STATUS_LABEL[s]}
-                      </span>
-                    ))}
-              </div>
-              <button type="button" className="btn" style={{ marginTop: 10 }} onClick={() => setFit(fit + 1)}>
-                Show the whole harbour
-              </button>
-            </details>
+              {sel && (
+                <SelectedCard
+                  v={sel}
+                  f={etaByVessel.get(sel.mmsi) ?? null}
+                  paused={paused}
+                  onClose={() => setSelected(null)}
+                  onOpen={() => openVessel(sel.mmsi)}
+                />
+              )}
+              <aside className="float weather" aria-label="Weather">
+                <strong>Weather is not in these ETAs.</strong>
+                <p>Live wind and wave readings are not connected yet.</p>
+              </aside>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       <div className="now-below">
         <section className="section" aria-labelledby="groups-h">
@@ -271,8 +213,8 @@ function FreshnessMessage({ state, earlier, error, retry }: {
   );
 }
 
-function SelectedCard({ v, f, paused, onClose, onZoom, onOpen }: {
-  v: LiveVessel; f: ForecastVessel | null; paused: boolean; onClose: () => void; onZoom: () => void; onOpen: () => void;
+function SelectedCard({ v, f, paused, onClose, onOpen }: {
+  v: LiveVessel; f: ForecastVessel | null; paused: boolean; onClose: () => void; onOpen: () => void;
 }) {
   const detail = useApi<VesselDetail>(`/vessels/${v.mmsi}`);
   const p = detail.data?.profile ?? null;
@@ -327,9 +269,6 @@ function SelectedCard({ v, f, paused, onClose, onZoom, onOpen }: {
         <dd>{dayClock(v.position_ts)}</dd>
       </dl>
       <div className="actions">
-        <button type="button" className="btn" onClick={onZoom}>
-          Zoom to vessel
-        </button>
         <button type="button" className="btn primary" onClick={onOpen}>
           Open vessel
         </button>

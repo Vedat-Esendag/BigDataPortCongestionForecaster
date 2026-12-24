@@ -26,8 +26,8 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function open(path, { width = 1440, now = FRESH, routes } = {}) {
-  const page = await browser.newPage({ viewport: { width, height: width < 768 ? 800 : 1000 } });
+async function open(path, { width = 1440, height = width < 768 ? 800 : 1000, now = FRESH, routes } = {}) {
+  const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(8_000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -39,7 +39,14 @@ async function open(path, { width = 1440, now = FRESH, routes } = {}) {
   page.on("requestfailed", (r) => pending.delete(r));
   if (routes) await routes(page);
   await page.goto(`${BASE}/?now=${now}#/${path}`);
+  await loaded(page);
   return { page, errors };
+}
+
+// Wait until no part of the page says that it is loading, so that a check never reads half a page
+async function loaded(page) {
+  await page.locator("main").filter({ hasText: /\S/ }).waitFor();
+  await page.getByText(/Loading/).first().waitFor({ state: "detached" });
 }
 
 // The requests each page is still waiting for
@@ -102,6 +109,33 @@ const expectedGauge = (...verdicts) => {
   return oneLine(`${title} ${action} ${note}`);
 };
 
+// ---- the map: its label says how many ships it draws
+
+const map = (page) => page.getByRole("region", { name: "Harbour map" });
+const pins = (page) => map(page).locator(".pin");
+const pin = (page, name) => pins(page).filter({ hasText: name });
+const pinTexts = async (page) => (await pins(page).allInnerTexts()).map(oneLine).filter(Boolean).sort();
+const mapSays = async (page) => {
+  const label = await map(page).locator("canvas").getAttribute("aria-label");
+  return label.includes("without ships") ? 0 : Number(label.match(/with (\d+) ships?\./)[1]);
+};
+// No text on the map covers another one or is cut off at the edge
+const textsReadable = async (page, what) => {
+  const box = await map(page).boundingBox();
+  const texts = await map(page).locator(".pin-text").evaluateAll((els) => els.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { text: el.textContent, x, y, width, height };
+  }));
+  const faults = texts.flatMap((a, i) => [
+    ...(lies(a, box) ? [] : [`${a.text} is cut off`]),
+    ...texts.slice(i + 1).filter((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height).map((b) => `${a.text} and ${b.text} overlap`),
+  ]);
+  assert.deepEqual(faults, [], what);
+};
+const weatherNote = (page) => page.getByRole("complementary", { name: "Weather" });
+const middle = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+const lies = (inner, outer) => inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1;
+
 // Ships of another run in the answers: `change` gets the rows of /live and /forecast
 const changed = (run, change) => async (page) => {
   const [ships, etas] = [await api(`/live?run=${run}`), await api(`/forecast?run=${run}`)];
@@ -161,7 +195,6 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: the filters and the search change the list, never the gauge", async () => {
     const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
-    await row(page, "FIRMUS").waitFor();
     const words = await gaugeWords(page);
     const left = async (label) => {
       await filterButton(page, label).click();
@@ -220,8 +253,6 @@ describe("Now", { concurrency: 4 }, () => {
     const LATE_CREW = "2026-12-15T15:00:00Z";
     const look = async (routes) => {
       const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes });
-      await gaugeBox(page).getByText(/late|unknown/i).first().waitFor();
-      await page.waitForFunction(() => !document.body.innerText.includes("Loading the ETAs"));
       const stroke = await gaugeBox(page).locator("path.arc").evaluateAll((arcs) => arcs.map((a) => getComputedStyle(a).stroke));
       const found = { words: await gaugeWords(page), colours: new Set(stroke).size, needle: await gaugeBox(page).locator(".needle").count(), late: (await filterButton(page, /Late$/).innerText()).split(/\s/)[0] };
       await gaugeBox(page).screenshot({ path: `${OUT}/gauge-${found.words.split(" ").slice(0, 2).join("-")}.png` });
@@ -327,6 +358,202 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: the map draws the ships the list shows, for every filter", async () => {
+    const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    const same = async (what, n) => {
+      assert.deepEqual([await rows(page).count(), await pins(page).count(), await mapSays(page)], [n, n, n], what);
+    };
+    await same("All", 57);
+    for (const [label, n] of [["3 Coming in", 3], ["1 Late", 1], ["1 Waiting", 1], ["0 Leaving", 0], ["53 In port", 53], ["57 All", 57]]) {
+      await filterButton(page, label).click();
+      await same(label, n);
+    }
+    await page.getByRole("button", { name: "Merchant only" }).click();
+    await same("Merchant only", 3);
+    await page.getByRole("button", { name: "Merchant only" }).click();
+    await page.getByLabel("Find a ship").fill("wind");
+    await same("wind", await rows(page).count());
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: names, times, arrows and dots on the map", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    assert.deepEqual(await pinTexts(page), ["BALDER R", "FIRMUS, 18:31", "MASTER, 18:17", "WINDSUPPLIER, 18:20"]);
+    const v = (await api(`/live?run=${REPLAY}`)).find((s) => s.name === "FIRMUS");
+    assert.match(await pin(page, "FIRMUS").locator("svg").getAttribute("style"), new RegExp(`rotate\\(${v.cog}deg\\)`));
+    assert.equal(await pins(page).locator("svg").count(), (await api(`/live?run=${REPLAY}`)).filter((s) => s.sog > 0.5).length);
+
+    // the ship under the mouse has its name too, in the list and on the map
+    await row(page, "WIND PEAK").hover();
+    await pin(page, "WIND PEAK").waitFor();
+    await page.mouse.move(5, 5);
+    await pin(page, "WIND PEAK").waitFor({ state: "detached" });
+    await pin(page, "FIRMUS").hover();
+    await page.locator(".ship-row.hover").filter({ hasText: "FIRMUS" }).waitFor();
+
+    // from close by the merchant ships in port have their name, until the map is reset
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await page.waitForTimeout(500);
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await pin(page, "ARK GERMANIA").waitFor();
+    assert.deepEqual((await pinTexts(page)).filter((t) => !t.includes(",") && t !== "BALDER R"), ["ARK GERMANIA", "CGAS MONARCH", "ROTRA VENTE"]);
+    // a ship at the very edge of the map, moved there by hand: its text turns inwards
+    await page.getByRole("button", { name: "Reset the map" }).click();
+    await page.waitForTimeout(600);
+    const [ship, box] = [middle(await pin(page, "WINDSUPPLIER").locator("svg").boundingBox()), await map(page).boundingBox()];
+    await page.mouse.move(box.x + 300, box.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 300 + (box.x + box.width - 40 - ship.x), box.y + 60, { steps: 5 });
+    await page.waitForTimeout(250); // let go of the map at rest, or it glides on
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    const text = await pin(page, "WINDSUPPLIER").locator(".pin-text").boundingBox();
+    assert.ok(lies(text, box), `the text of WINDSUPPLIER lies on the map: ${JSON.stringify([text, box])}`);
+    await page.getByRole("button", { name: "Reset the map" }).click();
+    await pin(page, "ARK GERMANIA").waitFor({ state: "detached" });
+    await page.close();
+  });
+
+  test("Now: every text on the map can be read, at every size of the window", async () => {
+    await Promise.all([[1440, 1000], [1280, 800], [1101, 800], [768, 1024], [375, 800]].map(async ([width, height]) => {
+      const { page } = await open("now", { width, height, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+      assert.equal((await pinTexts(page)).length, 4);
+      await textsReadable(page, `${width} by ${height}`);
+      await page.close();
+    }));
+  });
+
+  test("Now: the name of a selected ship does not go under its card", async () => {
+    const { page } = await open("now", { width: 1280, height: 800, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "ARK GERMANIA").click();
+    await loaded(page);
+    await page.waitForTimeout(1_000); // the ship lay behind the card, so the map moves
+    const [text, card] = [await pin(page, "ARK GERMANIA").locator(".pin-text").boundingBox(), await page.locator(".selected-card").boundingBox()];
+    assert.ok(text.x + text.width <= card.x || text.y >= card.y + card.height, JSON.stringify([text, card]));
+    await page.close();
+  });
+
+  test("Now: no times on the map while the ETAs are paused", async () => {
+    const { page } = await open("now", { now: "2026-12-15T18:20:00Z", routes: newestRun(REPLAY) });
+    assert.deepEqual(await pinTexts(page), ["BALDER R", "FIRMUS", "MASTER", "WINDSUPPLIER"]);
+    await page.close();
+  });
+
+  test("Now: the map fits the ships of a run, and moves for a selected ship only when that is out of view", async () => {
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await p.clock.install();
+        await newestRun(REPLAY)(p);
+      },
+    });
+    const place = async (name) => middle(await pin(page, name).locator("svg, .still").boundingBox());
+    // the map follows its animation frames, which stand still on the fake clock
+    const settled = async () => page.clock.runFor(1_500);
+    const allInView = async (what, n) => {
+      await loaded(page);
+      await settled();
+      const box = await map(page).boundingBox();
+      const boxes = await Promise.all((await pins(page).all()).map((p) => p.locator("svg, .still").boundingBox()));
+      assert.equal(boxes.length, n, what);
+      assert.ok(boxes.every((b) => lies(b, box)), `every ship lies on the map: ${what}`);
+    };
+    await allInView("first load", 57);
+
+    const before = await place("FIRMUS");
+    await row(page, "FIRMUS").click();
+    await settled();
+    assert.deepEqual(await place("FIRMUS"), before, "FIRMUS was in view, so the map stays");
+
+    for (let i = 0; i < 3; i += 1) {
+      await page.getByRole("button", { name: "Zoom in" }).click();
+      await settled();
+    }
+    await row(page, "BALDER R").click();
+    await settled();
+    assert.ok(lies({ ...(await place("BALDER R")), width: 0, height: 0 }, await map(page).boundingBox()), "the map moves to a ship out of view");
+
+    // new positions of the same run leave the map alone
+    const there = await place("BALDER R");
+    await page.clock.runFor(61_000);
+    assert.deepEqual(await place("BALDER R"), there);
+
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await page.getByText("Replay of Tue 15 Dec 18:00, not live.").waitFor();
+    await allInView("a picked run", (await api("/live?run=2026-12-15T17:00:00Z")).length);
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await settled();
+    await page.getByRole("button", { name: "Back to live" }).click();
+    await page.getByText("not live").waitFor({ state: "detached" });
+    await allInView("back to live", 57);
+    await page.close();
+  });
+
+  test("Now: without internet the ships are still on the map, and it says what is missing", async () => {
+    const { page, errors } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await newestRun(REPLAY)(p);
+        await p.route(/openfreemap\.org/, (r) => r.abort());
+      },
+    });
+    await page.getByText("The background of the map could not be loaded").waitFor();
+    assert.deepEqual([await pins(page).count(), await mapSays(page)], [57, 57]);
+    await pin(page, "FIRMUS, 18:31").waitFor();
+    assert.deepEqual(errors, []);
+    await page.screenshot({ path: `${OUT}/now-no-internet-1440.png` });
+    await page.close();
+  });
+
+  test("Now: the weather note says what the ETAs leave out, and blames nothing on the weather", async () => {
+    const { page } = await open("now");
+    assert.equal(oneLine(await weatherNote(page).innerText()), "Weather is not in these ETAs. Live wind and wave readings are not connected yet.");
+    await page.close();
+  });
+
+  test("Now: at 1280 by 800 everything is in view without scrolling the page", async () => {
+    const states = {
+      "ships coming in": { path: "now", now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY), ship: true },
+      replay: { path: `now?run=${REPLAY}`, now: EXAM, routes: silentFeed, ship: true },
+      "silent feed": { path: "now", now: EXAM, routes: silentFeed, ship: false },
+    };
+    await Promise.all(Object.entries(states).map(async ([name, { path, now, routes, ship }]) => {
+      const { page } = await open(path, { width: 1280, height: 800, now, routes });
+      await page.getByText(ship ? "5 h 31 late" : "Pick an earlier run above").waitFor();
+      const window = { x: 0, y: 0, width: 1280, height: 800 };
+      const parts = { filters: page.getByRole("group", { name: "Filter ships" }), gauge: gaugeBox(page), map: map(page), weather: weatherNote(page) };
+      if (ship) parts["first ship"] = rows(page).first();
+      for (const [part, locator] of Object.entries(parts)) {
+        const box = await locator.boundingBox();
+        assert.ok(lies(box, window), `${name}: the ${part} lies in the window: ${JSON.stringify(box)}`);
+      }
+      const [list, drawn] = [await panel(page).boundingBox(), await map(page).boundingBox()];
+      assert.ok(Math.abs(list.height - drawn.height) <= 4, `${name}: the panel and the map are equally high, ${list.height} and ${drawn.height}`);
+      if (ship) assert.ok(lies(await rows(page).first().boundingBox(), list), `${name}: the first ship lies in the panel`);
+      await page.screenshot({ path: `${OUT}/now-${name.replaceAll(" ", "-")}-1280x800.png` });
+      await page.close();
+    }));
+  });
+
+  test("Now: the panel and the map follow the height of the window, from 480 to 780 px", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    const at = async (height) => {
+      await page.setViewportSize({ width: 1440, height });
+      const { y, height: high } = await panel(page).boundingBox();
+      return { y, high, below: height - y - high };
+    };
+    assert.equal((await at(600)).high, 480);
+    const [low, high] = [await at(800), await at(860)];
+    assert.ok(Math.abs(high.high - low.high - 60) <= 1, "60 px more window is 60 px more map");
+    assert.ok(low.below >= 0 && low.below <= 24, `it ends at the window's edge, ${low.below} px above it`);
+    const tall = await at(1400);
+    assert.equal(tall.high, 780);
+    const next = await page.getByRole("heading", { name: "In port by group" }).boundingBox();
+    assert.ok(next.y - tall.y - tall.high < 80, "no hole under it in a tall window");
+    await page.close();
+  });
+
   test("Now: a button for each of the newest 15 runs with a ship coming in, then Latest", async () => {
     const { page } = await open("now");
     await runButton(page, "Latest, 0 coming in").waitFor();
@@ -398,7 +625,7 @@ describe("Now", { concurrency: 4 }, () => {
     const place = page.locator(".runs");
     await place.getByRole("button", { name: "Try again" }).waitFor();
     assert.equal(await place.getByRole("button").count(), 1, "no run buttons");
-    assert.ok(await page.locator(".ship-row").first().isVisible());
+    assert.equal(await rows(page).count(), 52);
     down = false;
     await place.getByRole("button", { name: "Try again" }).click();
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
@@ -494,6 +721,11 @@ describe("Now", { concurrency: 4 }, () => {
       });
       await page.getByText(/database is unavailable/).first().waitFor();
       assert.ok(await page.getByRole("button", { name: "Try again" }).first().isVisible());
+      if (path === "now") {
+        const message = await page.getByRole("alert").filter({ hasText: "The map and the list could not be loaded" }).boundingBox();
+        const next = await page.getByRole("heading", { name: "In port by group" }).boundingBox();
+        assert.ok(next.y - message.y - message.height < 80, "no hole where the panel and the map would be");
+      }
       await page.screenshot({ path: `${OUT}/${path}-api-down-1440.png`, fullPage: true });
       await page.close();
     }
@@ -631,6 +863,7 @@ describe("Now", { concurrency: 4 }, () => {
     });
     await page.getByText("The map can't start, because this browser has no WebGL. The list works without it.").waitFor();
     assert.equal(await page.locator("canvas").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Zoom in" }).count(), 0, "nothing to zoom");
     await page.locator(".ship-row").first().click();
     await page.getByRole("button", { name: "Open vessel" }).waitFor();
     assert.deepEqual(errors, []);
@@ -638,7 +871,7 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
-  test("Now: the keyboard reaches the list, the map, the layers and the panel, with a visible focus", async () => {
+  test("Now: the keyboard reaches the list, the map, its buttons and the panel, with a visible focus", async () => {
     const { page } = await open("now");
     await settle(page);
     const seen = new Set();
@@ -658,7 +891,7 @@ describe("Now", { concurrency: 4 }, () => {
       seen.add(info.label);
       if (!info.outline) noOutline.push(info.label);
     }
-    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a ship", "Merchant only", "52All", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.", "Zoom in", "Map layers", "Show the whole harbour"]) {
+    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a ship", "Merchant only", "52All", "Map of Esbjerg harbour with 52 ships. Every ship is also in the list.", "Zoom in", "Zoom out", "Reset the map"]) {
       assert.ok([...seen].some((s) => s.startsWith(want)), `Tab did not reach ${want}; reached: ${[...seen].slice(0, 12).join(" / ")}`);
     }
     assert.deepEqual(noOutline, [], "every focused element shows an outline");

@@ -191,30 +191,3 @@ export function arrivalsByHour(visits: Visit[], day: number): HourlyArrivals {
   const perHour = counts.map((c) => (days ? c / days : 0));
   return { weekday: day, days, perHour, perDay: perHour.reduce((a, b) => a + b, 0) };
 }
-
-// Where a vessel will be in `minutes` at its speed and course (a straight line), for the map's
-// heading line. Null when it is not moving or has no course.
-export function aheadPoint(
-  lat: number,
-  lon: number,
-  sogKn: number | null,
-  cogDeg: number | null,
-  minutes = 10,
-): [number, number] | null {
-  if (sogKn === null || cogDeg === null || sogKn < 0.5) return null;
-  const nm = (sogKn * minutes) / 60;
-  const rad = (cogDeg * Math.PI) / 180;
-  const dLat = (nm * Math.cos(rad)) / 60;
-  const dLon = (nm * Math.sin(rad)) / (60 * Math.cos((lat * Math.PI) / 180));
-  return [lon + dLon, lat + dLat];
-}
-
-// Padding for fitting the map to the vessels. The "Map layers" panel floats over the bottom right
-// of the map, so on wide screens the right side keeps clear of it, or the vessels there are fitted
-// under the panel. `panelWidth` is the open panel's width, or 0 when it is closed or hidden.
-export function fitPadding(panelWidth: number, mapWidth: number) {
-  const base = 40;
-  // Only when the map stays wide enough to show the harbour beside the panel.
-  const right = panelWidth > 0 && mapWidth - panelWidth >= 480 ? panelWidth + 24 : base;
-  return { top: base, bottom: base, left: base, right };
-}

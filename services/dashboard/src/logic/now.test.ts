@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { LiveVessel, RunInfo, Visit } from "../api.ts";
 import { RUN_BUTTONS, RUNS_LOADED, STALE_MIN } from "../settings.ts";
 import {
-  addressOf, aheadPoint, arrivalsByHour, comingIn, fitPadding, freshness, freshnessText, headText, lastPosition,
+  addressOf, arrivalsByHour, comingIn, freshness, freshnessText, headText, lastPosition,
   portLimits, replayRuns, runInAddress, waitText, withRun,
 } from "./now.ts";
 
@@ -160,13 +160,6 @@ test("arrivals by hour average over every such weekday, known arrivals only", ()
   assert.equal(a.perDay, 1);
 });
 
-test("the heading line of a moving vessel", () => {
-  const [lon, lat] = aheadPoint(55.45, 8.3, 6, 90, 10) as [number, number];
-  assert.ok(Math.abs(lat - 55.45) < 1e-9 && lon > 8.3);
-  assert.equal(aheadPoint(55.45, 8.3, 0.2, 90), null);
-  assert.equal(aheadPoint(55.45, 8.3, 6, null), null);
-});
-
 // Runs every 15 minutes, newest first, with these many ships coming in
 const runsWith = (...coming: number[]) => coming.map((n, i) => run(after(-15 * i), n));
 const times = (runs: RunInfo[]) => runs.map((r) => (T(r.scored_at) - T(after(0))) / 60_000);
@@ -195,15 +188,6 @@ test("the count on Latest, and none when the newest run saw no ships", () => {
   assert.equal(comingIn({ ...run(after(0)), data_until: after(-31) }), null);
   assert.equal(comingIn({ ...run(after(0)), data_until: null }), null);
   assert.equal(comingIn(null), null, "not loaded");
-});
-
-test("the map fit keeps clear of the open layers panel on a wide map", () => {
-  assert.deepEqual(fitPadding(250, 1000), { top: 40, bottom: 40, left: 40, right: 274 });
-});
-
-test("the map fit uses even padding when the panel is closed, hidden or the map is narrow", () => {
-  assert.equal(fitPadding(0, 1000).right, 40);
-  assert.equal(fitPadding(250, 600).right, 40);
 });
 
 // A visit from one hour to another on 1 Dec, merchant unless said otherwise; no end means still open
