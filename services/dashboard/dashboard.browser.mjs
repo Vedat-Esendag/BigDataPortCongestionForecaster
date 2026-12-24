@@ -26,7 +26,7 @@ after(async () => browser?.close());
 
 async function open(path, { width = 1440, now = FRESH, routes } = {}) {
   const page = await browser.newPage({ viewport: { width, height: width < 768 ? 800 : 1000 } });
-  page.setDefaultTimeout(15_000);
+  page.setDefaultTimeout(8_000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const pending = new Set();
@@ -142,6 +142,50 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: a broken answer leaves the menu working", async () => {
+    const { page } = await open("now", {
+      routes: (p) => p.route(/\/api\/live/, (r) => r.fulfill({ json: { detail: "not a list of ships" } })),
+    });
+    await page.getByText("This page could not be shown.").waitFor();
+    assert.ok(await page.getByRole("button", { name: "Reload" }).isVisible());
+    await page.screenshot({ path: `${OUT}/now-broken-1440.png` });
+    await page.getByRole("link", { name: "History" }).click();
+    await page.getByRole("heading", { level: 1, name: "Arrivals" }).waitFor();
+    assert.equal(await page.getByText("This page could not be shown.").count(), 0);
+    await page.close();
+  });
+
+  test("Now: a vessel that can't be drawn leaves the page and the menu working", async () => {
+    const { page } = await open("now", {
+      routes: (p) => p.route(/\/api\/vessels\/\d+\/stays/, (r) => r.fulfill({ json: { detail: "not a list of visits" } })),
+    });
+    await page.locator(".vessel-row").first().click();
+    await page.getByRole("button", { name: "Open vessel" }).click();
+    await page.getByRole("dialog").getByText("This vessel could not be shown.").waitFor();
+    await page.getByRole("button", { name: "Close vessel details" }).click();
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    assert.ok(await page.locator(".vessel-row").first().isVisible());
+    await page.close();
+  });
+
+  test("Now: without WebGL the list works and a message stands in place of the map", async () => {
+    const { page, errors } = await open("now", {
+      routes: (p) => p.addInitScript(() => {
+        const get = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+          return /webgl/.test(type) ? null : get.call(this, type, ...rest);
+        };
+      }),
+    });
+    await page.getByText("The map can't start, because this browser has no WebGL. The list works without it.").waitFor();
+    assert.equal(await page.locator("canvas").count(), 0);
+    await page.locator(".vessel-row").first().click();
+    await page.getByRole("button", { name: "Open vessel" }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.screenshot({ path: `${OUT}/now-no-webgl-1440.png` });
+    await page.close();
+  });
+
   test("Now: the keyboard reaches the list, the map, the layers and the panel, with a visible focus", async () => {
     const { page } = await open("now");
     await settle(page);
@@ -205,6 +249,8 @@ test("History: a day opens who was in port; the vessel panel opens from it", asy
   await row.waitFor();
   await row.click();
   await page.getByRole("dialog").waitFor();
+  await page.getByRole("dialog").getByText(/^Visit \d+ of \d+$/).waitFor();
+  assert.equal(await page.getByText("Track not available").count(), 0, "no line about a job that is not built");
   await settle(page);
   await page.screenshot({ path: `${OUT}/history-day-panel-1440.png`, fullPage: false });
   assert.deepEqual(errors, []);

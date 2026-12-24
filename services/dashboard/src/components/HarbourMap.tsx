@@ -102,22 +102,11 @@ function layersPanelWidth(): number {
   return panel.offsetWidth;
 }
 
-export function HarbourMap(props: Props) {
-  const { vessels, colorBy, selected, hovered, showZones, showHeading, focus, fitRequest, onSelect, onHover } = props;
-  const box = useRef<HTMLDivElement>(null);
-  const map = useRef<maplibregl.Map | null>(null);
-  const [ready, setReady] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [tip, setTip] = useState<{ x: number; y: number; v: LiveVessel } | null>(null);
-  const latest = useRef({ vessels, onSelect, onHover });
-  latest.current = { vessels, onSelect, onHover };
-  const fitted = useRef(false);
-
-  // Create the map once
-  useEffect(() => {
-    if (!box.current) return;
-    const m = new maplibregl.Map({
-      container: box.current,
+// The map, or null when the browser has no WebGL: MapLibre then throws from its constructor.
+function startMap(container: HTMLElement): maplibregl.Map | null {
+  try {
+    return new maplibregl.Map({
+      container,
       style: STYLE_URL,
       bounds: harbourBounds([]),
       fitBoundsOptions: { padding: 40 },
@@ -128,6 +117,32 @@ export function HarbourMap(props: Props) {
       // fingers on a phone) moves the map. The + and - buttons and the keyboard still zoom.
       cooperativeGestures: true,
     });
+  } catch (error) {
+    if (error instanceof maplibregl.GPUInitializationError) return null;
+    throw error;
+  }
+}
+
+export function HarbourMap(props: Props) {
+  const { vessels, colorBy, selected, hovered, showZones, showHeading, focus, fitRequest, onSelect, onHover } = props;
+  const box = useRef<HTMLDivElement>(null);
+  const map = useRef<maplibregl.Map | null>(null);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [noWebGL, setNoWebGL] = useState(false);
+  const [tip, setTip] = useState<{ x: number; y: number; v: LiveVessel } | null>(null);
+  const latest = useRef({ vessels, onSelect, onHover });
+  latest.current = { vessels, onSelect, onHover };
+  const fitted = useRef(false);
+
+  // Create the map once
+  useEffect(() => {
+    if (!box.current) return;
+    const m = startMap(box.current);
+    if (!m) {
+      setNoWebGL(true);
+      return;
+    }
     m.touchZoomRotate.disableRotation();
     // The canvas is what takes keyboard focus (arrow keys pan, + and - zoom): name it
     m.getCanvas().setAttribute("aria-label", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.");
@@ -301,6 +316,13 @@ export function HarbourMap(props: Props) {
     });
   }, [fitRequest]);
 
+  if (noWebGL) {
+    return (
+      <p className="map-missing" role="status">
+        The map can't start, because this browser has no WebGL. The list works without it.
+      </p>
+    );
+  }
   return (
     <>
       <div

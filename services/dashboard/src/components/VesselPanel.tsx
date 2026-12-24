@@ -260,9 +260,6 @@ function VisitStrip({ visits }: { visits: Visit[] }) {
           <dt>AIS messages</dt>
           <dd>{v.messages.toLocaleString("en-GB")}</dd>
         </dl>
-        <p className="small" style={{ marginTop: 8 }}>
-          Track not available yet: the visit tracks need a job that is not built.
-        </p>
       </div>
     </>
   );

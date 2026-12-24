@@ -512,6 +512,16 @@ main {
   inset: 0;
 }
 
+.map-missing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--soft);
+}
+
 .float {
   position: absolute;
   background: rgba(255, 255, 255, 0.97);
