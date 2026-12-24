@@ -1,10 +1,8 @@
 // The rules of the Now page, as pure functions (now.test.ts).
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
+import { STALE_MIN } from "../settings.ts";
 import { dateKey, hour, weekday } from "../time.ts";
-
-// The feed or the ETA job counts as stale when its newest time is older than this.
-export const STALE_MIN = 30;
 
 export interface Freshness {
   newestPosition: string | null;

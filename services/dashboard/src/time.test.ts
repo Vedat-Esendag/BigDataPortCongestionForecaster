@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ago, clock, dateKey, day, dayClock, duration, hour, plural, weekday } from "./time.ts";
+import { ago, clock, dateKey, day, dayClock, duration, hour, plural, shortDuration, weekday } from "./time.ts";
 
 test("times are Danish: UTC+1 in winter, UTC+2 in summer", () => {
   assert.equal(clock("2026-12-15T23:13:06Z"), "00:13");
@@ -26,4 +26,8 @@ test("counts say 1 vessel, not 1 vessels", () => {
   assert.equal(plural(0, "visit"), "0 visits");
   assert.equal(plural(12, "vessel"), "12 vessels");
   assert.equal(plural(1500, "visit"), "1,500 visits");
+});
+
+test("a gap in hours and minutes, short", () => {
+  assert.deepEqual([9, 60, 61, 127, 331].map(shortDuration), ["9 min", "1 h", "1 h 01", "2 h 07", "5 h 31"]);
 });
