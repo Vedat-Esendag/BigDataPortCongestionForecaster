@@ -121,7 +121,7 @@ export function ShipPanel({ ships, shown, filter, onFilter, etas, fresh, waitOf,
                   <span aria-hidden="true">Provided ETA</span>
                   <span aria-hidden="true">Predicted ETA</span>
                 </div>
-                {incoming.some((s) => s.f?.eta) && (
+                {incoming.length > 0 && (
                   <p className="eta-note">
                     The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.
                   </p>

@@ -826,7 +826,8 @@ main {
 
 /* ETAs of an old run or from old positions: shown, but clearly not current */
 .ship-row .paused .time {
-  color: #6b7782;
+  /* as pale as can be read on a selected row */
+  color: #5d6873;
 }
 
 .ship-row .wait {
@@ -1753,7 +1754,7 @@ tr.clickable:hover {
 }
 
 /* The credits of the map stay in one line under the zoom buttons */
-.maplibregl-ctrl-bottom-left > .maplibregl-ctrl-attrib {
+.maplibregl-ctrl-bottom-left > .maplibregl-ctrl.maplibregl-ctrl-attrib {
   margin: 0;
   padding: 1px 8px;
   background: rgba(255, 255, 255, 0.92);
