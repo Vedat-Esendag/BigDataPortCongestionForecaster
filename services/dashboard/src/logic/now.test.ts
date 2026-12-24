@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
 import {
-  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, leadText, listOrder, matchesFilter, replayRuns,
+  aheadPoint, arrivalsByHour, etaView, fitPadding, freshness, leadText, listOrder, matchesFilter, portLimits,
+  replayRuns, waitText,
 } from "./now.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -110,4 +111,56 @@ test("the map fit keeps clear of the open layers panel on a wide map", () => {
 test("the map fit uses even padding when the panel is closed, hidden or the map is narrow", () => {
   assert.equal(fitPadding(0, 1000).right, 40);
   assert.equal(fitPadding(250, 600).right, 40);
+});
+
+// A visit from one hour to another on 1 Dec, merchant unless said otherwise; no end means still open
+const stay = (from: number, to: number | null, merchant = true): Visit => ({
+  ...visit(new Date(Date.UTC(2026, 11, 1, from)).toISOString()), merchant,
+  departure: to === null ? null : new Date(Date.UTC(2026, 11, 1, to)).toISOString(),
+});
+
+test("the port limit is the most ships in port at one moment, merchant ships apart", () => {
+  // 8 to 12, 9 to 11 and 10 to 14 overlap from 10 to 11: three ships, two of them merchant
+  assert.deepEqual(portLimits([stay(10, 14, false), stay(8, 12), stay(9, 11), stay(13, 15)]), { merchant: 2, all: 3 });
+});
+
+test("a ship that leaves when another arrives is not in port with it", () => {
+  assert.deepEqual(portLimits([stay(8, 10), stay(10, 12)]), { merchant: 1, all: 1 });
+  assert.deepEqual(portLimits([stay(10, 12), stay(8, 10)]), { merchant: 1, all: 1 });
+});
+
+test("only visits with a departure count for the port limit", () => {
+  assert.deepEqual(portLimits([stay(8, 12), stay(9, null), stay(9, null, false)]), { merchant: 1, all: 1 });
+  assert.deepEqual(portLimits([stay(9, null)]), { merchant: null, all: null });
+  assert.deepEqual(portLimits([stay(8, 12, false)]), { merchant: null, all: 1 }, "no merchant ship ever left");
+});
+
+const parked = (n: number, merchant: boolean) =>
+  Array.from({ length: n }, (_, i) => live({ mmsi: 100 + i + (merchant ? 0 : 500), merchant }));
+const limits = { merchant: 4, all: 9 };
+
+test("a merchant ship is compared with the merchant ships in port", () => {
+  const text = (n: number) => waitText(true, [...parked(n, true), ...parked(2, false)], limits);
+  assert.deepEqual(text(3), { answer: "No wait expected.", why: "3 merchant ships in port, the most seen before is 4." });
+  assert.deepEqual(text(4), { answer: "May have to wait.", why: "4 merchant ships in port, the most seen before is 4." });
+  assert.equal(text(5).answer, "May have to wait.");
+  assert.equal(text(1).why, "1 merchant ship in port, the most seen before is 4.");
+});
+
+test("every other ship is compared with all ships in port", () => {
+  const text = (n: number) => waitText(false, [...parked(2, true), ...parked(n - 2, false)], limits);
+  assert.deepEqual(text(8), { answer: "No wait expected.", why: "8 ships in port, the most seen before is 9." });
+  assert.deepEqual(text(9), { answer: "May have to wait.", why: "9 ships in port, the most seen before is 9." });
+  assert.equal(text(10).answer, "May have to wait.");
+});
+
+test("only ships in port fill the port", () => {
+  const rows = [...parked(3, true), live({ mmsi: 1, status: "heading_in" }), live({ mmsi: 2, status: "waiting_off_port" })];
+  assert.equal(waitText(true, rows, limits).answer, "No wait expected.");
+});
+
+test("without a limit the wait is unknown", () => {
+  assert.deepEqual(waitText(true, parked(3, true), null), { answer: "Wait unknown", why: "" });
+  assert.deepEqual(waitText(true, parked(3, true), { merchant: null, all: 9 }), { answer: "Wait unknown", why: "" });
+  assert.equal(waitText(false, parked(3, true), { merchant: null, all: 9 }).answer, "No wait expected.");
 });

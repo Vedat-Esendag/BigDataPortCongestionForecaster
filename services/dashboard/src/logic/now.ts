@@ -2,7 +2,7 @@
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status, Visit } from "../api.ts";
 import { STALE_MIN } from "../settings.ts";
-import { dateKey, hour, weekday } from "../time.ts";
+import { dateKey, hour, plural, weekday } from "../time.ts";
 
 export interface Freshness {
   newestPosition: string | null;
@@ -106,6 +106,53 @@ export function countBy<T>(rows: T[], key: (r: T) => string): Record<string, num
   const out: Record<string, number> = {};
   for (const r of rows) out[key(r)] = (out[key(r)] ?? 0) + 1;
   return out;
+}
+
+// ---- may a ship coming in have to wait?
+
+// The most ships seen in port at one moment, null when no visit has ended.
+export interface PortLimits {
+  merchant: number | null;
+  all: number | null;
+}
+
+// Only visits with a departure count: without one, nobody knows how long the ship was there.
+function mostAtOnce(visits: Visit[]): number | null {
+  const moves = visits
+    .filter((v) => v.departure)
+    .flatMap((v) => [{ at: Date.parse(v.arrival), step: 1 }, { at: Date.parse(v.departure!), step: -1 }])
+    // In the same minute the ship that leaves goes first, so it makes room for the one arriving
+    .sort((a, b) => a.at - b.at || a.step - b.step);
+  if (!moves.length) return null;
+  let inPort = 0;
+  let most = 0;
+  for (const { step } of moves) {
+    inPort += step;
+    most = Math.max(most, inPort);
+  }
+  return most;
+}
+
+export function portLimits(visits: Visit[]): PortLimits {
+  return { merchant: mostAtOnce(visits.filter((v) => v.merchant)), all: mostAtOnce(visits) };
+}
+
+export interface Wait {
+  answer: "No wait expected." | "May have to wait." | "Wait unknown";
+  // The two numbers behind the answer, empty when it is unknown
+  why: string;
+}
+
+// A merchant ship is compared with the merchant ships in port, every other ship with all of them.
+// `ships`: every ship of the run, whatever the page's filters show.
+export function waitText(merchant: boolean, ships: LiveVessel[], limits: PortLimits | null): Wait {
+  const most = limits && (merchant ? limits.merchant : limits.all);
+  if (most === null) return { answer: "Wait unknown", why: "" };
+  const inPort = ships.filter((v) => v.status === "in_port" && (v.merchant || !merchant)).length;
+  return {
+    answer: inPort < most ? "No wait expected." : "May have to wait.",
+    why: `${plural(inPort, merchant ? "merchant ship" : "ship")} in port, the most seen before is ${most}.`,
+  };
 }
 
 export interface HourlyArrivals {
