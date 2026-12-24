@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 
 // One GET of the API, shared by every component that asks for the same path: the answer is kept
 // for `maxAgeMs`, so moving between pages does not load /visits again. A path asked for with
-// `pollMs` is fetched again on that beat while a component shows it.
+// `pollMs` is fetched again on that beat while a component shows it. An answer that was already older
+// than one beat when a component came to ask for it is not shown: it is from an earlier visit.
 //
 // state: loading (nothing yet), ok, or error (with what failed). After an error the last good
 // answer stays visible, marked as failed, so a short outage does not blank the page.
@@ -88,6 +89,8 @@ export function useApi<T>(
   { pollMs, maxAgeMs = 5 * 60_000 }: { pollMs?: number; maxAgeMs?: number } = {},
 ): ApiState<T> {
   const [, setTick] = useState(0);
+  const [asked, setAsked] = useState(() => ({ path, at: Date.now() }));
+  if (asked.path !== path) setAsked({ path, at: Date.now() });
   const retry = useCallback(() => {
     if (path) void load(path);
   }, [path]);
@@ -108,12 +111,14 @@ export function useApi<T>(
 
   if (!path) return { data: null, error: null, status: null, loading: false, receivedAt: null, retry };
   const e = entry(path);
+  const leftover = pollMs !== undefined && e.receivedAt !== null && asked.at - e.receivedAt > pollMs;
+  const data = leftover ? null : (e.data as T | null);
   return {
-    data: e.data as T | null,
+    data,
     error: e.error,
     status: e.status,
-    loading: e.data === null && e.error === null,
-    receivedAt: e.receivedAt,
+    loading: data === null && e.error === null,
+    receivedAt: leftover ? null : e.receivedAt,
     retry,
   };
 }

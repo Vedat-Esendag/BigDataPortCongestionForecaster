@@ -76,6 +76,16 @@ const newestRun = (run) => async (page) => {
   await page.route(/\/api\/forecast\/runs\?/, runList(runs));
 };
 
+// The live page while time goes on: `moment.run` is the newest run, `moment.down` the paths that fail
+const down = (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } });
+const movingRun = (moment) => async (page) => {
+  const stored = await api("/forecast/runs?limit=2000");
+  for (const path of ["/live", "/forecast"]) {
+    await page.route(new RegExp(`/api${path}$`), (r) => (moment.down?.includes(path) ? down(r) : r.continue({ url: `${r.request().url()}?run=${moment.run}` })));
+  }
+  await page.route(/\/api\/forecast\/runs\?/, (r) => runList(stored.filter((s) => s.scored_at <= moment.run))(r));
+};
+
 // The exam days: the feed has been silent since the last saved run, and the ETA job finds no
 // position any more, so its newest run has no `data_until`
 const EXAM = "2027-01-13T09:05:00Z";
@@ -285,7 +295,6 @@ describe("Now", { concurrency: 4 }, () => {
   });
 
   test("Now: paused ETAs are never called late or early, whatever paused them", async () => {
-    const down = (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } });
     const states = {
       "the ETA job stopped": { now: "2026-12-15T18:20:00Z", routes: newestRun(REPLAY), ship: "FIRMUS" },
       "old positions": { now: "2026-12-15T13:42:00Z", routes: newestRun("2026-12-15T13:15:00Z"), ship: "ROTRA VENTE" },
@@ -332,6 +341,108 @@ describe("Now", { concurrency: 4 }, () => {
     await failed.getByRole("button", { name: "Try again" }).click();
     await row(page, "FIRMUS").getByText("5 h 31 late").waitFor();
     assert.equal(await failed.count(), 0);
+    await page.close();
+  });
+
+  test("Now: the newest ships can't be loaded: the page says which run it shows, and does not blame the feed", async () => {
+    await Promise.all([["/live"], ["/live", "/forecast"]].map(async (paths) => {
+      const moment = { run: "2026-12-15T17:00:00Z" };
+      const { page } = await open("now", {
+        now: "2026-12-15T17:20:00Z",
+        routes: async (p) => {
+          await p.clock.install();
+          await movingRun(moment)(p);
+        },
+      });
+      await row(page, "FIRMUS").getByText("5 h 11 late").waitFor();
+      Object.assign(moment, { run: REPLAY, down: paths });
+      await page.clock.fastForward(61_000);
+      const message = page.getByRole("alert").filter({ hasText: "The newest ships could not be loaded." });
+      await message.waitFor();
+      assert.equal(oneLine(await message.innerText()), "The newest ships could not be loaded. The list and the map show the 18:00 run, and its ETAs are paused. The API answered /live, but its database is unavailable. Try again");
+      assert.equal(await page.getByRole("alert").count(), 1, `one message for ${paths}`);
+      assert.match(await rowText(page, "FIRMUS"), /Wait unknown$/);
+      assert.match(await gaugeWords(page), /^Late ships unknown/);
+      assert.match(await filterCounts(page), /, – Late,/);
+      moment.down = [];
+      await message.getByRole("button", { name: "Try again" }).click();
+      await row(page, "FIRMUS").getByText("5 h 31 late").waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0);
+      await page.close();
+    }));
+  });
+
+  test("Now: while the data is old nobody knows the wait, also when the ETAs can't be loaded", async () => {
+    const { page } = await open("now", {
+      now: "2026-12-15T18:20:00Z",
+      routes: async (p) => {
+        await newestRun(REPLAY)(p);
+        await p.route(/\/api\/forecast$/, down);
+      },
+    });
+    await page.getByRole("alert").filter({ hasText: "The last ETA run was at Tue 15 Dec 18:15" }).waitFor();
+    assert.match(await rowText(page, "FIRMUS"), /Provided ETA – Predicted ETA – Wait unknown$/);
+    await page.close();
+  });
+
+  test("Now: after the computer slept, the page loads the runs it missed", async () => {
+    // a night: the last ships at 01:15, then a silent feed
+    const moment = { run: REPLAY };
+    const stored = await api("/forecast/runs?limit=2000");
+    const asked = [];
+    const { page } = await open("now", {
+      now: "",
+      routes: async (p) => {
+        await p.clock.install({ time: "2026-12-15T17:20:00Z" });
+        await movingRun(moment)(p);
+        p.on("request", (r) => asked.push(new URL(r.url()).search));
+      },
+    });
+    await runButton(page, "Latest, 3 coming in").waitFor();
+    await page.route(/\/api\/(live|forecast)$/, answer([]));
+    await page.route(/\/api\/forecast\/runs\?/, runList([{ ...stored[0], scored_at: "2026-12-16T03:00:00Z", data_until: null, ships: 0, heading_in: 0, waiting_off_port: 0, leaving: 0 }, ...stored]));
+    await page.clock.fastForward("09:45:00");
+    await runButton(page, "Tue 15 Dec 23:45, 1 coming in").waitFor();
+    const message = page.getByRole("alert");
+    await message.waitFor();
+    assert.match(await message.innerText(), /^No new positions since Wed 16 Dec 01:14 \(2 h 50 min ago\)\./);
+    assert.equal(asked.filter((q) => q === "?limit=2000").length, 2, "once at the start and once after the hole");
+    await page.close();
+  });
+
+  test("Now: Back to live after a while: nothing old as if it were new, and the map fits the new ships", async () => {
+    const moment = { run: "2026-12-15T17:00:00Z" };
+    const { page } = await open("now", {
+      now: "",
+      routes: async (p) => {
+        await p.clock.install({ time: "2026-12-15T17:05:00Z" });
+        await movingRun(moment)(p);
+      },
+    });
+    await row(page, "FIRMUS").waitFor();
+    await runButton(page, "Tue 15 Dec 17:45, 1 coming in").click();
+    await page.getByText("Replay of Tue 15 Dec 17:45, not live.").waitFor();
+    // an hour later there are other ships, one of them far out, and /live is slow
+    moment.run = "2026-12-15T18:00:00Z";
+    const ships = await api("/live?run=2026-12-15T18:00:00Z");
+    ships.push({ ...ships[0], mmsi: 999, name: "FAR OUT", status: "heading_in", lat: 55.3, lon: 7.7 });
+    let release;
+    const slow = new Promise((done) => (release = done));
+    await page.route(/\/api\/live$/, async (r) => {
+      await slow;
+      await r.fulfill({ json: ships });
+    });
+    await page.clock.fastForward("01:00:00");
+    await runButton(page, "Latest, 0 coming in").waitFor();
+    await page.getByRole("button", { name: "Back to live" }).click();
+    await page.getByText("not live").waitFor({ state: "detached" });
+    await panel(page).getByText("Loading the ships").waitFor();
+    assert.deepEqual([await rows(page).count(), await pins(page).count(), await page.getByRole("alert").count()], [0, 0, 0], "no ships and no alarm from before");
+    release();
+    await row(page, "FAR OUT").waitFor();
+    await page.clock.runFor(1_500);
+    const box = await map(page).boundingBox();
+    assert.ok(lies(await pin(page, "FAR OUT").locator("svg, .still").boundingBox(), box), "the map fits the new ships");
     await page.close();
   });
 

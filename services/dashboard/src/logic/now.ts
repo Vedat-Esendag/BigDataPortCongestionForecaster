@@ -34,7 +34,9 @@ export type Freshness =
   // The ETA job stopped: since its last run
   | { kind: "run_stopped"; since: string }
   // The run is fresh, but its newest position is not. A few minutes in every feed outage
-  | { kind: "old_positions"; since: string };
+  | { kind: "old_positions"; since: string }
+  // The ships of the newest run could not be loaded: the run the page shows, null when it has no ships
+  | { kind: "ships_unknown"; run: string | null };
 
 const newestOf = (times: (string | null)[]): string | null =>
   times.reduce((m, t) => (t !== null && (m === null || Date.parse(t) > Date.parse(m)) ? t : m), null);
@@ -42,23 +44,32 @@ const newestOf = (times: (string | null)[]): string | null =>
 // The last position any of these runs saw. The newest runs of a long outage have none.
 export const lastPosition = (runs: RunInfo[]) => newestOf(runs.map((r) => r.data_until));
 
-// `ships` and `newest` are the last answers for the newest run, null before they are in. The first
-// problem that fits is the one the page shows.
+// Are these the ships of an earlier run than the newest one? An empty answer names no run, but the
+// newest run says whether it saw ships.
+const behind = (ships: LiveVessel[], run: RunInfo) =>
+  ships.length ? Date.parse(ships[0].scored_at) < Date.parse(run.scored_at) : comingIn(run) !== null;
+
+// `live` and `newest` are the last answers for the newest run, null before they are in, and the error
+// of the last request. The first problem that fits is the one the page shows.
 export function freshness(
-  ships: LiveVessel[] | null,
+  live: { data: LiveVessel[] | null; error: string | null },
   newest: { data: RunInfo[] | null; error: string | null },
   lastSeen: string | null,
   now: number,
 ): Freshness {
   const old = (time: string | null) => time === null || now - Date.parse(time) > STALE_MIN * 60_000;
+  const ships = live.data;
   const run = newest.data?.[0] ?? null;
   if (newest.data && !run) return { kind: "no_runs" };
+  if (live.error && run && ships && behind(ships, run)) return { kind: "ships_unknown", run: ships[0]?.scored_at ?? null };
   if (ships && !ships.length && old(lastSeen) && (run || lastSeen)) return { kind: "silent", since: lastSeen };
   if (newest.error && (!run || old(run.scored_at))) return { kind: "run_unknown" };
   if (!run || !ships) return { kind: "loading" };
   if (old(run.scored_at)) return { kind: "run_stopped", since: run.scored_at };
   const position = newestOf(ships.map((v) => v.position_ts));
-  return position && old(position) ? { kind: "old_positions", since: position } : { kind: "current" };
+  if (!position || !old(position)) return { kind: "current" };
+  // Old positions of an earlier run say nothing about the feed: the newest ships are on their way
+  return behind(ships, run) ? { kind: "loading" } : { kind: "old_positions", since: position };
 }
 
 // The state in words, a sentence each; null when there is nothing to say. `earlier`: is there a
@@ -81,6 +92,11 @@ export function freshnessText(state: Freshness, now: number, earlier: boolean | 
       return [`The last ETA run was at ${at(state.since)}`, "The ETAs are paused until a new run comes in."];
     case "old_positions":
       return [`No new positions since ${at(state.since)}`, "The ETAs are paused until new positions come in."];
+    case "ships_unknown":
+      return [
+        "The newest ships could not be loaded.",
+        state.run ? `The list and the map show the ${clock(state.run)} run, and its ETAs are paused.` : "The list and the map are empty.",
+      ];
     default:
       return null;
   }
@@ -90,6 +106,16 @@ export function freshnessText(state: Freshness, now: number, earlier: boolean | 
 export function withRun(runs: RunInfo[], run: RunInfo): RunInfo[] {
   if (runs.some((r) => r.scored_at === run.scored_at)) return runs;
   return [...runs, run].sort((a, b) => b.scored_at.localeCompare(a.scored_at));
+}
+
+// The ETA job runs every 15 minutes
+const RUN_MIN = 15;
+
+// Did the page miss runs, because the computer slept? `loaded` is the list of runs as the API gave it,
+// `runs` that list with the ones that joined it since, both newest first.
+export function missedRuns(runs: RunInfo[], loaded: RunInfo[] | null): boolean {
+  const since = loaded?.length ? runs.filter((r) => r.scored_at >= loaded[0].scored_at) : [];
+  return since.some((r, i) => i > 0 && minutesBetween(r.scored_at, since[i - 1].scored_at) > RUN_MIN);
 }
 
 // The earlier runs with a ship coming in, oldest first: the ones with a button. `runs`: newest

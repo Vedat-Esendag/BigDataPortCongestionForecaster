@@ -165,5 +165,6 @@ export function emptyText(ships: Ship[], f: LiveFilter, lateKnown: boolean): str
 // In place of the whole list, and as the reason beside the gauge, when the run has no ships.
 export function noShipsText(fresh: Freshness["kind"]): string {
   if (fresh === "silent") return "No positions: the live feed is silent.";
+  if (fresh === "ships_unknown") return "No positions: the newest ships could not be loaded.";
   return fresh === "no_runs" ? "No positions: no ETA run is stored yet." : "No ships in this run.";
 }

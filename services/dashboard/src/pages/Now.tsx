@@ -8,8 +8,8 @@ import { ShipPanel } from "../components/ShipPanel.tsx";
 import { Failed, Loading } from "../components/State.tsx";
 import { AMBER, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_LABEL } from "../groups.ts";
 import {
-  addressOf, arrivalsByHour, countBy, freshness, freshnessText, headText, lastPosition, portLimits, replayRuns,
-  runInAddress, waitText, withRun, type Freshness,
+  addressOf, arrivalsByHour, countBy, freshness, freshnessText, headText, lastPosition, missedRuns, portLimits,
+  replayRuns, runInAddress, waitText, withRun, type Freshness,
 } from "../logic/now.ts";
 import { etaState, rowsOfRun, shipsOf, shown, type LiveFilter, type Ship } from "../logic/ships.ts";
 import { RUNS_LOADED } from "../settings.ts";
@@ -47,19 +47,24 @@ export default function Now({ address }: { address: string }) {
   }
 
   const rows = live.data ?? [];
-  const state: Freshness = replay ? { kind: "current" } : freshness(live.data, newest, lastPosition(runs), now());
+  const state: Freshness = replay ? { kind: "current" } : freshness(live, newest, lastPosition(runs), now());
   // A replay asks for one run by its time, so its ETAs always fit its ships
   const etaRows = replay ? forecast.data : rowsOfRun(rows, forecast.data, runs);
-  const failed = !etaRows && rows.length ? (forecast.error ?? live.error) : null;
-  const etas = etaState(live.data, etaRows, failed !== null, state.kind);
+  const noEtas = !etaRows && rows.length ? (forecast.error ?? live.error) : null;
+  const etas = etaState(live.data, etaRows, noEtas !== null, state.kind);
   const paused = etas === "paused";
   const ships = useMemo(() => shipsOf(live.data ?? [], etaRows, etas), [live.data, etaRows, etas]);
   const visible = useMemo(() => shown(ships, filter), [ships, filter]);
   const etaByVessel = new Map((etaRows ?? []).map((f) => [f.mmsi, f]));
   const limits = useMemo(() => (visits.data ? portLimits(visits.data) : null), [visits.data]);
+  // Who is in port now? While the ships are old nobody knows, so nobody knows the wait either
   const waitOf = (s: Ship) =>
-    paused ? waitText(s.v.merchant, rows, null) : visits.loading ? null : waitText(s.v.merchant, rows, limits);
+    state.kind === "loading" || visits.loading ? null : waitText(s.v.merchant, rows, state.kind === "current" ? limits : null);
   const sel = rows.find((v) => v.mmsi === selected) ?? null;
+  const again = () => {
+    live.retry();
+    forecast.retry();
+  };
 
   const head = (
     <div className="page-head">
@@ -112,8 +117,7 @@ export default function Now({ address }: { address: string }) {
         <FreshnessMessage
           state={state}
           earlier={list.data ? replayRuns(runs).length > 0 : null}
-          error={newest.error}
-          retry={newest.retry}
+          failed={state.kind === "run_unknown" ? newest : state.kind === "ships_unknown" ? { error: live.error, retry: again } : null}
         />
 
         {live.error && !live.data ? (
@@ -128,7 +132,8 @@ export default function Now({ address }: { address: string }) {
               etas={etas}
               fresh={state.kind}
               waitOf={waitOf}
-              failed={failed === null ? null : { error: failed, retry: () => { live.retry(); forecast.retry(); } }}
+              // The message above the page already says it when the ships failed too
+              failed={noEtas === null || state.kind === "ships_unknown" ? null : { error: noEtas, retry: again }}
               selected={selected}
               hovered={hovered}
               onSelect={setSelected}
@@ -181,18 +186,25 @@ export default function Now({ address }: { address: string }) {
 }
 
 // Every stored run the page knows, newest first. The long list loads once; each newer run joins it,
-// so a page left open keeps up.
+// so a page left open keeps up. Only after the computer slept through some runs it loads again.
 function useRuns(newest: RunInfo | null): { runs: RunInfo[]; list: ApiState<RunInfo[]> } {
   const list = useApi<RunInfo[]>(`/forecast/runs?limit=${RUNS_LOADED}`);
   const [joined, setJoined] = useState<RunInfo[]>([]);
   useEffect(() => {
     if (newest) setJoined((runs) => withRun(runs, newest));
   }, [newest]);
-  return { runs: useMemo(() => joined.reduce(withRun, list.data ?? []), [joined, list.data]), list };
+  const runs = useMemo(() => joined.reduce(withRun, list.data ?? []), [joined, list.data]);
+  const missed = useMemo(() => missedRuns(runs, list.data), [runs, list.data]);
+  useEffect(() => {
+    if (missed) list.retry();
+    // `newest` is new every minute: try again then, should this request fail
+  }, [missed, newest]);
+  return { runs, list };
 }
 
-function FreshnessMessage({ state, earlier, error, retry }: {
-  state: Freshness; earlier: boolean | null; error: string | null; retry: () => void;
+function FreshnessMessage({ state, earlier, failed }: {
+  // `failed`: the request behind the message, when it is about one
+  state: Freshness; earlier: boolean | null; failed: { error: string | null; retry: () => void } | null;
 }) {
   const text = freshnessText(state, now(), earlier);
   if (!text) return null;
@@ -201,10 +213,11 @@ function FreshnessMessage({ state, earlier, error, retry }: {
   return (
     <div className="banner stale" role="alert">
       <strong>{first}</strong> {rest.join(" ")}
-      {state.kind === "run_unknown" && (
+      {failed && (
         <>
-          {error}{" "}
-          <button type="button" className="btn" onClick={retry}>
+          {" "}
+          {failed.error}{" "}
+          <button type="button" className="btn" onClick={failed.retry}>
             Try again
           </button>
         </>

@@ -182,5 +182,6 @@ test("what the list says when a filter leaves nothing", () => {
 test("what stands in place of the list when the run has no ships", () => {
   assert.equal(noShipsText("silent"), "No positions: the live feed is silent.");
   assert.equal(noShipsText("no_runs"), "No positions: no ETA run is stored yet.");
+  assert.equal(noShipsText("ships_unknown"), "No positions: the newest ships could not be loaded.");
   assert.equal(noShipsText("current"), "No ships in this run.");
 });
