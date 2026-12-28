@@ -834,17 +834,15 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
-  test("Now: in a low window the weather note does not cover the button of the card", async () => {
-    const { page } = await open("now", { width: 844, height: 390, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
-    await row(page, "FIRMUS").click();
-    const button = card(page).getByRole("button", { name: "Open vessel" });
-    await button.scrollIntoViewIfNeeded();
-    const onTop = await button.evaluate((el) => {
-      const { left, right, bottom } = el.getBoundingClientRect();
-      return document.elementFromPoint((left + right) / 2, bottom - 3) === el;
-    });
-    assert.ok(onTop);
-    await page.close();
+  test("Now: the weather note and the card never cover each other, in a low window neither", async () => {
+    await Promise.all([[844, 390], [1024, 600], [1024, 645], [1101, 600], [1440, 700]].map(async ([width, height]) => {
+      const { page } = await open("now", { width, height, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+      await row(page, "MASTER").click();
+      await card(page).waitFor();
+      const [over, note] = [await card(page).boundingBox(), await weatherNote(page).boundingBox()];
+      assert.ok(apart(over, note), `${width} by ${height}: ${JSON.stringify([over, note])}`);
+      await page.close();
+    }));
   });
 
   test("Now: closing the card by keyboard brings the focus back to the ship in the list, the mouse moves nothing", async () => {

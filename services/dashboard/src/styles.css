@@ -1013,8 +1013,6 @@ main {
 }
 
 .ship-card {
-  /* over the weather note, when the map is too low for both */
-  z-index: 3;
   top: 12px;
   right: 12px;
   /* on a phone it leaves the zoom buttons on the left free */
@@ -1714,6 +1712,16 @@ tr.clickable:hover {
   }
 }
 
+/* The weather note under the map, which has no room for it: on a phone, and in a low window */
+@media (max-width: 767px), (max-width: 1100px) and (max-height: 640px) {
+  .weather {
+    position: static;
+    width: auto;
+    margin-top: 8px;
+    box-shadow: none;
+  }
+}
+
 @media (max-width: 767px) {
   main {
     padding: 14px 14px 40px;
@@ -1739,14 +1747,6 @@ tr.clickable:hover {
   .eta-head,
   .ship-row.coming {
     grid-template-columns: minmax(0, 1fr) 72px 96px;
-  }
-
-  /* the weather note under the map, which has no room for it */
-  .weather {
-    position: static;
-    width: auto;
-    margin-top: 8px;
-    box-shadow: none;
   }
 
   .now-below,
