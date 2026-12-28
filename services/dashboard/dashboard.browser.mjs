@@ -597,6 +597,12 @@ describe("Now", { concurrency: 4 }, () => {
   test("Now: names, times, arrows and dots on the map", async () => {
     const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
     assert.deepEqual(await pinTexts(page), ["BALDER R", "FIRMUS, 18:31", "MASTER, 18:17", "WINDSUPPLIER, 18:20"]);
+    // the dots of the filters are the legend of the map, so only its four states have one
+    const dots = await page.getByRole("group", { name: "Filter ships" }).getByRole("button").evaluateAll((all) => all.map((b) => [b.lastElementChild.textContent, b.querySelector(".dot")?.style.background]));
+    assert.deepEqual(dots, [
+      ["All", undefined], ["Coming in", "rgb(227, 155, 0)"], ["Late", undefined],
+      ["Waiting", "rgb(180, 80, 42)"], ["Leaving", "rgb(117, 98, 158)"], ["In port", "rgb(43, 106, 147)"],
+    ]);
     const v = (await api(`/live?run=${REPLAY}`)).find((s) => s.name === "FIRMUS");
     assert.match(await pin(page, "FIRMUS").locator("svg").getAttribute("style"), new RegExp(`rotate\\(${v.cog}deg\\)`));
     assert.equal(await pins(page).locator("svg").count(), (await api(`/live?run=${REPLAY}`)).filter((s) => s.sog > 0.5).length);

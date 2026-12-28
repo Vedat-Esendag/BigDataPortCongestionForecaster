@@ -61,8 +61,6 @@ export const STATUS_COLOR: Record<string, string> = {
   in_port: "#2B6A93",
 };
 
-export const LATE_COLOR = "#B8322A";
-
 export const AMBER = "#E39B00";
 
 export const NO_TYPE = "Type not received";

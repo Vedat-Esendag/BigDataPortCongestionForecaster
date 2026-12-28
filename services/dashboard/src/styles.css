@@ -565,7 +565,8 @@ main {
   cursor: pointer;
 }
 
-/* Six filters in one row. The dots are the map's colours, so this row is its legend too */
+/* Six filters in one row. The dots are the map's colours, so this row is its legend too: All and
+   Late have none */
 .ship-filters {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
