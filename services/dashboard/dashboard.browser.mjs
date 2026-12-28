@@ -363,6 +363,7 @@ describe("Now", { concurrency: 4 }, () => {
       assert.equal(await page.getByRole("alert").count(), 1, `one message for ${paths}`);
       // /forecast already has the ETAs of the newer run, or it kept the ones of this run
       const kept = paths.includes("/forecast");
+      await row(page, "FIRMUS").getByText(kept ? "paused" : "–", { exact: true }).first().waitFor();
       assert.match(await rowText(page, "FIRMUS"), kept ? /Predicted ETA 18:11 ±13 min paused Wait unknown$/ : /Provided ETA – Predicted ETA – Wait unknown$/);
       assert.equal(await gaugeWords(page), `Late ships unknown ${kept ? "The ETAs are paused." : "The ETAs could not be loaded."}`);
       assert.match(await filterCounts(page), /, – Late,/);
