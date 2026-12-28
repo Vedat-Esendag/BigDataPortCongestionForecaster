@@ -549,6 +549,11 @@ main {
   font-size: 14px;
 }
 
+.ship-search input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 .ship-search button {
   min-height: 40px;
   padding: 0 12px;

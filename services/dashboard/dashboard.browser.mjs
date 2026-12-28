@@ -980,6 +980,16 @@ describe("Now", { concurrency: 4 }, () => {
     await Promise.all([ships, etas, both].map((p) => p.close()));
   });
 
+  test("Now: the hint in the search field has the page's own grey: Safari's is too pale to read", async () => {
+    const { page } = await open("now");
+    const hint = await page.getByLabel("Find a ship").evaluate((el) => {
+      const { color, opacity } = getComputedStyle(el, "::placeholder");
+      return [color, opacity];
+    });
+    assert.deepEqual(hint, ["rgb(78, 91, 102)", "1"]);
+    await page.close();
+  });
+
   test("Now: a message is read out once, not again every minute", async () => {
     const { page } = await open("now", { now: "", routes: async (p) => {
       await p.clock.install({ time: "2026-12-15T18:20:00Z" });
