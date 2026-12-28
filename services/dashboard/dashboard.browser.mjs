@@ -1456,6 +1456,15 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByRole("dialog").getByText("This vessel could not be shown.").waitFor();
     await page.getByRole("button", { name: "Close vessel details" }).click();
     await page.getByRole("dialog").waitFor({ state: "detached" });
+    // like the panel itself: Tab stays inside, and Escape closes it wherever the focus is
+    await page.getByRole("button", { name: "Open vessel" }).click();
+    await page.getByRole("dialog").getByText("This vessel could not be shown.").click();
+    await page.keyboard.press("Tab");
+    assert.ok(await focused(page.getByRole("button", { name: "Close vessel details" })));
+    await page.getByRole("dialog").getByText("This vessel could not be shown.").click();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    assert.ok(await focused(card(page).getByRole("button", { name: "Open vessel" })));
     assert.ok(await page.locator(".ship-row").first().isVisible());
     await page.close();
   });

@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from "react";
+import { Component, useEffect, useRef, type ReactNode } from "react";
 
 // When a component throws while it is drawn, React takes the whole app off the screen. A boundary
 // keeps the error to the part inside it and shows `fallback` there, until `resetKey` changes (the
@@ -42,22 +42,28 @@ export function PageFailed() {
   );
 }
 
-// In place of the vessel panel: the same dialog, so it closes the same way.
+// In place of the vessel panel: the same dialog, with the same keys. The close button is all there is
+// to focus.
 export function VesselFailed({ onClose }: { onClose: () => void }) {
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    close.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "Tab") {
+        e.preventDefault();
+        close.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <>
       <div className="scrim" onClick={onClose} aria-hidden="true" />
-      <aside
-        className="panel"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Vessel details"
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
-        }}
-      >
+      <aside className="panel" role="dialog" aria-modal="true" aria-label="Vessel details">
         <div className="panel-head">
-          <button type="button" className="close" onClick={onClose} aria-label="Close vessel details" autoFocus>
+          <button ref={close} type="button" className="close" onClick={onClose} aria-label="Close vessel details">
             ×
           </button>
         </div>
