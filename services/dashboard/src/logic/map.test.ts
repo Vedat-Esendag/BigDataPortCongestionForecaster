@@ -121,6 +121,7 @@ test("a text does not cover the text of another ship", () => {
 test("a text is not cut off at the edge of the map", () => {
   assert.deepEqual(landed([[750, 300]]), [[634, 289]], "on the left");
   assert.deepEqual(landed([[795, 5]]), [[684, 10]], "in the corner: left and down");
+  assert.deepEqual(landed([[400, 595]]), [[350, 558]], "at the lower edge: above");
 });
 
 test("a text does not go under something that floats over the map", () => {
@@ -133,6 +134,8 @@ test("a text covers no other ship if it can, and a ship rather than a text", () 
   const around: [number, number][] = [[450, 300], [350, 300], [400, 326], [400, 274]];
   assert.deepEqual(landed([[400, 300]], around), [[416, 289]], "one ship in every place: the right again");
   assert.deepEqual(landed([[400, 300], [390, 310]], [[340, 310]])[1], [340, 325], "below: neither the text nor the ship on the left");
+  const crowd: [number, number][] = [[324, 310], [324, 310], [324, 310], [420, 331], [420, 331], [420, 331]];
+  assert.deepEqual(landed([[400, 300], [390, 310]], crowd)[1], [274, 299], "three ships in every place without a text: on the left");
 });
 
 test("in a crowd a text makes way for one that found no place", () => {

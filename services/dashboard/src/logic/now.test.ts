@@ -194,6 +194,7 @@ test("arrivals by hour average over every such weekday, known arrivals only", ()
   assert.equal(a.days, 2);
   assert.equal(a.perHour[15], 1);
   assert.equal(a.perDay, 1);
+  assert.equal(arrivalsByHour([v[1], v[2]], 2).days, 2, "the first and the last day count too");
 });
 
 // Runs every 15 minutes, newest first, with these many ships coming in

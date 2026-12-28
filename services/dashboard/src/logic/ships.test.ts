@@ -105,6 +105,7 @@ test("each filter has its count, after the search, the merchant button and the t
   assert.deepEqual(counts(SHIPS, { ...all, show: "leaving" }, true).all, "8", "the picked filter itself does not change the counts");
   assert.deepEqual(counts(SHIPS, { ...all, q: "wind" }, true), { all: "2", heading_in: "1", late: "0", waiting_off_port: "0", leaving: "0", in_port: "1" });
   assert.deepEqual(counts(SHIPS, { ...all, merchantOnly: true }, true), { all: "2", heading_in: "0", late: "0", waiting_off_port: "0", leaving: "0", in_port: "2" });
+  assert.deepEqual(new Set(Object.values(counts(SHIPS, { ...all, q: "no such ship" }, true))), new Set(["0"]));
   assert.deepEqual(counts(SHIPS, { ...all, type: "Fast craft" }, true), { all: "2", heading_in: "2", late: "1", waiting_off_port: "0", leaving: "0", in_port: "0" });
 });
 
@@ -130,6 +131,8 @@ test("the other ships by state and by name, without the empty groups", () => {
     ["waiting_off_port", ["BALDER R"]],
     ["in_port", ["ARCTIC OCEAN", "MMSI 32", "WIND PEAK"]],
   ]);
+  const leaving = shipsOf([...LIVE, live({ mmsi: 22, name: "GOING OUT", status: "leaving" })], ROWS, "current");
+  assert.deepEqual(others(leaving).map((g) => g.status), ["waiting_off_port", "leaving", "in_port"]);
 });
 
 test("the ships a filter shows, for the list and the map", () => {
@@ -167,6 +170,7 @@ test("a ship that is not late, one that sent no ETA, and one of which the API se
 test("an ETA that is out of date says so, with its day when that is another day", () => {
   assert.deepEqual(cells({ crew_eta: "2026-12-14T17:30:00Z" })?.provided, { time: "18:30", note: "out of date, 14 Dec" });
   assert.deepEqual(cells({ crew_eta: "2026-12-15T08:00:00Z" })?.provided, { time: "09:00", note: "out of date" });
+  assert.deepEqual(cells({ crew_eta: "2026-12-15T23:40:00Z" })?.provided, { time: "00:40", note: "out of date, 16 Dec" }, "a later day, by Danish time");
   assert.equal(cells({ crew_eta: "2026-12-14T17:30:00Z" })?.predicted.note, "", "no gap to an ETA that is out of date");
 });
 
@@ -193,6 +197,7 @@ test("what the list says when a filter leaves nothing", () => {
   const parked = shipsOf(LIVE.filter((v) => v.status === "in_port"), [], "current");
   assert.equal(text({}), null, "there are ships coming in");
   assert.equal(text({}, parked), "No ships were coming in at this run.");
+  assert.equal(text({}, parked, false), "No ships were coming in at this run.", "also with a grey gauge");
   assert.equal(text({ show: "heading_in" }, parked), "No ships were coming in at this run.");
   assert.equal(text({ show: "late" }, parked), "No late ships.");
   assert.equal(text({ show: "late" }, parked, false), "Late ships unknown");
@@ -251,4 +256,5 @@ test("the card of a ship in port: what it is and how often it was here", () => {
 test("the card of a ship that waits or leaves: the distance and the speed", () => {
   assert.deepEqual(facts({ status: "waiting_off_port", sog: 0.2 }, { status: "waiting_off_port", eta: null }), ["Distance: 4.3 nm", "Speed: 0.2 kn"]);
   assert.deepEqual(facts({ status: "leaving", sog: null }, null), ["Speed: Unknown"], "without a row there is no distance");
+  assert.deepEqual(facts({ status: "waiting_off_port", sog: 0 }, null), ["Speed: 0.0 kn"], "lying still is a speed too");
 });
