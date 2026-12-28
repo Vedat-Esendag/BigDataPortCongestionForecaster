@@ -1,6 +1,7 @@
-// Browser check of the dashboard: every page at 1440, 768 and 375 px, the Now page's states
-// (fresh, stale, nobody heading in, replay, API down, no data) and a keyboard walk, with
-// screenshots. Uses an installed Chrome (playwright-core).
+// Browser check of the dashboard: every page at 1440, 768 and 375 px, the Now page at those widths in
+// its four states (ships coming in, nobody coming in, a replay, a silent feed) and with each thing
+// that can be missing, and a keyboard walk, with screenshots. Uses an installed Chrome
+// (playwright-core).
 //
 // Run against the dev server with the API in fixture mode (docs/dashboard.md):
 //   BASE=http://localhost:5173 SCREENS=/tmp/screens npm run test:browser
@@ -177,40 +178,133 @@ for (const width of WIDTHS) {
   });
 }
 
+// ---- the four states of the Now page: what must be on it, at every width
+
+// Texts that stick out sideways of what holds them, or are cut off by it. Not on the map and not in
+// the line of run buttons, which move sideways by themselves.
+const cutOff = (page) => page.locator("main").evaluate((main) => {
+  const faults = [];
+  const texts = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const node = texts.currentNode;
+    const holder = node.parentElement;
+    if (!node.textContent.trim() || holder.closest("svg, .map, .run-line, .visually-hidden")) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const text = range.getBoundingClientRect();
+    for (let el = holder; text.width && el !== main.parentElement; el = el.parentElement) {
+      const box = el.getBoundingClientRect();
+      const holds = el === holder || getComputedStyle(el).overflowX !== "visible";
+      if (holds && (text.left < box.left - 1 || text.right > box.right + 1)) faults.push(`${node.textContent.trim().slice(0, 40)} in ${el.tagName}.${el.className}`);
+    }
+  }
+  return faults;
+});
+
+const RUN_BUTTON = /^\d+ \d\d:\d\d \d+ Dec$/;
+const runTexts = async (page) => (await page.getByRole("group", { name: /^ETA runs/ }).getByRole("button").allInnerTexts()).map(oneLine);
+
+// The 57 ships of 15 Dec 18:15, live or replayed
+const the1815Run = async (page) => {
+  assert.equal(await page.locator(".lede").innerText(), "57 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
+  assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
+  assert.equal(await gaugeWords(page), `0 merchant ships late ${gaugeText("current", gauge([]), "").action} + 1 smaller ship late. ${fineText(GAUGE)}`);
+  const wait = "No wait expected. 53 ships in port, the most seen before is 69.";
+  assert.deepEqual((await rows(page).allInnerTexts()).slice(0, 4).map(oneLine), [
+    `FIRMUS Fast craft, 4.3 nm out Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${wait}`,
+    `MASTER Fast craft, 4.8 nm out Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${wait}`,
+    `WINDSUPPLIER Passenger, 3.2 nm out Provided ETA None not sent Predicted ETA 18:20 ±13 min ${wait}`,
+    "BALDER R Dredging",
+  ]);
+  await panel(page).getByText("The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.").waitFor();
+  await page.getByRole("heading", { name: "Tuesday arrivals by hour" }).waitFor();
+};
+
+const nobodyComingIn = async (page) => {
+  assert.equal(await filterCounts(page), "52 All, 0 Coming in, 0 Late, 0 Waiting, 0 Leaving, 52 In port");
+  assert.equal(await gaugeWords(page), expectedGauge());
+  await panel(page).getByText("No ships were coming in at this run.").waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
+  const runs = await runTexts(page);
+  assert.deepEqual([runs.length, runs.slice(0, 15).every((t) => RUN_BUTTON.test(t)), runs[14], runs[15]], [16, true, "1 00:00 16 Dec", "0 Latest"]);
+};
+
+const STATES = {
+  "ships coming in": {
+    ships: 57,
+    now: "2026-12-15T17:20:00Z",
+    routes: newestRun(REPLAY),
+    see: async (page) => {
+      await the1815Run(page);
+      assert.equal(await page.getByRole("alert").count(), 0);
+      const runs = await runTexts(page);
+      assert.deepEqual([runs.length, runs[14], runs[15]], [16, "1 18:00 15 Dec", "3 Latest"]);
+    },
+  },
+  "nobody coming in": { ships: 52, now: FRESH, see: nobodyComingIn },
+  replay: {
+    ships: 57,
+    now: FRESH,
+    see: async (page) => {
+      await nobodyComingIn(page);
+      await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+      await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
+      assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
+      await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
+      await the1815Run(page);
+    },
+    then: async (page) => {
+      await page.getByRole("button", { name: "Back to live" }).click();
+      await page.getByText("at the 01:15 run").waitFor();
+      await nobodyComingIn(page);
+    },
+  },
+  "silent feed": {
+    ships: 0,
+    now: EXAM,
+    routes: silentFeed,
+    see: async (page) => {
+      const message = "No new positions since Wed 16 Dec 01:14 (28 d 8 h ago). The live feed is silent, so the list and the map are empty. Pick an earlier run above to see one with ships.";
+      assert.deepEqual((await page.getByRole("alert").allInnerTexts()).map(oneLine), [message]);
+      assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+      assert.equal(await filterCounts(page), "– All, – Coming in, – Late, – Waiting, – Leaving, – In port");
+      assert.equal(await gaugeWords(page), "Late ships unknown No positions: the live feed is silent.");
+      assert.equal((await runTexts(page)).at(-1), "– Latest");
+      assert.doesNotMatch(await page.locator("main").innerText(), /\b0 (merchant ships )?late|last known/i);
+    },
+    then: async (page) => {
+      await page.goto(`${BASE}/?now=${EXAM}#/now?run=${REPLAY}`);
+      await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
+      await the1815Run(page);
+      assert.equal(await page.getByRole("alert").count(), 0, "the link of a run opens it on a silent day too");
+    },
+  },
+};
+
+for (const width of WIDTHS) {
+  describe(`Now in four states at ${width} px`, { concurrency: 4 }, () => {
+    for (const [state, { ships, now, routes, see, then }] of Object.entries(STATES)) {
+      test(`Now in four states at ${width} px: ${state}`, async () => {
+        const { page, errors } = await open("now", { width, now, routes });
+        await see(page);
+        assert.deepEqual([await rows(page).count(), await pins(page).count(), await mapSays(page)], [ships, ships, ships], "the list and the map have the same ships");
+        const [list, drawn] = [await panel(page).boundingBox(), await map(page).boundingBox()];
+        if (width > 1100) assert.ok(list.x + list.width <= drawn.x && Math.abs(list.y - drawn.y) <= 2, "the panel is beside the map");
+        else assert.ok(list.y + list.height <= drawn.y && Math.abs(list.width - drawn.width) <= 4, "the panel is above the map, as wide as it");
+        assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 1, "the page does not scroll sideways");
+        assert.deepEqual(await cutOff(page), [], "no text is cut off");
+        await settle(page);
+        await page.screenshot({ path: `${OUT}/now-${state.replaceAll(" ", "-")}-${width}.png`, fullPage: true });
+        await then?.(page);
+        assert.deepEqual(errors, []);
+        await page.close();
+      });
+    }
+  });
+}
+
 // Every check has its own page, so four can run at a time
 describe("Now", { concurrency: 4 }, () => {
-  test("Now: nobody coming in, then a replay labelled as not live", async () => {
-    const { page, errors } = await open("now");
-    await page.getByText("No ships were coming in at this run.").waitFor();
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
-    await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
-    await row(page, "FIRMUS").waitFor();
-    await settle(page);
-    await page.screenshot({ path: `${OUT}/now-replay-1440.png`, fullPage: true });
-    await page.getByRole("button", { name: "Back to live" }).click();
-    await page.getByText("No ships were coming in at this run.").waitFor();
-    assert.deepEqual(errors, []);
-    await page.close();
-  });
-
-  test("Now: ships coming in, with both ETAs, how late they are and the wait", async () => {
-    const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
-    await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
-    assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
-    const wait = "No wait expected. 53 ships in port, the most seen before is 69.";
-    assert.deepEqual((await Promise.all([0, 1, 2].map((i) => rows(page).nth(i).innerText()))).map(oneLine), [
-      `FIRMUS Fast craft, 4.3 nm out Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${wait}`,
-      `MASTER Fast craft, 4.8 nm out Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${wait}`,
-      `WINDSUPPLIER Passenger, 3.2 nm out Provided ETA None not sent Predicted ETA 18:20 ±13 min ${wait}`,
-    ]);
-    assert.equal(await gaugeWords(page), `0 merchant ships late Normal crew is enough + 1 smaller ship late. ${fineText(GAUGE)}`);
-    await panel(page).getByText("The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.").waitFor();
-    assert.equal(await rowText(page, "BALDER R"), "BALDER R Dredging");
-    assert.equal(await rows(page).count(), 57);
-    assert.deepEqual(errors, []);
-    await page.close();
-  });
-
   test("Now: the filters and the search change the list, never the gauge", async () => {
     const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
     const words = await gaugeWords(page);
