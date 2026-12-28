@@ -8,18 +8,18 @@ is built from the AIS history the Danish Maritime Authority (DMA) publishes, and
 course's Kubernetes cluster. Live AIS and weather are recorded in the data lake, and every 15
 minutes the live ships are given an arrival-time estimate (ETA).
 
-![The Now page, replaying a run with a vessel heading in](docs/images/dashboard-now.png)
+![The Now page, replaying the run of 15 Dec 18:15 with three ships coming in](docs/images/dashboard-now.png)
 
 ## What the duty planner sees
 
 Four pages, for the harbour duty planner: who is here, who is coming in the next hour, and is
 that normal ([docs/dashboard.md](docs/dashboard.md)).
 
-- **Now:** a map of the harbour with every vessel seen in the last 30 minutes, coloured by group
-  (merchant in blue, vessels heading in amber), the list with search and filters, and "Coming in":
-  our ETA with its range (±13 min for distance and speed), and the crew's own ETA. A red banner
-  says when the feed or the ETA job is more than 30 minutes behind. When nobody is heading in, a
-  stored run can be replayed, clearly labelled as not live.
+- **Now:** every ship seen in the last 30 minutes, in a list and on a map of the harbour, both with
+  the same filters. For the ships coming in: the ETA the crew sent and ours with its range (±13 min
+  for distance and speed), how late the ship is, and whether it may have to wait. A gauge counts the
+  late merchant ships. A red banner says when the feed or the ETA job is more than 30 minutes behind.
+  Any stored run can be replayed, by a button or by its address, clearly labelled as not live.
 - **History:** arrivals per day, by weekday and time of day, stay lengths and visits by group,
   for a period and a group (merchant by default). Every figure lists the visits behind it, and a
   day shows who was in port as a timeline.
@@ -228,9 +228,11 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
   they arrive (46 of 57 approaches, 14 to 19 Dec 2026).
 - **The live AIS source ends on 31 Dec 2026 (noted 19 Dec 2026).** aisstream.io, the live AIS
   source, shuts down on 31 Dec 2026 (its own notice), so the live map and the live ETAs stop then.
-  The DMA history and the Vessels and Data pages keep working. The Now page replays only runs of
-  its last 7 days, so its replay list is empty about a week after the last ship. aisstream was
-  silent on 19 Dec 2026 from about 08:14 to 12:02 UTC and from 14:14 UTC. A replacement (Open
+  The DMA history and the Vessels and Data pages keep working. The Now page can replay any stored run
+  by its address; its buttons only cover the newest 2000 runs, so they are gone about 21 days after
+  the last ship ([docs/demo.md](docs/demo.md)). aisstream was silent on 19 Dec 2026 from about 08:14
+  to 12:02 UTC and from 14:14 UTC. It came back, and school's last position is from 23 Dec 2026,
+  07:56 UTC (checked 28 Dec). A replacement (Open
   Waters, AISHub data) was tested on 19 Dec and was unsuitable for live ETAs at Esbjerg: snapshots
   every 5 minutes, 2 to 6 minutes late, no static data.
 - **One node, one copy of everything.** HDFS keeps one copy of each block (`dfs.replication` 1),
@@ -249,8 +251,7 @@ load, the Spark jobs, the Cassandra load and the port-forward to the dashboard.
 - **The map tiles come from the internet** (OpenFreeMap,
   `services/dashboard/src/components/HarbourMap.tsx`), so the demo browser needs a connection.
 - **The zones in `config/ports.yaml` are rough** and marked as placeholders. The map does not draw
-  them: it draws the harbour zone the visits use (`PORT_ZONE` in `spark/common/esbjerg_r1.py`) and
-  the Nordby ferry zone.
+  them: it draws the harbour zone the visits use (`PORT_ZONE` in `spark/common/esbjerg_r1.py`).
 - **Leftovers of the first design** were removed from the running system in M1
   ([docs/decisions.md](docs/decisions.md)). The old notes in that file still describe them.
 

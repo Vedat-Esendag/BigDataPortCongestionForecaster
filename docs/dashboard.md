@@ -3,15 +3,16 @@
 The Port Analysis Tool for Esbjerg's harbour duty planner: who is here, who is coming in the next
 hour, and is that normal. Every number on screen is a field of an API answer, and the evidence
 for it is on the "Data and accuracy" page. Built in M2 (December 2026) from the approved boards;
-the style rules are Barlow type, nautical colours (ink, paper, depth blue for merchant, signal
-amber for vessels heading in, red only for errors and a stale feed), sentence case, and cards
-only for the panels that float over the map.
+the Now page was rebuilt after the "Now E" board later that month. The style rules are Barlow type,
+nautical colours (ink, paper, depth blue for merchant vessels and for ships in port, signal amber
+for ships coming in, red only for errors, a stale feed and late ships), sentence case, and cards
+only for the ship panel and what floats over the map.
 
 ## Pages
 
 | Page | What it shows | API |
 |---|---|---|
-| Now (home) | MapLibre map of the harbour (OpenFreeMap tiles) with the harbour zone and the Nordby ferry zone, the vessels by group or state, the list with search and filters, the selected vessel, coming in with our ETA, in port by group, arrivals by hour for today's weekday | `/live`, `/forecast`, `/forecast/runs`, `/visits`, `/stats/eta_live`, `/vessels/{mmsi}` |
+| Now (home) | The ships of one ETA run, the newest or a replayed one, with a button for each of the newest runs with a ship coming in. On the left the ship panel: search and filters, the late gauge, and the ships, those coming in first with both ETAs, how late they are and whether they may have to wait. On the right the MapLibre map of the harbour (OpenFreeMap tiles) with the harbour zone, the same ships by state, the card of the selected ship and the weather note. Below, the ships by type and the arrivals by hour for the weekday | `/live`, `/forecast`, `/forecast/runs`, `/visits`, `/vessels/{mmsi}` |
 | History | Arrivals per day, by weekday and time of day, stay lengths and visits by group, for a period preset and a group; every figure opens the visits behind it, a day opens who was in port (the busiest day when nothing is selected) | `/visits` |
 | Vessels | Every vessel with a visit, as a sortable list or as tiles by group | `/vessels` |
 | Data and accuracy | Pipeline numbers, the ETA's test accuracy by lead, the live check of our ETAs, crew ETA against the real arrival, data quality | `/stats/{name}`, `/visits`, `/openapi.json` |
@@ -29,21 +30,49 @@ Rules the pages follow, each a tested function in `services/dashboard/src/logic/
   and the list are in `config/dashboard.yaml`. The "Data and accuracy" page lists them.
 - **Merchant counts.** On the data of 16 Dec (1 Aug to 8 Dec) they are 157 vessels with 425
   visits, the same on History and Vessels. The rule alone gave 166 and 474.
-- **Stale feed.** If the newest position or the last ETA run is more than 30 minutes old, a red
-  banner says so. The map then shows the last known positions. The last run's ETAs are shown
-  greyed as paused, with the run they are from. If the list of runs cannot be loaded, the page
-  says so instead of guessing.
 - **ETA range.** A distance and speed ETA shows ±`range_min` (13 min, `config/dashboard.yaml`).
-  It held for 50 of the 66 ETAs up to 2 hours out (76 %). Over all 70 ETAs, 4 of them with no
-  range, that is 71 %.
-  A model ETA shows no range and says it has no live accuracy yet. An ETA more than 2 hours out
-  shows no range either.
-- **Crew ETA.** It is shown greyed as "already passed" when it is not after the run time.
-- **Nobody heading in.** The page says so and gives the last run time. "Show an earlier run"
-  replays a stored run (`?run=`), labelled "Replay of ..., not live".
+  A model ETA and an ETA more than 2 hours out show no range. How often the range held is on "Data
+  and accuracy": on the runs of 14 to 16 Dec for 50 of the 66 ETAs up to 2 hours out (76 %). Over
+  all 70 ETAs, 4 of them with no range, that is 71 %.
 - **Known arrivals.** Arrival charts leave out the visits whose vessel was already inside when
   its data starts (`known_arrival` false). Their arrival time is only the first message.
 - **Times** are Danish (Europe/Copenhagen). The header says so once.
+
+## The rules of the Now page
+
+All its limits are in one file, `services/dashboard/src/settings.ts`. The rules are tested functions
+in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
+
+- **One set of filters.** The list and the map always show the same ships. The gauge, the waiting
+  rule and "Ships by type" count every ship of the run, whatever the filters show.
+- **Two ETAs.** The provided ETA is the one the crew typed, often the berth time. The predicted ETA
+  is ours: when the ship enters the harbour zone, typically 40 to 55 min earlier
+  ([eta/weather.md](eta/weather.md)). Both are always of the run whose ships are on the page.
+- **Late.** The page compares the two times it shows. Our ETA more than 1 h after the provided one is
+  late. More than 6 h apart, either way, the provided one is out of date and the ship is not
+  judged. Under 5 min apart is on time.
+- **Late gauge.** It counts late merchant ships, and names smaller late ships beside it. It is
+  yellow from 3 and red from 5 (`GAUGE`); the port has not confirmed these two limits. It is grey
+  and says "Late ships unknown" when there are no current ETAs, and when the merchant ships that
+  can't be judged (no ETA sent, out of date or not predicted) could change its colour.
+- **Waiting.** The limit is the most ships in port at one moment, counted in the browser from
+  `/visits`, only visits with a departure. On school's visits up to 25 Dec 2026 that is 14 merchant
+  ships and 69 ships in all. A merchant ship is compared with the first number, any other ship with
+  the second. At the limit the page says "May have to wait", without a time: the visits are a few
+  days behind, so for most ships in port they have no arrival yet.
+- **Not predicted.** Pilot boats, tugs, port tenders and rescue vessels get no ETA
+  (`HARBOUR_CRAFT_TYPES` in `spark/common/eta_dataset.py`).
+- **Replay.** The run is in the address: `#/now?run=2026-12-15T17:15:00Z` (UTC) opens any stored run,
+  however old, labelled "Replay of ..., not live". The buttons are "Latest" and the newest 15
+  earlier runs with a ship coming in, out of the newest 2000 runs (about 21 days), the most
+  `/forecast/runs` gives.
+- **Silent feed.** When the newest run has no ships and the last position is more than 30 minutes
+  old, a red banner says since when, and that the list and the map are empty.
+- **Paused ETAs.** When the last ETA run or the newest position is more than 30 minutes old, a red
+  banner says so. The ships stay, their ETAs are grey and marked "paused", nothing is called late
+  and the wait is unknown. The same when the page can't load the time of the newest run.
+- **Weather** is not in the ETAs, and live wind and wave readings are not connected. A note on the
+  map says so.
 
 ## Run it locally on real data, without a cluster
 
@@ -74,8 +103,20 @@ cd services/dashboard && BASE=http://localhost:5173 SCREENS=/tmp/screens npm run
 ```
 
 `npm run test:browser` needs the two servers above and an installed Chrome. It opens every page
-at 1440, 768 and 375 px with no horizontal scroll, and forces the stale, empty, replay, API down
-and no data states. It also walks the Now page by keyboard and saves screenshots.
+at 1440, 768 and 375 px with no horizontal scroll. At these three widths it also checks the Now page
+in four states, each with the same texts and numbers, and saves a picture of each
+(`now-<state>-<width>.png`):
+
+| State | How the test makes it |
+|---|---|
+| Ships coming in | the run of 15 Dec 18:15 as the newest one: 57 ships, 3 coming in, 1 late |
+| Nobody coming in | the newest saved run, 16 Dec 01:15: 52 ships, all in port |
+| Replay | the 18:15 run, picked from there |
+| Silent feed | 13 Jan 10:05, with no positions since 16 Dec 01:14 |
+
+It also checks that a window of 1280 by 800 shows the filters, the gauge, the first ship and the
+whole map without scrolling, what the page says when something is missing (an old run, old
+positions, a request that fails, no stored run, no WebGL), and walks the page by keyboard.
 
 ## Where the data comes from
 
