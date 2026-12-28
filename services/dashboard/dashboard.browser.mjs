@@ -206,6 +206,7 @@ const runTexts = async (page) => (await page.getByRole("group", { name: /^ETA ru
 
 // The 57 ships of 15 Dec 18:15, live or replayed
 const the1815Run = async (page) => {
+  for (const last of ["5 h 31 late", "No wait expected."]) await row(page, "FIRMUS").getByText(last).waitFor();
   assert.equal(await page.locator(".lede").innerText(), "57 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
   assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
   assert.equal(await gaugeWords(page), `0 merchant ships late ${gaugeText("current", gauge([]), "").action} + 1 smaller ship late. ${fineText(GAUGE)}`);
@@ -221,6 +222,7 @@ const the1815Run = async (page) => {
 };
 
 const nobodyComingIn = async (page) => {
+  await gaugeBox(page).getByText("0 merchant ships late").waitFor();
   assert.equal(await filterCounts(page), "52 All, 0 Coming in, 0 Late, 0 Waiting, 0 Leaving, 52 In port");
   assert.equal(await gaugeWords(page), expectedGauge());
   await panel(page).getByText("No ships were coming in at this run.").waitFor();
@@ -248,14 +250,14 @@ const STATES = {
     see: async (page) => {
       await nobodyComingIn(page);
       await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
-      await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
-      assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
       await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
+      assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
       await the1815Run(page);
     },
     then: async (page) => {
       await page.getByRole("button", { name: "Back to live" }).click();
       await page.getByText("at the 01:15 run").waitFor();
+      assert.match(page.url(), /#\/now$/);
       await nobodyComingIn(page);
     },
   },
@@ -274,7 +276,6 @@ const STATES = {
     },
     then: async (page) => {
       await page.goto(`${BASE}/?now=${EXAM}#/now?run=${REPLAY}`);
-      await row(page, "FIRMUS").getByText("No wait expected.").waitFor();
       await the1815Run(page);
       assert.equal(await page.getByRole("alert").count(), 0, "the link of a run opens it on a silent day too");
     },
