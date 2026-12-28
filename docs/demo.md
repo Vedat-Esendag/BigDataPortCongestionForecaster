@@ -52,11 +52,11 @@ The port is 8080 on both sides (`services/dashboard/nginx.conf:3`, `infra/k8s/ap
 
 ## Case (b): fallback if M2 cannot be used on school
 
-Run the merged API and dashboard on the laptop. You need `uv` and Node with `npm`. Run `npm ci` once at home the day before.
+Run the API and the dashboard on the laptop, from a checkout that has the new Now page: `main` once pull request 140 is merged, until then the branch `feat/now-e`. The old page has no address for a run. You need `uv` and Node with `npm`. Run `npm ci` once at home the day before.
 
 ### B1: school's Cassandra through a forward (needs the VPN)
 
-Three terminals, from a checkout of main:
+Three terminals:
 
 ```bash
 # 1: tunnel to school's Cassandra. Never curl or nc this port.

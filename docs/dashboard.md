@@ -32,8 +32,8 @@ Rules the pages follow, each a tested function in `services/dashboard/src/logic/
   visits, the same on History and Vessels. The rule alone gave 166 and 474.
 - **ETA range.** A distance and speed ETA shows ±`range_min` (13 min, `config/dashboard.yaml`).
   A model ETA and an ETA more than 2 hours out show no range. How often the range held is on "Data
-  and accuracy": on the runs of 14 to 16 Dec for 50 of the 66 ETAs up to 2 hours out (76 %). Over
-  all 70 ETAs, 4 of them with no range, that is 71 %.
+  and accuracy". When it was chosen, on 16 Dec, it had held for 50 of the 66 ETAs up to 2 hours out
+  (76 %). Over all 70 ETAs, 4 of them with no range, that is 71 %.
 - **Known arrivals.** Arrival charts leave out the visits whose vessel was already inside when
   its data starts (`known_arrival` false). Their arrival time is only the first message.
 - **Times** are Danish (Europe/Copenhagen). The header says so once.

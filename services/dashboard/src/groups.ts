@@ -1,6 +1,6 @@
-// How each vessel group looks. Which group a vessel is in comes from the API (config/dashboard.yaml,
-// served as `group`); this file only names and colours the groups. Merchant has the strong depth
-// blue, the other groups muted tones, and a vessel heading in is amber whatever its group.
+// The names and colours of the vessel groups and of the four states. Which group a vessel is in comes
+// from the API (config/dashboard.yaml, served as `group`). Merchant has the strong depth blue, the
+// other groups muted tones. The Now page colours its ships by state (STATUS_COLOR), not by group.
 
 export const GROUP_ORDER = [
   "merchant",
