@@ -948,6 +948,21 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: a ship picked while the map still moves to another one comes into view too", async () => {
+    const { page } = await open("now?run=2026-12-15T12:45:00Z");
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await page.waitForTimeout(600);
+    await row(page, "ASK R").evaluate((first) => {
+      const second = [...document.querySelectorAll(".ship-row")].find((r) => r.textContent.includes("ROTRA VENTE"));
+      first.click();
+      setTimeout(() => second.click(), 60);
+    });
+    await card(page).getByRole("heading", { name: "ROTRA VENTE" }).waitFor();
+    await page.waitForTimeout(1_500);
+    assert.ok(lies(await pin(page, "ROTRA VENTE").locator("svg, .still").boundingBox(), await map(page).boundingBox()));
+    await page.close();
+  });
+
   test("Now: the map fits a run you come back to before the next one had loaded", async () => {
     const { page } = await open(`now?run=${REPLAY}`, {
       routes: async (p) => {

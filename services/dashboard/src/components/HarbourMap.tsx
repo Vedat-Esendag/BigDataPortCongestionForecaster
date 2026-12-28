@@ -157,11 +157,20 @@ export function HarbourMap({ ships, etas, run, all, selected, hovered, onSelect,
   // A selected ship that is out of view, or behind its card, comes to a free place
   useEffect(() => {
     const s = ships.find(({ v }) => v.mmsi === selected);
-    if (!map || !s || !box.current) return;
-    const { size, over } = screen(box.current);
-    if (!isHidden(at(s), size, over)) return;
-    const { x, y } = freePlace(size, over);
-    map.easeTo({ center: [s.v.lon, s.v.lat], offset: [x - size.width / 2, y - size.height / 2] });
+    if (!map || !s) return;
+    const show = () => {
+      if (!box.current) return;
+      const { size, over } = screen(box.current);
+      if (!isHidden(at(s), size, over)) return;
+      const { x, y } = freePlace(size, over);
+      map.easeTo({ center: [s.v.lon, s.v.lat], offset: [x - size.width / 2, y - size.height / 2] });
+    };
+    // Is the map on its way somewhere? What is in view is known when it is there
+    if (!map.isMoving()) return show();
+    map.once("moveend", show);
+    return () => {
+      map.off("moveend", show);
+    };
     // the ships are read, not watched: only another selection moves the map
   }, [map, selected]);
 
