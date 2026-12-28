@@ -75,6 +75,17 @@ export function isHidden(p: Point, map: Size, over: Box[]): boolean {
   return outside || over.some((b) => overlap(around(p, PIN), b));
 }
 
+// Where a ship that was hidden comes to: the middle of the map or, when something floats there, the
+// nearest free place below it or to its left. The card of the ship is at the top right.
+export function freePlace(map: Size, over: Box[]): Point {
+  const middle = { x: map.width / 2, y: map.height / 2 };
+  for (let d = 0; d < Math.max(middle.x, middle.y); d += 5) {
+    const place = [{ x: middle.x, y: middle.y + d }, { x: middle.x - d, y: middle.y }].find((p) => !isHidden(p, map, over));
+    if (place) return place;
+  }
+  return middle;
+}
+
 // The places around a ship for its text, the best one first: 1 is right or below, -1 left or above
 const PLACES = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 

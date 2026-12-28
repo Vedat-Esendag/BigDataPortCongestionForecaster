@@ -143,6 +143,10 @@ const textsReadable = async (page, what) => {
   assert.deepEqual(faults, [], what);
 };
 const weatherNote = (page) => page.getByRole("complementary", { name: "Weather" });
+const card = (page) => page.getByRole("region", { name: "Selected ship" });
+const cardText = async (page) => oneLine(await card(page).innerText());
+const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
 const middle = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 const lies = (inner, outer) => inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1;
 
@@ -550,13 +554,145 @@ describe("Now", { concurrency: 4 }, () => {
     }));
   });
 
-  test("Now: the name of a selected ship does not go under its card", async () => {
-    const { page } = await open("now", { width: 1280, height: 800, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+  test("Now: the card covers neither its ship nor the name of it, on a phone and in a low window too", async () => {
+    await Promise.all([[375, 800], [375, 667], [1101, 600], [1280, 800]].map(async ([width, height]) => {
+      const { page } = await open("now", { width, height, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+      for (const name of ["BALDER R", "ARK GERMANIA", "FIRMUS"]) {
+        await row(page, name).click();
+        await card(page).getByRole("heading", { name }).waitFor();
+        await loaded(page);
+        await page.waitForTimeout(1_000); // the map moves when the ship lay behind the card
+        const over = await card(page).boundingBox();
+        for (const part of ["svg, .still", ".pin-text"]) {
+          const box = await pin(page, name).locator(part).boundingBox();
+          assert.ok(apart(box, over) && lies(box, await map(page).boundingBox()), `${name}, ${part} at ${width} by ${height}: ${JSON.stringify([box, over])}`);
+        }
+        const zoomIn = await page.getByRole("button", { name: "Zoom in" }).boundingBox();
+        assert.ok(apart(zoomIn, over), `the card leaves the buttons free at ${width} by ${height}: ${JSON.stringify([zoomIn, over])}`);
+      }
+      if (width === 375 && height === 800) await page.screenshot({ path: `${OUT}/now-card-375.png`, fullPage: true });
+      await page.close();
+    }));
+  });
+
+  test("Now: the card of a ship says what matters in its state", async () => {
+    const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    const [ships, etas] = await Promise.all(["/live", "/forecast"].map((path) => api(`${path}?run=${REPLAY}`)));
+    const facts = async (name) => {
+      await row(page, name).click();
+      await card(page).getByRole("heading", { name }).waitFor();
+      await loaded(page);
+      const text = await cardText(page);
+      const v = ships.find((s) => s.name === name);
+      const f = etas.find((e) => e.mmsi === v.mmsi);
+      assert.ok(text.startsWith(`${name} `) && text.includes(`, MMSI ${v.mmsi} `) && text.endsWith(" Open vessel"), text);
+      return { text: text.replace(/^.*MMSI \d+ × | Open vessel$/g, ""), way: f ? `Distance ${f.distance_nm.toFixed(1)} nm Speed ${v.sog.toFixed(1)} kn` : null };
+    };
+    const firmus = await facts("FIRMUS");
+    assert.equal(firmus.text, `Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${firmus.way}`);
+    await page.screenshot({ path: `${OUT}/now-card-1440.png` });
+    const master = await facts("MASTER");
+    assert.equal(master.text, `Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${master.way}`);
+    const balder = await facts("BALDER R");
+    assert.equal(balder.text, balder.way);
+    assert.equal((await facts("ARK GERMANIA")).text, "Length 196 m Kind Merchant Visits since 1 Aug 38 Usual stay 5 h 40 min");
+    assert.equal((await facts("MENJA")).text, "Length 50 m Kind Other Visits since 1 Aug 1 Usual stay Unknown");
+    assert.equal((await facts("SILVER CRYSTAL")).text, "Length Unknown Kind Other Visits since 1 Aug None seen Usual stay Unknown", "the API answers 404: it knows no visit and no profile");
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: while the visits of a ship load or fail, its card says so and never none", async () => {
+    let fail;
+    const slow = new Promise((done) => (fail = done));
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await newestRun(REPLAY)(p);
+        await p.route(/\/api\/vessels\/\d+$/, async (r) => {
+          await slow;
+          await down(r);
+        });
+      },
+    });
     await row(page, "ARK GERMANIA").click();
-    await loaded(page);
-    await page.waitForTimeout(1_000); // the ship lay behind the card, so the map moves
-    const [text, card] = [await pin(page, "ARK GERMANIA").locator(".pin-text").boundingBox(), await page.locator(".selected-card").boundingBox()];
-    assert.ok(text.x + text.width <= card.x || text.y >= card.y + card.height, JSON.stringify([text, card]));
+    await card(page).waitFor();
+    assert.match(await cardText(page), / Visits since 1 Aug Loading Usual stay Loading Open vessel$/);
+    fail();
+    await card(page).getByText("Not loaded").first().waitFor();
+    assert.match(await cardText(page), / Visits since 1 Aug Not loaded Usual stay Not loaded Open vessel$/);
+    assert.doesNotMatch(await cardText(page), /none/i);
+    await page.close();
+  });
+
+  test("Now: the card closes with its ×, with a second click on the ship, and when a filter hides the ship", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    const [opened, closed] = [() => card(page).waitFor(), () => card(page).waitFor({ state: "detached" })];
+    await row(page, "FIRMUS").click();
+    await opened();
+    await card(page).getByRole("button", { name: "Close the ship card" }).click();
+    await closed();
+    for (const ship of [row(page, "FIRMUS"), pin(page, "FIRMUS")]) {
+      await ship.click();
+      await opened();
+      await ship.click();
+      await closed();
+    }
+    await row(page, "FIRMUS").click();
+    await opened();
+    const water = await map(page).boundingBox();
+    await page.mouse.click(water.x + 150, water.y + 500);
+    await closed();
+    await row(page, "FIRMUS").click();
+    await opened();
+    await page.getByLabel("Find a ship").fill("wind");
+    await closed();
+    await page.getByLabel("Find a ship").fill("");
+    await row(page, "FIRMUS").waitFor();
+    assert.equal(await card(page).count(), 0, "it stays closed when the ship is back");
+    await page.close();
+  });
+
+  test("Now: closing the card by keyboard brings the focus back to the ship in the list, the mouse moves nothing", async () => {
+    // so low that the map and the ship in the list are never in view together
+    const { page } = await open("now", { width: 375, height: 480, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "WIND PEAK").focus();
+    await page.keyboard.press("Enter");
+    const close = card(page).getByRole("button", { name: "Close the ship card" });
+    await close.focus();
+    await page.keyboard.press("Enter");
+    await card(page).waitFor({ state: "detached" });
+    assert.ok(await focused(row(page, "WIND PEAK")));
+
+    await page.getByRole("button", { name: "Reset the map" }).click();
+    await page.waitForTimeout(600);
+    await pin(page, "FIRMUS").click();
+    await close.hover();
+    const before = await page.evaluate(() => window.scrollY);
+    await page.mouse.down();
+    await page.mouse.up();
+    await card(page).waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => window.scrollY), before, "the page stays at the map");
+    await page.close();
+  });
+
+  test("Now: Open vessel opens the side panel over the map, and closing that comes back to the card", async () => {
+    const live = (await api(`/live?run=${REPLAY}`)).find((v) => v.name === "FIRMUS");
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await newestRun(REPLAY)(p);
+        await p.route(new RegExp(`/api/vessels/${live.mmsi}$`), async (r) => r.fulfill({ json: { ...(await api(`/vessels/${live.mmsi}`)), live } }));
+      },
+    });
+    await row(page, "FIRMUS").click();
+    await card(page).getByRole("button", { name: "Open vessel" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText(/^Coming in, position 18:1\d at /).waitFor();
+    assert.match(page.url(), /#\/now$/);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await focused(card(page).getByRole("button", { name: "Open vessel" })));
     await page.close();
   });
 
@@ -774,13 +910,13 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByLabel("Find a ship").fill("a");
     await page.getByRole("button", { name: "Merchant only" }).click();
     await page.locator(".ship-row").first().click();
-    await page.locator(".selected-card").waitFor();
+    await card(page).waitFor();
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
     assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
     assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").getAttribute("aria-pressed"), "true");
     assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "false");
-    assert.equal(await page.locator(".selected-card").count(), 0);
+    assert.equal(await card(page).count(), 0);
     assert.equal(await page.getByLabel("Find a ship").inputValue(), "a");
     assert.equal(await page.getByRole("button", { name: "Merchant only" }).getAttribute("aria-pressed"), "true");
     await runButton(page, "Latest, 0 coming in").click();
@@ -974,11 +1110,11 @@ describe("Now", { concurrency: 4 }, () => {
     const bar = page.getByText("Replay of Tue 15 Dec 18:15, not live.");
     await bar.waitFor();
     await page.locator(".ship-row").first().click();
-    await page.locator(".selected-card").waitFor();
+    await card(page).waitFor();
     await page.goBack();
     await page.getByText("52 ships near the port at the 01:15 run.").waitFor();
     assert.equal(await bar.count(), 0);
-    assert.equal(await page.locator(".selected-card").count(), 0, "a ship of another run is not selected any more");
+    assert.equal(await card(page).count(), 0, "a ship of another run is not selected any more");
     assert.equal(await page.getByLabel("Find a ship").inputValue(), "a", "the search stays");
     await page.goForward();
     await bar.waitFor();

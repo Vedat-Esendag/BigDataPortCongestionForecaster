@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import type { LiveVessel } from "../api.ts";
 import { STATUS_COLOR } from "../groups.ts";
 import type { EtaState } from "../logic/late.ts";
-import { fitsAgain, isHidden, isMoving, mapLabel, pinText, placeTexts, type Fitted } from "../logic/map.ts";
+import { fitsAgain, freePlace, isHidden, isMoving, mapLabel, pinText, placeTexts, type Fitted } from "../logic/map.ts";
 import type { Ship } from "../logic/ships.ts";
 import { HARBOUR_ZONE, ring } from "../zones.ts";
 
@@ -154,12 +154,14 @@ export function HarbourMap({ ships, etas, run, all, selected, hovered, onSelect,
     return { size: { width, height }, over };
   };
 
-  // A selected ship that is out of view comes to the middle
+  // A selected ship that is out of view, or behind its card, comes to a free place
   useEffect(() => {
     const s = ships.find(({ v }) => v.mmsi === selected);
     if (!map || !s || !box.current) return;
     const { size, over } = screen(box.current);
-    if (isHidden(at(s), size, over)) map.easeTo({ center: [s.v.lon, s.v.lat] });
+    if (!isHidden(at(s), size, over)) return;
+    const { x, y } = freePlace(size, over);
+    map.easeTo({ center: [s.v.lon, s.v.lat], offset: [x - size.width / 2, y - size.height / 2] });
     // the ships are read, not watched: only another selection moves the map
   }, [map, selected]);
 

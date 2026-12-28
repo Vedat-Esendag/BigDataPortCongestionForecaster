@@ -1,9 +1,9 @@
 // The ships of the run the Now page shows: what is known of each, which ones the filters leave, in
-// which order and with which words, as pure functions (ships.test.ts). The list and the map both
-// draw what comes out of here.
+// which order and with which words, as pure functions (ships.test.ts). The list, the map and the
+// card of a ship draw what comes out of here.
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status } from "../api.ts";
-import { clock, dateKey, day } from "../time.ts";
+import { clock, dateKey, day, duration } from "../time.ts";
 import { gapText, judge, type EtaState, type Judged } from "./late.ts";
 import type { Freshness } from "./now.ts";
 
@@ -141,6 +141,49 @@ export function etaCells({ f, judged }: Ship, state: EtaState): EtaCells | null 
     },
     late: judged?.verdict === "late",
   };
+}
+
+// One fact on the card of a ship. The two ETAs have the same notes as in the list; the tone is for
+// ours, when the ship is late or the ETA is paused.
+export interface Fact {
+  label: string;
+  value: string;
+  note?: string;
+  tone?: "late" | "paused";
+}
+
+// What /vessels/{mmsi} says about the visits of a ship. Only the card of a ship in port shows them.
+export type Stays = "loading" | "failed" | { visits: number; usual_stay_min: number | null };
+
+// What matters of a ship in its state. `since`: the day the visits start, null until they are loaded.
+export function cardFacts(s: Ship, state: EtaState, stays: Stays, since: string | null): Fact[] {
+  const { v, f } = s;
+  if (v.status === "in_port") {
+    const seen = (known: (d: Exclude<Stays, string>) => string) =>
+      stays === "loading" ? "Loading" : stays === "failed" ? "Not loaded" : known(stays);
+    return [
+      { label: "Length", value: v.length === null ? "Unknown" : `${v.length} m` },
+      { label: "Kind", value: v.merchant ? "Merchant" : "Other" },
+      { label: since ? `Visits since ${since}` : "Visits", value: seen((d) => (d.visits ? String(d.visits) : "None seen")) },
+      { label: "Usual stay", value: seen((d) => (d.usual_stay_min === null ? "Unknown" : duration(d.usual_stay_min))) },
+    ];
+  }
+  const way: Fact[] = [{ label: "Speed", value: v.sog === null ? "Unknown" : `${v.sog.toFixed(1)} kn` }];
+  if (f) way.unshift({ label: "Distance", value: `${f.distance_nm.toFixed(1)} nm` });
+  if (v.status !== "heading_in") return way;
+  const cells = etaCells(s, state);
+  if (!cells) return [{ label: "ETA", value: "Not predicted" }, ...way];
+  const { provided, predicted, late } = cells;
+  return [
+    { label: "Provided ETA", value: provided.time, note: provided.note },
+    {
+      label: "Predicted ETA",
+      value: `${predicted.time} ${predicted.range}`.trim(),
+      note: predicted.note,
+      tone: late ? "late" : state === "paused" ? "paused" : undefined,
+    },
+    ...way,
+  ];
 }
 
 const DOING: Record<Status, string> = {

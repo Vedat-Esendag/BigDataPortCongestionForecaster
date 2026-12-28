@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo } from "../api.ts";
 import {
-  coming, counts, emptyText, etaCells, etaState, matches, nameOf, noShipsText, others, rowsOfRun, shipsOf, shown,
-  type EtaState, type LiveFilter, type Ship,
+  cardFacts, coming, counts, emptyText, etaCells, etaState, matches, nameOf, noShipsText, others, rowsOfRun, shipsOf, shown,
+  type EtaState, type LiveFilter, type Ship, type Stays,
 } from "./ships.ts";
 
 const RUN = "2026-12-15T17:15:00Z"; // 18:15 Danish time
@@ -196,4 +196,45 @@ test("what stands in place of the list when the run has no ships", () => {
   assert.equal(noShipsText("no_runs"), "No positions: no ETA run is stored yet.");
   assert.equal(noShipsText("ships_unknown"), "No positions: the newest ships could not be loaded.");
   assert.equal(noShipsText("current"), "No ships in this run.");
+});
+
+// The facts on the card of a ship, one text each: "label: value (note)"
+const facts = (v: Partial<LiveVessel>, f: Partial<ForecastVessel> | null, state: EtaState = "current", stays: Stays = "loading", since: string | null = "1 Aug") => {
+  const ship = shipsOf([live(v)], f && [row(f)], state)[0];
+  return cardFacts(ship, state, stays, since).map((x) => `${x.label}: ${x.value}${x.note ? ` (${x.note})` : ""}`);
+};
+
+test("the card of a ship coming in: its two ETAs, the distance and the speed", () => {
+  assert.deepEqual(facts({ sog: 8.36 }, { crew_eta: "2026-12-15T12:00:00Z" }), [
+    "Provided ETA: 13:00 (from the ship)", "Predicted ETA: 18:31 ±13 min (5 h 31 late)", "Distance: 4.3 nm", "Speed: 8.4 kn",
+  ]);
+  const late = cardFacts(shipsOf([live({})], [row({ crew_eta: "2026-12-15T12:00:00Z" })], "current")[0], "current", "loading", null);
+  assert.deepEqual(late.map((x) => x.tone), [undefined, "late", undefined, undefined]);
+  assert.deepEqual(facts({}, { crew_eta: null, range_min: null }).slice(0, 2), ["Provided ETA: None (not sent)", "Predicted ETA: 18:31"]);
+  assert.equal(facts({}, { crew_eta: "2026-12-14T17:30:00Z" })[0], "Provided ETA: 18:30 (out of date, 14 Dec)");
+});
+
+test("the card of a ship coming in while its ETAs are paused, not loaded or not predicted", () => {
+  assert.deepEqual(facts({}, { crew_eta: "2026-12-15T12:00:00Z" }, "paused").slice(0, 2), ["Provided ETA: 13:00 (from the ship)", "Predicted ETA: 18:31 ±13 min (paused)"]);
+  assert.equal(cardFacts(shipsOf([live({})], [row({})], "paused")[0], "paused", "loading", null)[1].tone, "paused");
+  for (const state of ["loading", "failed"] as const) {
+    assert.deepEqual(facts({ sog: 3 }, null, state), ["Provided ETA: –", "Predicted ETA: –", "Speed: 3.0 kn"], state);
+  }
+  const pilot = cardFacts(shipsOf([live({ ship_type: "Pilot", sog: 9 })], [], "current")[0], "current", "loading", null);
+  assert.deepEqual(pilot.map((x) => `${x.label}: ${x.value}`), ["ETA: Not predicted", "Speed: 9.0 kn"]);
+});
+
+test("the card of a ship in port: what it is and how often it was here", () => {
+  const port = (stays: Stays, v: Partial<LiveVessel> = {}, since: string | null = "1 Aug") => facts({ status: "in_port", ...v }, null, "current", stays, since);
+  assert.deepEqual(port({ visits: 38, usual_stay_min: 340 }), ["Length: 120 m", "Kind: Merchant", "Visits since 1 Aug: 38", "Usual stay: 5 h 40 min"]);
+  assert.deepEqual(port({ visits: 1, usual_stay_min: null }, { length: null, merchant: false }), ["Length: Unknown", "Kind: Other", "Visits since 1 Aug: 1", "Usual stay: Unknown"]);
+  assert.deepEqual(port({ visits: 0, usual_stay_min: null }).slice(2), ["Visits since 1 Aug: None seen", "Usual stay: Unknown"]);
+  assert.deepEqual(port("loading").slice(2), ["Visits since 1 Aug: Loading", "Usual stay: Loading"]);
+  assert.deepEqual(port("failed").slice(2), ["Visits since 1 Aug: Not loaded", "Usual stay: Not loaded"]);
+  assert.equal(port("loading", {}, null)[2], "Visits: Loading", "the date comes with the visits");
+});
+
+test("the card of a ship that waits or leaves: the distance and the speed", () => {
+  assert.deepEqual(facts({ status: "waiting_off_port", sog: 0.2 }, { status: "waiting_off_port", eta: null }), ["Distance: 4.3 nm", "Speed: 0.2 kn"]);
+  assert.deepEqual(facts({ status: "leaving", sog: null }, null), ["Speed: Unknown"], "without a row there is no distance");
 });

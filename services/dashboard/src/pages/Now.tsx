@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ForecastVessel, LiveVessel, RunInfo, VesselDetail, Visit } from "../api.ts";
+import type { ForecastVessel, LiveVessel, RunInfo, Visit } from "../api.ts";
 import { useOpenVessel } from "../App.tsx";
 import { BarChart } from "../components/BarChart.tsx";
 import { HarbourMap } from "../components/HarbourMap.tsx";
 import { RunButtons } from "../components/RunButtons.tsx";
+import { ShipCard } from "../components/ShipCard.tsx";
 import { ShipPanel } from "../components/ShipPanel.tsx";
 import { Failed, Loading } from "../components/State.tsx";
-import { AMBER, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel, kindText, STATUS_LABEL } from "../groups.ts";
+import { AMBER, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel } from "../groups.ts";
 import {
   addressOf, arrivalsByHour, countBy, freshness, freshnessText, headText, lastPosition, missedRuns, portLimits,
   replayRuns, runInAddress, waitText, withRun, type Freshness,
 } from "../logic/now.ts";
 import { etaState, rowsOfRun, shipsOf, shown, type LiveFilter, type Ship } from "../logic/ships.ts";
 import { RUNS_LOADED } from "../settings.ts";
-import { clock, day, dayClock, duration, now, weekday, WEEKDAYS } from "../time.ts";
+import { day, dayClock, now, weekday, WEEKDAYS } from "../time.ts";
 import { useApi, type ApiState } from "../useApi.ts";
 
 const POLL = 60_000;
@@ -52,15 +53,22 @@ export default function Now({ address }: { address: string }) {
   const etaRows = replay ? forecast.data : rowsOfRun(rows, forecast.data, runs);
   const noEtas = !etaRows && rows.length ? (forecast.error ?? live.error) : null;
   const etas = etaState(live.data, etaRows, noEtas !== null, state.kind);
-  const paused = etas === "paused";
   const ships = useMemo(() => shipsOf(live.data ?? [], etaRows, etas), [live.data, etaRows, etas]);
   const visible = useMemo(() => shown(ships, filter), [ships, filter]);
-  const etaByVessel = new Map((etaRows ?? []).map((f) => [f.mmsi, f]));
   const limits = useMemo(() => (visits.data ? portLimits(visits.data) : null), [visits.data]);
   // Who is in port now? While the ships are old nobody knows, so nobody knows the wait either
   const waitOf = (s: Ship) =>
     state.kind === "loading" || visits.loading ? null : waitText(s.v.merchant, rows, state.kind === "current" ? limits : null);
-  const sel = rows.find((v) => v.mmsi === selected) ?? null;
+  // The card of the selected ship. It closes for good when a filter hides the ship
+  const chosen = visible.find((s) => s.v.mmsi === selected) ?? null;
+  if (selected !== null && !chosen) setSelected(null);
+  // A second click on the same ship lets it go
+  const select = (mmsi: number | null) => setSelected(mmsi === selected ? null : mmsi);
+  const closeCard = (byKeyboard: boolean) => {
+    // The focus would go with the card: bring it back to the ship in the list
+    if (byKeyboard) document.querySelector<HTMLElement>('.ship-row[aria-current="true"]')?.focus();
+    setSelected(null);
+  };
   const again = () => {
     live.retry();
     forecast.retry();
@@ -138,7 +146,7 @@ export default function Now({ address }: { address: string }) {
               failed={noEtas === null || state.kind === "ships_unknown" ? null : { error: noEtas, retry: again }}
               selected={selected}
               hovered={hovered}
-              onSelect={setSelected}
+              onSelect={select}
               onHover={setHovered}
             />
 
@@ -150,16 +158,16 @@ export default function Now({ address }: { address: string }) {
                 all={live.data}
                 selected={selected}
                 hovered={hovered}
-                onSelect={setSelected}
+                onSelect={select}
                 onHover={setHovered}
               />
-              {sel && (
-                <SelectedCard
-                  v={sel}
-                  f={etaByVessel.get(sel.mmsi) ?? null}
-                  paused={paused}
-                  onClose={() => setSelected(null)}
-                  onOpen={() => openVessel(sel.mmsi)}
+              {chosen && (
+                <ShipCard
+                  ship={chosen}
+                  etas={etas}
+                  since={visits.data?.length ? day(visits.data[0].arrival) : null}
+                  onClose={closeCard}
+                  onOpen={() => openVessel(chosen.v.mmsi)}
                 />
               )}
               <aside className="float weather" aria-label="Weather">
@@ -231,70 +239,6 @@ function FreshnessMessage({ state, earlier, failed }: {
         </>
       )}
     </div>
-  );
-}
-
-function SelectedCard({ v, f, paused, onClose, onOpen }: {
-  v: LiveVessel; f: ForecastVessel | null; paused: boolean; onClose: () => void; onOpen: () => void;
-}) {
-  const detail = useApi<VesselDetail>(`/vessels/${v.mmsi}`);
-  const p = detail.data?.profile ?? null;
-  const size = v.length === null ? "not sent" : v.width ? `${v.length} × ${v.width} m` : `${v.length} m`;
-  const draught = p?.draught_min == null ? "not sent" : p.draught_min === p.draught_max ? `${p.draught_min} m` : `${p.draught_min} to ${p.draught_max} m`;
-  return (
-    <section className="float selected-card" aria-labelledby="sel-h">
-      <button type="button" className="close" onClick={onClose} aria-label="Close the selected vessel">
-        ×
-      </button>
-      <h2 id="sel-h">{v.name ?? `MMSI ${v.mmsi}`}</h2>
-      <p className="small">
-        <span className="dot" style={{ background: groupColor(v.group), marginRight: 6 }} aria-hidden="true" />
-        {kindText(v.group, v.ship_type)}
-      </p>
-      <p style={{ marginTop: 8 }}>
-        <strong>{STATUS_LABEL[v.status]}</strong>
-        <span className="small">, position {clock(v.position_ts)}</span>
-        {f?.eta && !paused && <span>, our ETA {clock(f.eta)}{f.range_min !== null ? ` ±${f.range_min} min` : ""}</span>}
-        {f?.eta && paused && <span className="small">, ETA {clock(f.eta)} from the run at {clock(f.scored_at)}, paused</span>}
-      </p>
-      <div className="quad">
-        <div>
-          <div className="label">Speed</div>
-          <div className="value">{v.sog === null ? "none" : `${v.sog} kn`}</div>
-        </div>
-        <div>
-          <div className="label">Course</div>
-          <div className="value">{v.cog === null ? "none" : `${Math.round(v.cog)}°`}</div>
-        </div>
-        <div>
-          <div className="label">Visits</div>
-          <div className="value">{detail.data ? detail.data.visits : "none"}</div>
-        </div>
-        <div>
-          <div className="label">Usual stay</div>
-          <div className="value">{detail.data?.usual_stay_min ? duration(detail.data.usual_stay_min) : "none"}</div>
-        </div>
-      </div>
-      <dl className="kv">
-        <dt>Flag</dt>
-        <dd>{v.flag ?? "unknown"}</dd>
-        <dt>Size</dt>
-        <dd>{size}</dd>
-        <dt>Draught</dt>
-        <dd>{draught}</dd>
-        <dt>IMO</dt>
-        <dd>{v.imo ?? "not sent"}</dd>
-        <dt>Destination</dt>
-        <dd>{p?.destinations?.[0] ?? "none sent"}</dd>
-        <dt>Last seen</dt>
-        <dd>{dayClock(v.position_ts)}</dd>
-      </dl>
-      <div className="actions">
-        <button type="button" className="btn primary" onClick={onOpen}>
-          Open vessel
-        </button>
-      </div>
-    </section>
   );
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel } from "../api.ts";
 import type { EtaState } from "./late.ts";
-import { fitsAgain, isHidden, isMoving, mapLabel, NAMES_FROM_ZOOM, pinText, placeTexts } from "./map.ts";
+import { fitsAgain, freePlace, isHidden, isMoving, mapLabel, NAMES_FROM_ZOOM, pinText, placeTexts } from "./map.ts";
 import { shipsOf } from "./ships.ts";
 
 const live = (o: Partial<LiveVessel>): LiveVessel => ({
@@ -76,6 +76,22 @@ test("a ship is hidden outside the map and behind what floats over it", () => {
   assert.equal(isHidden({ x: 600, y: 100 }, map, []), false);
   for (const p of [{ x: -1, y: 300 }, { x: 801, y: 300 }, { x: 400, y: -1 }, { x: 400, y: 601 }]) assert.equal(isHidden(p, map, []), true);
   assert.equal(isHidden({ x: 795, y: 300 }, map, []), true, "half of its pin is cut off");
+});
+
+test("a hidden ship comes to the middle of the map, or to the nearest place below or left of it that is free", () => {
+  const map = { width: 800, height: 600 };
+  assert.deepEqual(freePlace(map, []), { x: 400, y: 300 });
+  // on a phone the card covers the middle, so the ship comes right below it
+  const phone = { width: 345, height: 496 };
+  const card = { left: 43, top: 12, right: 333, bottom: 250 };
+  const below = freePlace(phone, [card]);
+  assert.equal(below.x, 172.5);
+  assert.ok(below.y > 250 && below.y < 280, `right below the card: ${below.y}`);
+  assert.equal(isHidden(below, phone, [card]), false);
+  // a card down to the lower edge leaves only the left side
+  const beside = freePlace(map, [{ left: 380, top: 12, right: 788, bottom: 600 }]);
+  assert.deepEqual([beside.x < 380, beside.y], [true, 300]);
+  assert.deepEqual(freePlace(map, [{ left: 0, top: 0, right: 800, bottom: 600 }]), { x: 400, y: 300 }, "nothing is free: the middle");
 });
 
 test("the map says how many ships it draws", () => {
