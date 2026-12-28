@@ -67,9 +67,9 @@ export const AMBER = "#E39B00";
 
 export const NO_TYPE = "Type not received";
 
-// The AIS type in plain words.
+// The AIS type in plain words. "Undefined" is AIS type 0: the crew set none.
 export function typeName(shipType: string | null): string {
-  if (shipType === null) return NO_TYPE;
+  if (shipType === null || shipType === "Undefined") return NO_TYPE;
   return { HSC: "Fast craft", SAR: "Rescue" }[shipType] ?? shipType;
 }
 

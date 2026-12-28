@@ -55,6 +55,7 @@ test("an empty answer has no run in it: it counts when the run had no ETAs to gi
   assert.deepEqual(rowsOfRun(LIVE, [], [run(4, "2026-12-15T17:00:00Z"), run(0)]), []);
   assert.equal(rowsOfRun(LIVE, [], [run(4)]), null, "the run had four, so this answer is of another run");
   assert.equal(rowsOfRun(LIVE, [], [run(0, "2026-12-15T17:00:00Z")]), null, "this run is not in the list yet");
+  assert.deepEqual(rowsOfRun(LIVE, [], []), [], "the runs could not be loaded: nobody else to ask");
 });
 
 test("what the page knows of the ETAs", () => {

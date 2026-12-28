@@ -22,6 +22,7 @@ test("the ship type in plain words", () => {
   assert.equal(typeName("SAR"), "Rescue");
   assert.equal(typeName("Cargo"), "Cargo");
   assert.equal(typeName(null), "Type not received");
+  assert.equal(typeName("Undefined"), "Type not received", "AIS type 0: the crew set none");
 });
 
 test("the four states, with the colours and words the page, the map and the side panel share", () => {

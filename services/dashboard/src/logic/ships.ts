@@ -25,12 +25,13 @@ export const nameOf = (v: { name: string | null; mmsi: number }) => v.name?.repl
 
 // The rows of /forecast, null unless they are of the run the ships of /live are from: the two are
 // asked for apart, and a request that fails keeps its old answer. An empty answer does not say which
-// run it is of, but the run itself says how many rows it has.
+// run it is of, but the run itself says how many rows it has. When no run could be loaded at all, the
+// answer stands: the page then says that it can't tell how fresh the ETAs are.
 export function rowsOfRun(ships: LiveVessel[], rows: ForecastVessel[] | null, runs: RunInfo[]): ForecastVessel[] | null {
   const at = ships[0]?.scored_at;
   if (!rows || !at) return null;
   if (rows.length) return rows[0].scored_at === at ? rows : null;
-  return runs.find((r) => r.scored_at === at)?.ships === 0 ? rows : null;
+  return !runs.length || runs.find((r) => r.scored_at === at)?.ships === 0 ? rows : null;
 }
 
 // `ships` is null while /live loads. `rows`: rowsOfRun.

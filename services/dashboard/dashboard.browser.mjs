@@ -1087,7 +1087,7 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: a type filters the list and the map, and picking a run clears it", async () => {
     const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
-    const every = ["Cargo 9", "Fast craft 9", "Fishing 8", "Other 8", "Dredging 6", "Passenger 3", "Reserved 3", "Tanker 3", "Tug 3", "Pilot 2", "Rescue 2", "Undefined 1"];
+    const every = ["Cargo 9", "Fast craft 9", "Fishing 8", "Other 8", "Dredging 6", "Passenger 3", "Reserved 3", "Tanker 3", "Tug 3", "Pilot 2", "Rescue 2", "Type not received 1"];
     assert.deepEqual(await typeTexts(page), every);
     const words = await gaugeWords(page);
     const button = (name) => types(page).getByRole("button", { name });
@@ -1125,9 +1125,9 @@ describe("Now", { concurrency: 4 }, () => {
       routes: changed(REPLAY, (ships) => Object.assign(ships.find((v) => v.name === "ARK GERMANIA"), { ship_type: null })),
     });
     assert.equal(await rowText(page, "ARK GERMANIA"), "ARK GERMANIA Type not received");
-    assert.ok((await typeTexts(page)).includes("Type not received 1"));
+    assert.equal((await typeTexts(page)).at(-1), "Type not received 2", "with WILHELMINA, whose crew set none");
     await types(page).getByRole("button", { name: "Type not received" }).click();
-    assert.equal(await rows(page).count(), 1);
+    assert.equal(await rows(page).count(), 2);
     assert.match(oneLine(await panel(page).locator(".ship-chip").innerText()), /^Type not received ×/);
     await page.close();
   });
@@ -1339,6 +1339,14 @@ describe("Now", { concurrency: 4 }, () => {
     await message.waitFor();
     assert.ok(await message.getByRole("button", { name: "Try again" }).isVisible());
     assert.equal(await page.getByText("No ETA run is stored").count(), 0);
+    await page.close();
+  });
+
+  test("Now: without any run list the ETAs are paused, not loading for ever", async () => {
+    const { page } = await open("now", { routes: (p) => p.route(/\/api\/forecast\/runs\?/, down) });
+    await page.getByRole("alert").filter({ hasText: "The list of ETA runs could not be loaded" }).waitFor();
+    assert.equal(await gaugeWords(page), "Late ships unknown The ETAs are paused.");
+    assert.equal(await rows(page).count(), 52);
     await page.close();
   });
 

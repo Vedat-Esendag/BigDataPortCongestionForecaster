@@ -207,8 +207,9 @@ export default function Now({ address }: { address: string }) {
   );
 }
 
-// Every stored run the page knows, newest first. The long list loads once; each newer run joins it,
-// so a page left open keeps up. Only after the computer slept through some runs it loads again.
+// Every stored run the page knows, newest first. The long list loads when the page opens and is not
+// polled: each newer run joins it, so a page left open keeps up. Only when the page missed runs,
+// because the computer slept, it loads again.
 function useRuns(newest: RunInfo | null): { runs: RunInfo[]; list: ApiState<RunInfo[]> } {
   const list = useApi<RunInfo[]>(`/forecast/runs?limit=${RUNS_LOADED}`);
   const [joined, setJoined] = useState<RunInfo[]>([]);
