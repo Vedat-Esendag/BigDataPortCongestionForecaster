@@ -18,7 +18,8 @@ export interface Ship {
   judged: Judged | null;
 }
 
-export const nameOf = (v: { name: string | null; mmsi: number }) => v.name ?? `MMSI ${v.mmsi}`;
+// Some crews type two spaces in the name. A page shows one, so the search and the order go by one too
+export const nameOf = (v: { name: string | null; mmsi: number }) => v.name?.replace(/\s+/g, " ").trim() || `MMSI ${v.mmsi}`;
 
 // ---- the ETAs of this run
 

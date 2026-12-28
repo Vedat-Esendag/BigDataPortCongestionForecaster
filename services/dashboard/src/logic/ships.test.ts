@@ -82,6 +82,12 @@ test("the search takes a part of the name or the MMSI, also for a ship without a
   assert.deepEqual(found("2"), ["WINDSUPPLIER", "BALDER R", "MMSI 32"], "12, 21 and 32: any part of it");
 });
 
+test("a name with two spaces in it is sorted and found as it reads", () => {
+  const boats = shipsOf(["DANPILOT  SPAR ES", "DANPILOT LIMA", " "].map((name, i) => live({ mmsi: 41 + i, name, status: "in_port" })), [], "current");
+  assert.deepEqual(names(others(boats)[0].ships), ["DANPILOT LIMA", "DANPILOT SPAR ES", "MMSI 43"]);
+  assert.deepEqual(names(boats.filter((s) => matches(s, { ...all, q: "danpilot spar" }))), ["DANPILOT SPAR ES"]);
+});
+
 test("the ships by type, the largest group first, with a name for a type that was not received", () => {
   assert.deepEqual(typeCounts(SHIPS), [
     ["Cargo", 2], ["Fast craft", 2], ["Dredging", 1], ["Passenger", 1], ["Pilot", 1], ["Type not received", 1],
