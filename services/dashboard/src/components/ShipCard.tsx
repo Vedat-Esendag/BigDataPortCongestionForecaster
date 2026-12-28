@@ -8,11 +8,11 @@ import type { EtaState } from "../logic/late.ts";
 import { cardFacts, nameOf, type Ship, type Stays } from "../logic/ships.ts";
 import { useApi } from "../useApi.ts";
 
-export function ShipCard({ ship, etas, since, byKeyboard, onClose, onOpen }: {
+export function ShipCard({ ship, etas, period, byKeyboard, onClose, onOpen }: {
   ship: Ship;
   etas: EtaState;
-  // The day the visits start, null until they are loaded
-  since: string | null;
+  // The days the visits cover, null until they are loaded
+  period: string | null;
   // Was the ship picked with the keyboard? And was the card closed with it?
   byKeyboard: boolean;
   onClose: (byKeyboard: boolean) => void;
@@ -46,7 +46,7 @@ export function ShipCard({ ship, etas, since, byKeyboard, onClose, onOpen }: {
         ×
       </button>
       <dl>
-        {cardFacts(ship, etas, stays, since).map((fact) => (
+        {cardFacts(ship, etas, stays, period).map((fact) => (
           <div key={fact.label} className={fact.tone}>
             <dt>{fact.label}</dt>
             <dd>

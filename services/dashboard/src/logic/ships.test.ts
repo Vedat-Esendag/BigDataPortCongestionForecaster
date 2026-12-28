@@ -221,9 +221,9 @@ test("what stands in place of the list when the run has no ships", () => {
 });
 
 // The facts on the card of a ship, one text each: "label: value (note)"
-const facts = (v: Partial<LiveVessel>, f: Partial<ForecastVessel> | null, state: EtaState = "current", stays: Stays = "loading", since: string | null = "1 Aug") => {
+const facts = (v: Partial<LiveVessel>, f: Partial<ForecastVessel> | null, state: EtaState = "current", stays: Stays = "loading", period: string | null = "1 Aug to 8 Dec") => {
   const ship = shipsOf([live(v)], f && [row(f)], state)[0];
-  return cardFacts(ship, state, stays, since).map((x) => `${x.label}: ${x.value}${x.note ? ` (${x.note})` : ""}`);
+  return cardFacts(ship, state, stays, period).map((x) => `${x.label}: ${x.value}${x.note ? ` (${x.note})` : ""}`);
 };
 
 test("the card of a ship coming in: its two ETAs, the distance and the speed", () => {
@@ -247,13 +247,13 @@ test("the card of a ship coming in while its ETAs are paused, not loaded or not 
 });
 
 test("the card of a ship in port: what it is and how often it was here", () => {
-  const port = (stays: Stays, v: Partial<LiveVessel> = {}, since: string | null = "1 Aug") => facts({ status: "in_port", ...v }, null, "current", stays, since);
-  assert.deepEqual(port({ visits: 38, usual_stay_min: 340 }), ["Length: 120 m", "Kind: Merchant", "Visits since 1 Aug: 38", "Usual stay: 5 h 40 min"]);
-  assert.deepEqual(port({ visits: 1, usual_stay_min: null }, { length: null, merchant: false }), ["Length: Unknown", "Kind: Other", "Visits since 1 Aug: 1", "Usual stay: Unknown"]);
-  assert.deepEqual(port({ visits: 0, usual_stay_min: null }).slice(2), ["Visits since 1 Aug: None seen", "Usual stay: Unknown"]);
-  assert.deepEqual(port("loading").slice(2), ["Visits since 1 Aug: Loading", "Usual stay: Loading"]);
-  assert.deepEqual(port("failed").slice(2), ["Visits since 1 Aug: Not loaded", "Usual stay: Not loaded"]);
-  assert.equal(port("loading", {}, null)[2], "Visits: Loading", "the date comes with the visits");
+  const port = (stays: Stays, v: Partial<LiveVessel> = {}, period: string | null = "1 Aug to 8 Dec") => facts({ status: "in_port", ...v }, null, "current", stays, period);
+  assert.deepEqual(port({ visits: 38, usual_stay_min: 340 }), ["Length: 120 m", "Kind: Merchant", "Visits 1 Aug to 8 Dec: 38", "Usual stay: 5 h 40 min"]);
+  assert.deepEqual(port({ visits: 1, usual_stay_min: null }, { length: null, merchant: false }), ["Length: Unknown", "Kind: Other", "Visits 1 Aug to 8 Dec: 1", "Usual stay: Unknown"]);
+  assert.deepEqual(port({ visits: 0, usual_stay_min: null }).slice(2), ["Visits 1 Aug to 8 Dec: None seen", "Usual stay: Unknown"]);
+  assert.deepEqual(port("loading").slice(2), ["Visits 1 Aug to 8 Dec: Loading", "Usual stay: Loading"]);
+  assert.deepEqual(port("failed").slice(2), ["Visits 1 Aug to 8 Dec: Not loaded", "Usual stay: Not loaded"]);
+  assert.equal(port("loading", {}, null)[2], "Visits: Loading", "the days come with the visits");
 });
 
 test("the card of a ship that waits or leaves: the distance and the speed", () => {

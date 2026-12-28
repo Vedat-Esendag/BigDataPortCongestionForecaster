@@ -172,7 +172,7 @@ export default function Now({ address }: { address: string }) {
                 <ShipCard
                   ship={chosen}
                   etas={etas}
-                  since={visits.data?.length ? day(visits.data[0].arrival) : null}
+                  period={visits.data?.length ? `${day(visits.data[0].arrival)} to ${day(visits.data[visits.data.length - 1].arrival)}` : null}
                   byKeyboard={byKeyboard}
                   onClose={closeCard}
                   onOpen={() => openVessel(chosen.v.mmsi)}

@@ -210,7 +210,7 @@ const the1815Run = async (page) => {
   assert.equal(await page.locator(".lede").innerText(), "57 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
   assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
   assert.equal(await gaugeWords(page), `0 merchant ships late ${gaugeText("current", gauge([]), "").action} + 1 smaller ship late. ${fineText(GAUGE)}`);
-  const wait = "No wait expected. 53 ships in port, the most seen before is 69.";
+  const wait = "No wait expected. 53 ships in port, the most seen before is at least 69.";
   assert.deepEqual((await rows(page).allInnerTexts()).slice(0, 4).map(oneLine), [
     `FIRMUS Fast craft, 4.3 nm out Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${wait}`,
     `MASTER Fast craft, 4.8 nm out Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${wait}`,
@@ -344,7 +344,7 @@ describe("Now", { concurrency: 4 }, () => {
       at("2026-12-15T16:45:00Z", "2026-12-15T16:50:00Z"),
     ]);
     await row(late, "ROTRA VENTE").getByText("1 h 18 late").waitFor();
-    await row(late, "ROTRA VENTE").getByText("No wait expected. 3 merchant ships in port, the most seen before is 14.").waitFor();
+    await row(late, "ROTRA VENTE").getByText("No wait expected. 3 merchant ships in port, the most seen before is at least 14.").waitFor();
     assert.equal(await gaugeWords(late), expectedGauge("late"));
 
     await row(old, "ROTRA VENTE").getByText("out of date, 9 Dec").waitFor();
@@ -394,7 +394,7 @@ describe("Now", { concurrency: 4 }, () => {
         for (let i = 0; i < 16; i += 1) ships.push({ ...parked, mmsi: 900 + i, name: `EXTRA ${i}` });
       }),
     });
-    await row(page, "FIRMUS").getByText("May have to wait. 69 ships in port, the most seen before is 69.").waitFor();
+    await row(page, "FIRMUS").getByText("May have to wait. 69 ships in port, the most seen before is at least 69.").waitFor();
     await page.close();
   });
 
@@ -701,9 +701,9 @@ describe("Now", { concurrency: 4 }, () => {
     assert.equal(master.text, `Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${master.way}`);
     const balder = await facts("BALDER R");
     assert.equal(balder.text, balder.way);
-    assert.equal((await facts("ARK GERMANIA")).text, "Length 196 m Kind Merchant Visits since 1 Aug 38 Usual stay 5 h 40 min");
-    assert.equal((await facts("MENJA")).text, "Length 50 m Kind Other Visits since 1 Aug 1 Usual stay Unknown");
-    assert.equal((await facts("SILVER CRYSTAL")).text, "Length Unknown Kind Other Visits since 1 Aug None seen Usual stay Unknown", "the API answers 404: it knows no visit and no profile");
+    assert.equal((await facts("ARK GERMANIA")).text, "Length 196 m Kind Merchant Visits 1 Aug to 8 Dec 38 Usual stay 5 h 40 min");
+    assert.equal((await facts("MENJA")).text, "Length 50 m Kind Other Visits 1 Aug to 8 Dec 1 Usual stay Unknown");
+    assert.equal((await facts("SILVER CRYSTAL")).text, "Length Unknown Kind Other Visits 1 Aug to 8 Dec None seen Usual stay Unknown", "the API answers 404: it knows no visit and no profile");
     assert.deepEqual(errors, []);
     await page.close();
   });
@@ -723,10 +723,10 @@ describe("Now", { concurrency: 4 }, () => {
     });
     await row(page, "ARK GERMANIA").click();
     await card(page).waitFor();
-    assert.match(await cardText(page), / Visits since 1 Aug Loading Usual stay Loading Open vessel$/);
+    assert.match(await cardText(page), / Visits 1 Aug to 8 Dec Loading Usual stay Loading Open vessel$/);
     fail();
     await card(page).getByText("Not loaded").first().waitFor();
-    assert.match(await cardText(page), / Visits since 1 Aug Not loaded Usual stay Not loaded Open vessel$/);
+    assert.match(await cardText(page), / Visits 1 Aug to 8 Dec Not loaded Usual stay Not loaded Open vessel$/);
     assert.doesNotMatch(await cardText(page), /none/i);
     await page.close();
   });
@@ -1305,6 +1305,13 @@ describe("Now", { concurrency: 4 }, () => {
     await message.waitFor();
     assert.equal(await message.innerText(), "The last ETA run was at Wed 16 Dec 01:15 (1 h 5 min ago). The ETAs are paused until a new run comes in.");
     await page.close();
+    // also when that run saw no ships: an old run says nothing about the feed
+    const { page: empty } = await open("now", { now: "2027-01-13T10:05:00Z", routes: silentFeed });
+    await empty.getByRole("alert").waitFor();
+    assert.deepEqual(await empty.getByRole("alert").allInnerTexts(), ["The last ETA run was at Wed 13 Jan 10:00 (1 h 5 min ago). The ETAs are paused until a new run comes in."]);
+    assert.equal(await gaugeWords(empty), "Late ships unknown No ships in this run.");
+    assert.equal(await empty.getByText(/silent/).count(), 0);
+    await empty.close();
   });
 
   test("Now: a fresh run whose newest position is over 30 minutes old", async () => {
@@ -1358,7 +1365,7 @@ describe("Now", { concurrency: 4 }, () => {
     const { page } = await open("now", {
       routes: (p) => p.route(/\/api\/forecast\/runs\?limit=1$/, (r) => r.fulfill({ status: 503, json: { detail: "down", store: "cassandra" } })),
     });
-    const message = page.getByRole("alert").filter({ hasText: "The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are." });
+    const message = page.getByRole("alert").filter({ hasText: "The time of the last ETA run could not be loaded, so the page cannot tell how fresh the positions and ETAs are." });
     await message.waitFor();
     assert.ok(await message.getByRole("button", { name: "Try again" }).isVisible());
     assert.equal(await page.getByText("No ETA run is stored").count(), 0);
@@ -1367,7 +1374,7 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: without any run list the ETAs are paused, not loading for ever", async () => {
     const { page } = await open("now", { routes: (p) => p.route(/\/api\/forecast\/runs\?/, down) });
-    await page.getByRole("alert").filter({ hasText: "The list of ETA runs could not be loaded" }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "The time of the last ETA run could not be loaded" }).waitFor();
     assert.equal(await gaugeWords(page), "Late ships unknown The ETAs are paused.");
     assert.equal(await rows(page).count(), 52);
     await page.close();

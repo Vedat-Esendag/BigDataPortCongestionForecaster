@@ -27,11 +27,12 @@ export type Freshness =
   | { kind: "loading" | "current" }
   // No ETA run is stored at all
   | { kind: "no_runs" }
-  // No ships in the newest run: since the last position, null when no stored run has one
+  // No ships in the newest run, and that run is fresh: since the last position, null when no stored run
+  // has one
   | { kind: "silent"; since: string | null }
   // The time of the newest run could not be loaded
   | { kind: "run_unknown" }
-  // The ETA job stopped: since its last run
+  // The ETA job stopped: since its last run, whether that saw ships or not
   | { kind: "run_stopped"; since: string }
   // The run is fresh, but its newest position is not. A few minutes in every feed outage
   | { kind: "old_positions"; since: string }
@@ -62,7 +63,8 @@ export function freshness(
   const run = newest.data?.[0] ?? null;
   if (newest.data && !run) return { kind: "no_runs" };
   if (live.error && run && ships && behind(ships, run)) return { kind: "ships_unknown", run: ships[0]?.scored_at ?? null };
-  if (ships && !ships.length && old(lastSeen) && (run || lastSeen)) return { kind: "silent", since: lastSeen };
+  // Without a fresh run nobody knows about the feed: then it is the ETA job that stopped
+  if (run && !old(run.scored_at) && ships && !ships.length && old(lastSeen)) return { kind: "silent", since: lastSeen };
   if (newest.error && (!run || old(run.scored_at))) return { kind: "run_unknown" };
   if (!run || !ships) return { kind: "loading" };
   if (old(run.scored_at)) return { kind: "run_stopped", since: run.scored_at };
@@ -87,7 +89,7 @@ export function freshnessText(state: Freshness, now: number, earlier: boolean | 
       return text;
     }
     case "run_unknown":
-      return ["The list of ETA runs could not be loaded, so the page cannot tell how fresh the positions and ETAs are."];
+      return ["The time of the last ETA run could not be loaded, so the page cannot tell how fresh the positions and ETAs are."];
     case "run_stopped":
       return [`The last ETA run was at ${at(state.since)}`, "The ETAs are paused until a new run comes in."];
     case "old_positions":
@@ -153,7 +155,8 @@ export interface PortLimits {
   all: number | null;
 }
 
-// Only visits with a departure count: without one, nobody knows how long the ship was there.
+// Only visits with a departure count: without one, nobody knows how long the ship was there. So the
+// real number can be higher, and the page says "at least".
 function mostAtOnce(visits: Visit[]): number | null {
   const moves = visits
     .filter((v) => v.departure)
@@ -188,7 +191,7 @@ export function waitText(merchant: boolean, ships: LiveVessel[], limits: PortLim
   const inPort = ships.filter((v) => v.status === "in_port" && (v.merchant || !merchant)).length;
   return {
     answer: inPort < most ? "No wait expected." : "May have to wait.",
-    why: `${plural(inPort, merchant ? "merchant ship" : "ship")} in port, the most seen before is ${most}.`,
+    why: `${plural(inPort, merchant ? "merchant ship" : "ship")} in port, the most seen before is at least ${most}.`,
   };
 }
 

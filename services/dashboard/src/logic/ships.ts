@@ -164,8 +164,9 @@ export interface Fact {
 // What /vessels/{mmsi} says about the visits of a ship. Only the card of a ship in port shows them.
 export type Stays = "loading" | "failed" | { visits: number; usual_stay_min: number | null };
 
-// What matters of a ship in its state. `since`: the day the visits start, null until they are loaded.
-export function cardFacts(s: Ship, state: EtaState, stays: Stays, since: string | null): Fact[] {
+// What matters of a ship in its state. `period`: the days the visits cover, "1 Aug to 8 Dec", null until
+// they are loaded.
+export function cardFacts(s: Ship, state: EtaState, stays: Stays, period: string | null): Fact[] {
   const { v, f } = s;
   if (v.status === "in_port") {
     const seen = (known: (d: Exclude<Stays, string>) => string) =>
@@ -173,7 +174,7 @@ export function cardFacts(s: Ship, state: EtaState, stays: Stays, since: string 
     return [
       { label: "Length", value: v.length === null ? "Unknown" : `${v.length} m` },
       { label: "Kind", value: v.merchant ? "Merchant" : "Other" },
-      { label: since ? `Visits since ${since}` : "Visits", value: seen((d) => (d.visits ? String(d.visits) : "None seen")) },
+      { label: period ? `Visits ${period}` : "Visits", value: seen((d) => (d.visits ? String(d.visits) : "None seen")) },
       { label: "Usual stay", value: seen((d) => (d.usual_stay_min === null ? "Unknown" : duration(d.usual_stay_min))) },
     ];
   }

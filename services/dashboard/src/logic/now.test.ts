@@ -64,10 +64,13 @@ test("the newest ships could not be loaded: which run the page shows instead", (
   assert.deepEqual(state({ now: 16, newest: silent, ships: [], shipsError: "down", last: after(-90) }), { kind: "silent", since: after(-90) });
 });
 
-test("a silent feed: no ships and an old last position, whatever the age of the run", () => {
+test("a silent feed: no ships and an old last position, while the ETA job still runs", () => {
   const last = after(-60 * 24 * 5);
   assert.deepEqual(state({ now: 5, ships: [], last }), { kind: "silent", since: last });
-  assert.deepEqual(state({ now: STALE_MIN + 90, ships: [], last }), { kind: "silent", since: last });
+  assert.deepEqual(state({ now: STALE_MIN, ships: [], last }), { kind: "silent", since: last });
+  assert.deepEqual(state({ now: STALE_MIN + 1, ships: [], last }), { kind: "run_stopped", since: after(0) }, "without a newer run nobody knows about the feed");
+  assert.deepEqual(state({ now: STALE_MIN + 90, ships: [], last }), { kind: "run_stopped", since: after(0) });
+  assert.deepEqual(state({ now: 5, ships: [], newest: null, error: "down", last }), { kind: "run_unknown" });
   assert.deepEqual(state({ now: 5, ships: [] }), { kind: "silent", since: null }, "no stored run has a position");
   assert.deepEqual(state({ now: 5, ships: [], last: after(-1) }), { kind: "current" }, "the feed runs, only no ship is near");
 });
@@ -107,6 +110,9 @@ test("what each state says, with its time", () => {
     "The ETAs are paused until new positions come in.",
   ]);
   assert.deepEqual(freshnessText({ kind: "no_runs" }, now), ["No ETA run is stored yet."]);
+  assert.deepEqual(freshnessText({ kind: "run_unknown" }, now), [
+    "The time of the last ETA run could not be loaded, so the page cannot tell how fresh the positions and ETAs are.",
+  ]);
   assert.deepEqual(freshnessText({ kind: "ships_unknown", run: "2026-12-24T17:00:00Z" }, now), [
     "The newest ships could not be loaded.",
     "The list and the map show the 18:00 run.",
@@ -255,16 +261,16 @@ const limits = { merchant: 4, all: 9 };
 
 test("a merchant ship is compared with the merchant ships in port", () => {
   const text = (n: number) => waitText(true, [...parked(n, true), ...parked(2, false)], limits);
-  assert.deepEqual(text(3), { answer: "No wait expected.", why: "3 merchant ships in port, the most seen before is 4." });
-  assert.deepEqual(text(4), { answer: "May have to wait.", why: "4 merchant ships in port, the most seen before is 4." });
+  assert.deepEqual(text(3), { answer: "No wait expected.", why: "3 merchant ships in port, the most seen before is at least 4." });
+  assert.deepEqual(text(4), { answer: "May have to wait.", why: "4 merchant ships in port, the most seen before is at least 4." });
   assert.equal(text(5).answer, "May have to wait.");
-  assert.equal(text(1).why, "1 merchant ship in port, the most seen before is 4.");
+  assert.equal(text(1).why, "1 merchant ship in port, the most seen before is at least 4.");
 });
 
 test("every other ship is compared with all ships in port", () => {
   const text = (n: number) => waitText(false, [...parked(2, true), ...parked(n - 2, false)], limits);
-  assert.deepEqual(text(8), { answer: "No wait expected.", why: "8 ships in port, the most seen before is 9." });
-  assert.deepEqual(text(9), { answer: "May have to wait.", why: "9 ships in port, the most seen before is 9." });
+  assert.deepEqual(text(8), { answer: "No wait expected.", why: "8 ships in port, the most seen before is at least 9." });
+  assert.deepEqual(text(9), { answer: "May have to wait.", why: "9 ships in port, the most seen before is at least 9." });
   assert.equal(text(10).answer, "May have to wait.");
 });
 
