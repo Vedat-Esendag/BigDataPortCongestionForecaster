@@ -56,21 +56,24 @@ in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
   and says "Late ships unknown" when there are no current ETAs, and when the merchant ships that
   can't be judged (no ETA sent, out of date or not predicted) could change its colour.
 - **Waiting.** The limit is the most ships in port at one moment, counted in the browser from
-  `/visits`, only visits with a departure. On school's visits up to 25 Dec 2026 that is 14 merchant
-  ships and 69 ships in all. A merchant ship is compared with the first number, any other ship with
-  the second. At the limit the page says "May have to wait", without a time: the visits are a few
-  days behind, so for most ships in port they have no arrival yet.
+  `/visits`. On school's visits up to 25 Dec 2026 that is 14 merchant ships and 69 ships in all. Only
+  visits with a departure count, so the real number can be higher: the page says "at least". A
+  merchant ship is compared with the first number, any other ship with the second. At the limit the
+  page says "May have to wait", without a time: the visits are a few days behind, so for most ships
+  in port they have no arrival yet.
 - **Not predicted.** Pilot boats, tugs, port tenders and rescue vessels get no ETA
   (`HARBOUR_CRAFT_TYPES` in `spark/common/eta_dataset.py`).
 - **Replay.** The run is in the address: `#/now?run=2026-12-15T17:15:00Z` (UTC) opens any stored run,
   however old, labelled "Replay of ..., not live". The buttons are "Latest" and the newest 15
   earlier runs with a ship coming in, out of the newest 2000 runs (about 21 days), the most
   `/forecast/runs` gives.
-- **Silent feed.** When the newest run has no ships and the last position is more than 30 minutes
-  old, a red banner says since when, and that the list and the map are empty.
+- **Silent feed.** When the newest run is under 30 minutes old but has no ships, and the last
+  position is more than 30 minutes old, a red banner says since when, and that the list and the map
+  are empty.
 - **Paused ETAs.** When the last ETA run or the newest position is more than 30 minutes old, a red
   banner says so. The ships stay, their ETAs are grey and marked "paused", nothing is called late
-  and the wait is unknown. The same when the page can't load the time of the newest run.
+  and the wait is unknown. The same when the page can't load the time of the last run. An old run
+  says nothing about the feed, so the banner names the ETA job also when that run has no ships.
 - **Weather** is not in the ETAs, and live wind and wave readings are not connected. A note on the
   map says so.
 
