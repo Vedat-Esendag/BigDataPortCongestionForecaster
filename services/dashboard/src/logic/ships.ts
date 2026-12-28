@@ -3,9 +3,10 @@
 // card of a ship draw what comes out of here.
 
 import type { ForecastVessel, LiveVessel, RunInfo, Status } from "../api.ts";
+import { typeName } from "../groups.ts";
 import { clock, dateKey, day, duration } from "../time.ts";
 import { gapText, judge, type EtaState, type Judged } from "./late.ts";
-import type { Freshness } from "./now.ts";
+import { countBy, type Freshness } from "./now.ts";
 
 export type { EtaState };
 
@@ -61,15 +62,16 @@ export const SHOWS: Show[] = ["all", "heading_in", "late", "waiting_off_port", "
 export interface LiveFilter {
   q: string;
   show: Show;
-  group: string | "all";
+  // As typeName gives it, null for every type
+  type: string | null;
   merchantOnly: boolean;
 }
 
-// The search, the merchant button and the group; `inShow` is the row of six filters.
+// The search, the merchant button and the type; `inShow` is the row of six filters.
 export function matches({ v }: Ship, f: LiveFilter): boolean {
   const q = f.q.trim().toLowerCase();
   return (
-    (f.group === "all" || v.group === f.group) &&
+    (f.type === null || typeName(v.ship_type) === f.type) &&
     (!f.merchantOnly || v.merchant) &&
     (!q || nameOf(v).toLowerCase().includes(q) || String(v.mmsi).includes(q))
   );
@@ -89,6 +91,11 @@ export function counts(ships: Ship[], f: LiveFilter, lateKnown: boolean): Record
     return !ships.length || (show === "late" && !n && !lateKnown) ? "–" : String(n);
   };
   return Object.fromEntries(SHOWS.map((show) => [show, count(show)])) as Record<Show, string>;
+}
+
+// How many ships there are of each type, the most first.
+export function typeCounts(ships: Ship[]): [type: string, ships: number][] {
+  return Object.entries(countBy(ships, (s) => typeName(s.v.ship_type))).sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
 }
 
 // ---- the order of the list

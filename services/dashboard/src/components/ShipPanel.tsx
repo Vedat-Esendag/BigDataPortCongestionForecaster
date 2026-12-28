@@ -2,7 +2,7 @@
 // those coming in first, each with its two ETAs and whether it may have to wait.
 
 import { Fragment, type ReactNode } from "react";
-import { GROUP_NOTE, groupLabel, LATE_COLOR, NO_ETA_TYPES, STATUS_COLOR, STATUS_LABEL, typeName } from "../groups.ts";
+import { GROUP_NOTE, LATE_COLOR, NO_ETA_TYPES, NO_TYPE, STATUS_COLOR, STATUS_LABEL, typeName } from "../groups.ts";
 import { gauge, gaugeText, type EtaState } from "../logic/late.ts";
 import type { Freshness, Wait } from "../logic/now.ts";
 import {
@@ -96,9 +96,10 @@ export function ShipPanel({ ships, shown, filter, onFilter, etas, fresh, waitOf,
             </button>
           ))}
         </div>
-        {filter.group !== "all" && (
-          <button type="button" className="ship-chip" onClick={() => onFilter({ ...filter, group: "all" })}>
-            Group: {groupLabel(filter.group)} <span aria-label="Remove">×</span>
+        {filter.type !== null && (
+          <button type="button" className="ship-chip" onClick={() => onFilter({ ...filter, type: null })}>
+            {filter.type === NO_TYPE ? filter.type : `Type: ${filter.type}`} <span aria-hidden="true">×</span>
+            <span className="visually-hidden">, show every type</span>
           </button>
         )}
         <p className="visually-hidden" aria-live="polite">

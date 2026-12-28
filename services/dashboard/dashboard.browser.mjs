@@ -145,6 +145,10 @@ const textsReadable = async (page, what) => {
 const weatherNote = (page) => page.getByRole("complementary", { name: "Weather" });
 const card = (page) => page.getByRole("region", { name: "Selected ship" });
 const cardText = async (page) => oneLine(await card(page).innerText());
+// Under the map: the bars of the types, as "name count", and the hour of the amber bar
+const types = (page) => page.getByRole("group", { name: "Ships by type" });
+const typeTexts = async (page) => (await types(page).getByRole("button").allInnerTexts()).map(oneLine);
+const amberHour = (page) => page.locator('.chart g:has(rect[fill="#E39B00"]) rect[aria-label]').getAttribute("aria-label");
 const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
 const apart = (a, b) => a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
 const middle = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
@@ -874,8 +878,67 @@ describe("Now", { concurrency: 4 }, () => {
     assert.ok(low.below >= 0 && low.below <= 24, `it ends at the window's edge, ${low.below} px above it`);
     const tall = await at(1400);
     assert.equal(tall.high, 780);
-    const next = await page.getByRole("heading", { name: "In port by group" }).boundingBox();
+    const next = await page.getByRole("heading", { name: "Ships by type" }).boundingBox();
     assert.ok(next.y - tall.y - tall.high < 80, "no hole under it in a tall window");
+    await page.close();
+  });
+
+  test("Now: a type filters the list and the map, and picking a run clears it", async () => {
+    const { page, errors } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    const every = ["Cargo 9", "Fast craft 9", "Fishing 8", "Other 8", "Dredging 6", "Passenger 3", "Reserved 3", "Tanker 3", "Tug 3", "Pilot 2", "Rescue 2", "Undefined 1"];
+    assert.deepEqual(await typeTexts(page), every);
+    const words = await gaugeWords(page);
+    const button = (name) => types(page).getByRole("button", { name });
+    const chip = panel(page).locator(".ship-chip");
+    const left = async (n, what) => assert.deepEqual([await rows(page).count(), await pins(page).count(), await mapSays(page)], [n, n, n], what);
+
+    await button("Cargo").click();
+    await left(9, "Cargo");
+    assert.equal(await filterCounts(page), "9 All, 0 Coming in, 0 Late, 0 Waiting, 0 Leaving, 9 In port");
+    assert.match(oneLine(await chip.innerText()), /^Type: Cargo ×/);
+    assert.equal(await button("Cargo").getAttribute("aria-pressed"), "true");
+    assert.deepEqual([await typeTexts(page), await gaugeWords(page)], [every, words], "the bars and the gauge count every ship of the run");
+    await page.screenshot({ path: `${OUT}/now-type-1440.png`, fullPage: true });
+    await chip.click();
+    await left(57, "the chip takes it off");
+    await button("Fast craft").click();
+    await left(9, "Fast craft");
+    await button("Fast craft").click();
+    await left(57, "a second click takes it off");
+
+    await button("Fast craft").click();
+    await page.getByLabel("Find a ship").fill("m");
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await page.getByText("at the 18:00 run").waitFor();
+    assert.equal(await chip.count(), 0);
+    assert.equal(await types(page).locator('[aria-pressed="true"]').count(), 0);
+    assert.equal(await page.getByLabel("Find a ship").inputValue(), "m", "the search stays");
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  test("Now: a ship without a type has its place among the types", async () => {
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: changed(REPLAY, (ships) => Object.assign(ships.find((v) => v.name === "ARK GERMANIA"), { ship_type: null })),
+    });
+    assert.equal(await rowText(page, "ARK GERMANIA"), "ARK GERMANIA Type not received");
+    assert.ok((await typeTexts(page)).includes("Type not received 1"));
+    await types(page).getByRole("button", { name: "Type not received" }).click();
+    assert.equal(await rows(page).count(), 1);
+    assert.match(oneLine(await panel(page).locator(".ship-chip").innerText()), /^Type not received ×/);
+    await page.close();
+  });
+
+  test("Now: the arrivals are of the weekday the page shows, with its hour marked", async () => {
+    const { page } = await open("now");
+    await page.getByRole("heading", { name: "Wednesday arrivals by hour" }).waitFor();
+    await page.getByText("The amber bar is the current hour.").waitFor();
+    assert.match(await amberHour(page), /^01:00:/);
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await page.getByRole("heading", { name: "Tuesday arrivals by hour" }).waitFor();
+    await page.getByText("The amber bar is the hour of this run.").waitFor();
+    assert.match(await amberHour(page), /^18:00:/);
     await page.close();
   });
 
@@ -969,6 +1032,7 @@ describe("Now", { concurrency: 4 }, () => {
     assert.equal(await filterCounts(page), "– All, – Coming in, – Late, – Waiting, – Leaving, – In port");
     assert.equal(await gaugeWords(page), "Late ships unknown No positions: the live feed is silent.");
     assert.equal(oneLine(await panel(page).locator(".ship-list").innerText()), "No positions: the live feed is silent.");
+    assert.equal(await page.getByText("No positions: the live feed is silent.").count(), 3, "beside the gauge, in the list and under the types");
     assert.doesNotMatch(await page.locator("main").innerText(), /\b0 (merchant ships )?late/i);
     assert.deepEqual(errors, []);
     await page.close();
@@ -1048,8 +1112,10 @@ describe("Now", { concurrency: 4 }, () => {
       assert.ok(await page.getByRole("button", { name: "Try again" }).first().isVisible());
       if (path === "now") {
         const message = await page.getByRole("alert").filter({ hasText: "The map and the list could not be loaded" }).boundingBox();
-        const next = await page.getByRole("heading", { name: "In port by group" }).boundingBox();
+        const next = await page.getByRole("heading", { name: "Ships by type" }).boundingBox();
         assert.ok(next.y - message.y - message.height < 80, "no hole where the panel and the map would be");
+        await page.getByText("The ships could not be loaded.", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/No (vessels|ships|positions)/).count(), 0, "it does not claim that there are none");
       }
       await page.screenshot({ path: `${OUT}/${path}-api-down-1440.png`, fullPage: true });
       await page.close();

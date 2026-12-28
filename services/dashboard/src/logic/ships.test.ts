@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ForecastVessel, LiveVessel, RunInfo } from "../api.ts";
 import {
-  cardFacts, coming, counts, emptyText, etaCells, etaState, matches, nameOf, noShipsText, others, rowsOfRun, shipsOf, shown,
+  cardFacts, coming, counts, emptyText, etaCells, etaState, matches, nameOf, noShipsText, others, rowsOfRun, shipsOf, shown, typeCounts,
   type EtaState, type LiveFilter, type Ship, type Stays,
 } from "./ships.ts";
 
@@ -40,7 +40,7 @@ const ROWS = [
   row({ mmsi: 13, eta: "2026-12-15T17:31:40Z", crew_eta: "2026-12-15T12:00:00Z" }),
   row({ mmsi: 21, status: "waiting_off_port", eta: null, range_min: null }),
 ];
-const all: LiveFilter = { q: "", show: "all", group: "all", merchantOnly: false };
+const all: LiveFilter = { q: "", show: "all", type: null, merchantOnly: false };
 const names = (ships: Ship[]) => ships.map((s) => nameOf(s.v));
 const SHIPS = shipsOf(LIVE, ROWS, "current");
 
@@ -82,16 +82,24 @@ test("the search takes a part of the name or the MMSI, also for a ship without a
   assert.deepEqual(found("2"), ["WINDSUPPLIER", "BALDER R", "MMSI 32"], "12, 21 and 32: any part of it");
 });
 
+test("the ships by type, the largest group first, with a name for a type that was not received", () => {
+  assert.deepEqual(typeCounts(SHIPS), [
+    ["Cargo", 2], ["Fast craft", 2], ["Dredging", 1], ["Passenger", 1], ["Pilot", 1], ["Type not received", 1],
+  ]);
+  assert.deepEqual(typeCounts([]), []);
+  assert.deepEqual(names(SHIPS.filter((s) => matches(s, { ...all, type: "Type not received" }))), ["MMSI 32"]);
+});
+
 test("only ships coming in are judged, also when others have a row of ETAs", () => {
   assert.deepEqual(names(SHIPS.filter((s) => s.judged)), ["MASTER", "WINDSUPPLIER", "FIRMUS", "DANPILOT LIMA"]);
 });
 
-test("each filter has its count, after the search, the merchant button and the group", () => {
+test("each filter has its count, after the search, the merchant button and the type", () => {
   assert.deepEqual(counts(SHIPS, all, true), { all: "8", heading_in: "4", late: "1", waiting_off_port: "1", leaving: "0", in_port: "3" });
   assert.deepEqual(counts(SHIPS, { ...all, show: "leaving" }, true).all, "8", "the picked filter itself does not change the counts");
   assert.deepEqual(counts(SHIPS, { ...all, q: "wind" }, true), { all: "2", heading_in: "1", late: "0", waiting_off_port: "0", leaving: "0", in_port: "1" });
   assert.deepEqual(counts(SHIPS, { ...all, merchantOnly: true }, true), { all: "2", heading_in: "0", late: "0", waiting_off_port: "0", leaving: "0", in_port: "2" });
-  assert.deepEqual(counts(SHIPS, { ...all, group: "wind_crew" }, true).heading_in, "2");
+  assert.deepEqual(counts(SHIPS, { ...all, type: "Fast craft" }, true), { all: "2", heading_in: "2", late: "1", waiting_off_port: "0", leaving: "0", in_port: "0" });
 });
 
 test("Late never shows 0 while the late ships are unknown", () => {

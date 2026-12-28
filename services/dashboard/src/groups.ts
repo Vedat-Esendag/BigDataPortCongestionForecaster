@@ -65,9 +65,11 @@ export const LATE_COLOR = "#B8322A";
 
 export const AMBER = "#E39B00";
 
+export const NO_TYPE = "Type not received";
+
 // The AIS type in plain words.
 export function typeName(shipType: string | null): string {
-  if (shipType === null) return "Type not received";
+  if (shipType === null) return NO_TYPE;
   return { HSC: "Fast craft", SAR: "Rescue" }[shipType] ?? shipType;
 }
 

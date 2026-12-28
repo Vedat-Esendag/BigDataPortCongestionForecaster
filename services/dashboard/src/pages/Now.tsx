@@ -7,14 +7,14 @@ import { RunButtons } from "../components/RunButtons.tsx";
 import { ShipCard } from "../components/ShipCard.tsx";
 import { ShipPanel } from "../components/ShipPanel.tsx";
 import { Failed, Loading } from "../components/State.tsx";
-import { AMBER, GROUP_NOTE, GROUP_ORDER, groupColor, groupLabel } from "../groups.ts";
+import { AMBER } from "../groups.ts";
 import {
-  addressOf, arrivalsByHour, countBy, freshness, freshnessText, headText, lastPosition, missedRuns, portLimits,
-  replayRuns, runInAddress, waitText, withRun, type Freshness,
+  addressOf, arrivalsByHour, freshness, freshnessText, headText, lastPosition, missedRuns, portLimits, replayRuns,
+  runInAddress, waitText, withRun, type Freshness,
 } from "../logic/now.ts";
-import { etaState, rowsOfRun, shipsOf, shown, type LiveFilter, type Ship } from "../logic/ships.ts";
+import { etaState, noShipsText, rowsOfRun, shipsOf, shown, typeCounts, type LiveFilter, type Ship } from "../logic/ships.ts";
 import { RUNS_LOADED } from "../settings.ts";
-import { day, dayClock, now, weekday, WEEKDAYS } from "../time.ts";
+import { day, dayClock, hour, now, weekday, WEEKDAYS } from "../time.ts";
 import { useApi, type ApiState } from "../useApi.ts";
 
 const POLL = 60_000;
@@ -37,14 +37,15 @@ export default function Now({ address }: { address: string }) {
   const { runs, list } = useRuns(lastRun);
   const visits = useApi<Visit[]>("/visits");
 
-  const [filter, setFilter] = useState<LiveFilter>({ q: "", show: "all", group: "all", merchantOnly: false });
+  const [filter, setFilter] = useState<LiveFilter>({ q: "", show: "all", type: null, merchantOnly: false });
   const [selected, setSelected] = useState<number | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
-  // Another run has other ships: let the selected one go. The search and the filters stay.
+  // Another run has other ships and types: let the picked ones go. The search and the filters stay.
   const [shownRun, setShownRun] = useState(replay);
   if (shownRun !== replay) {
     setShownRun(replay);
     setSelected(null);
+    setFilter({ ...filter, type: null });
   }
 
   const rows = live.data ?? [];
@@ -180,15 +181,19 @@ export default function Now({ address }: { address: string }) {
       </div>
 
       <div className="now-below">
-        <section className="section" aria-labelledby="groups-h">
-          <div className="section-head">
-            <h2 id="groups-h">In port by group</h2>
-          </div>
-          <InPortByGroup rows={rows} active={filter.group} onPick={(g) => setFilter({ ...filter, group: filter.group === g ? "all" : g })} />
+        <section className="section" aria-labelledby="types-h">
+          <h2 id="types-h">Ships by type</h2>
+          {ships.length ? (
+            <ShipsByType ships={ships} picked={filter.type} onPick={(type) => setFilter({ ...filter, type: type === filter.type ? null : type })} />
+          ) : live.loading ? (
+            <Loading what="the ships" />
+          ) : (
+            <p className="note">{live.data ? noShipsText(state.kind) : "The ships could not be loaded."}</p>
+          )}
         </section>
 
         <section className="section" aria-labelledby="hours-h">
-          <ArrivalsByHour visits={visits} merchantOnly={filter.merchantOnly} />
+          <ArrivalsByHour visits={visits} merchantOnly={filter.merchantOnly} replay={replay} />
         </section>
       </div>
     </>
@@ -242,61 +247,52 @@ function FreshnessMessage({ state, earlier, failed }: {
   );
 }
 
-function InPortByGroup({ rows, active, onPick }: { rows: LiveVessel[]; active: string; onPick: (g: string) => void }) {
-  const inPort = rows.filter((v) => v.status === "in_port");
-  const counts = countBy(inPort, (v) => v.group);
-  const max = Math.max(1, ...Object.values(counts));
-  const present = GROUP_ORDER.filter((g) => counts[g]);
-  if (!rows.length) return <p className="note">No vessels in the port box.</p>;
+// Every ship of the run, whatever the filters show. A type filters the list and the map.
+function ShipsByType({ ships, picked, onPick }: { ships: Ship[]; picked: string | null; onPick: (type: string) => void }) {
+  const types = typeCounts(ships);
   return (
-    <div className="group-bars" role="group" aria-label="Vessels in port by group; select one to show only it">
-      {present.map((g) => (
-        <button key={g} type="button" aria-pressed={active === g} onClick={() => onPick(g)} title={GROUP_NOTE[g]}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className="dot" style={{ background: groupColor(g) }} aria-hidden="true" />
-            {groupLabel(g)}
-          </span>
-          <span className="track" aria-hidden="true">
-            <span style={{ width: `${(counts[g] / max) * 100}%`, background: groupColor(g) }} />
-          </span>
-          <span className="num">{counts[g]}</span>
-        </button>
-      ))}
-      <p className="small" style={{ marginTop: 6 }}>
-        {inPort.length} in port. Select a group to show only it on the map and in the list.
-      </p>
-    </div>
+    <>
+      <p className="note">Select a type to show only those ships in the list and on the map.</p>
+      <div className="type-bars" role="group" aria-labelledby="types-h">
+        {types.map(([type, n]) => (
+          <button key={type} type="button" aria-pressed={type === picked} onClick={() => onPick(type)}>
+            <span>{type}</span>
+            <span className="bar" style={{ width: `${(100 * n) / types[0][1]}%` }} aria-hidden="true" />
+            <strong>{n}</strong>
+          </button>
+        ))}
+      </div>
+    </>
   );
 }
 
-function ArrivalsByHour({ visits, merchantOnly }: { visits: ApiState<Visit[]>; merchantOnly: boolean }) {
-  const today = weekday(now());
+// The weekday and the hour of the run the page shows: a replayed one, else the present time
+function ArrivalsByHour({ visits, merchantOnly, replay }: { visits: ApiState<Visit[]>; merchantOnly: boolean; replay: string | null }) {
+  const at = replay ? Date.parse(replay) : now();
+  const today = weekday(at);
   const data = useMemo(() => {
     if (!visits.data) return null;
     const rows = merchantOnly ? visits.data.filter((v) => v.merchant) : visits.data;
     return arrivalsByHour(rows, today);
   }, [visits.data, merchantOnly, today]);
-  const current = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Copenhagen", hour: "2-digit", hourCycle: "h23" }).format(now()));
   const name = WEEKDAYS[today];
   return (
     <>
-      <div className="section-head">
-        <h2 id="hours-h">{name} arrivals by hour</h2>
-      </div>
+      <h2 id="hours-h">{name} arrivals by hour</h2>
       {visits.loading && <Loading what="the visits" />}
       {visits.error && <Failed error={visits.error} retry={visits.retry} />}
       {data && data.days > 0 && visits.data && (
         <>
-          <p className="note" style={{ marginBottom: 8 }}>
+          <p className="note">
             About {Math.round(data.perDay)} {merchantOnly ? "merchant " : ""}arrivals on a {name}, average of {data.days} {name}s from{" "}
-            {day(visits.data.find((v) => v.known_arrival)?.arrival ?? visits.data[0].arrival)} to {day(visits.data[visits.data.length - 1].arrival)}. Known arrivals only. The amber bar is the current hour.
+            {day(visits.data.find((v) => v.known_arrival)?.arrival ?? visits.data[0].arrival)} to {day(visits.data[visits.data.length - 1].arrival)}. Known arrivals only. The amber bar is {replay ? "the hour of this run" : "the current hour"}.
           </p>
           <BarChart
             bars={data.perHour.map((v, h) => ({
               label: `${String(h).padStart(2, "0")}:00`,
               value: v,
               tick: h % 3 === 0 ? String(h).padStart(2, "0") : "",
-              color: h === current ? AMBER : undefined,
+              color: h === hour(at) ? AMBER : undefined,
             }))}
             summary={`Average ${merchantOnly ? "merchant " : ""}arrivals per hour on a ${name}, ${data.perDay.toFixed(1)} per day.`}
             valueLabel="average arrivals"
