@@ -198,6 +198,8 @@ test("what the list says when a filter leaves nothing", () => {
   assert.equal(text({}), null, "there are ships coming in");
   assert.equal(text({}, parked), "No ships were coming in at this run.");
   assert.equal(text({}, parked, false), "No ships were coming in at this run.", "also with a grey gauge");
+  assert.equal(text({ q: "wind" }, parked), "No ships were coming in at this run.", "WIND PEAK is in the list below it");
+  assert.equal(text({ q: "no such ship" }, parked), "No ship matches the filters.");
   assert.equal(text({ show: "heading_in" }, parked), "No ships were coming in at this run.");
   assert.equal(text({ show: "late" }, parked), "No late ships.");
   assert.equal(text({ show: "late" }, parked, false), "Late ships unknown");

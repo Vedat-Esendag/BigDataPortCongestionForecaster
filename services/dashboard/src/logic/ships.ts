@@ -210,6 +210,8 @@ export function emptyText(ships: Ship[], f: LiveFilter, lateKnown: boolean): str
   if (ships.some((s) => inShow(s, show))) {
     return show === "late" || show === "heading_in" ? "No incoming ship matches the filters." : "No ship matches the filters.";
   }
+  // Nobody is coming in, but then the list is empty for another reason
+  if (f.show === "all" && !ships.some((s) => matches(s, f))) return "No ship matches the filters.";
   return show === "late" ? "No late ships." : `No ships were ${DOING[show]} at this run.`;
 }
 
