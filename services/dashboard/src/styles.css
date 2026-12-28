@@ -265,16 +265,6 @@ main {
   border-color: var(--ink);
 }
 
-.btn.primary {
-  background: var(--depth);
-  border-color: var(--depth);
-  color: var(--white);
-}
-
-.btn.primary:hover {
-  background: var(--depth-dark);
-}
-
 .btn.link {
   border: 0;
   background: none;
