@@ -4,330 +4,304 @@ import "maplibre-gl/dist/maplibre-gl.css";
 // file into the build by itself (the browser would get index.html and the map would stay blank);
 // `?url` makes Vite emit it and gives its hashed path.
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { LiveVessel } from "../api.ts";
-import { AMBER, groupColor, kindText, STATUS_COLOR, STATUS_LABEL } from "../groups.ts";
-import { aheadPoint, fitPadding } from "../logic/now.ts";
-import { clock } from "../time.ts";
-import { HARBOUR_ZONE, NORDBY_ZONE, ring } from "../zones.ts";
+import { STATUS_COLOR } from "../groups.ts";
+import type { EtaState } from "../logic/late.ts";
+import { fitsAgain, freePlace, isHidden, isMoving, mapLabel, pinText, placeTexts, type Fitted } from "../logic/map.ts";
+import type { Ship } from "../logic/ships.ts";
+import { HARBOUR_ZONE, ring } from "../zones.ts";
 
 maplibregl.setWorkerUrl(workerUrl);
 
-// OpenFreeMap: free vector tiles, no key. Positron is a quiet grey base, so the vessels carry
-// the colour. The map shows its own attribution (OpenFreeMap, OpenMapTiles, OpenStreetMap).
+// OpenFreeMap: free vector tiles, no key. Positron is a quiet grey base, so the ships carry the
+// colour. The map shows its own attribution (OpenFreeMap, OpenMapTiles, OpenStreetMap).
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 
-export type ColorBy = "group" | "state";
+// Free space around the ships when the map fits them: the zoom buttons are at the bottom left, the
+// weather note at the bottom right
+const FIT_PADDING = { top: 40, right: 40, bottom: 130, left: 72 };
 
-export interface MapFocus {
-  mmsi: number;
-  // A new number asks for a new fly-to, even to the same vessel
-  n: number;
-}
+const ZONE = { type: "Polygon" as const, coordinates: [ring(HARBOUR_ZONE)] };
 
-interface Props {
-  vessels: LiveVessel[];
-  colorBy: ColorBy;
-  selected: number | null;
-  hovered: number | null;
-  showZones: boolean;
-  showHeading: boolean;
-  focus: MapFocus | null;
-  fitRequest: number;
-  onSelect: (mmsi: number | null) => void;
-  onHover: (mmsi: number | null) => void;
-}
-
-const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-function vesselColor(v: LiveVessel, colorBy: ColorBy): string {
-  if (colorBy === "state") return STATUS_COLOR[v.status];
-  return v.status === "heading_in" ? AMBER : groupColor(v.group);
-}
-
-function vesselData(vessels: LiveVessel[], colorBy: ColorBy) {
-  return {
-    type: "FeatureCollection" as const,
-    features: vessels.map((v) => ({
-      type: "Feature" as const,
-      id: v.mmsi,
-      properties: {
-        mmsi: v.mmsi,
-        color: vesselColor(v, colorBy),
-        merchant: v.merchant,
-        heading: v.status === "heading_in",
-      },
-      geometry: { type: "Point" as const, coordinates: [v.lon, v.lat] },
-    })),
-  };
-}
-
-function headingData(vessels: LiveVessel[]) {
-  return {
-    type: "FeatureCollection" as const,
-    features: vessels.flatMap((v) => {
-      const end = aheadPoint(v.lat, v.lon, v.sog, v.cog, 10);
-      return end
-        ? [{
-            type: "Feature" as const,
-            properties: { heading: v.status === "heading_in" },
-            geometry: { type: "LineString" as const, coordinates: [[v.lon, v.lat], end] },
-          }]
-        : [];
-    }),
-  };
-}
-
-const ZONES = {
-  type: "FeatureCollection" as const,
-  features: [
-    { type: "Feature" as const, properties: { zone: "harbour" }, geometry: { type: "Polygon" as const, coordinates: [ring(HARBOUR_ZONE)] } },
-    { type: "Feature" as const, properties: { zone: "nordby" }, geometry: { type: "Polygon" as const, coordinates: [ring(NORDBY_ZONE)] } },
-  ],
-};
-
-export function harbourBounds(vessels: LiveVessel[]): maplibregl.LngLatBoundsLike {
-  const lons = [HARBOUR_ZONE.lonMin, HARBOUR_ZONE.lonMax, ...vessels.map((v) => v.lon)];
-  const lats = [HARBOUR_ZONE.latMin, HARBOUR_ZONE.latMax, ...vessels.map((v) => v.lat)];
+function harbourBounds(ships: LiveVessel[]): maplibregl.LngLatBoundsLike {
+  const lons = [HARBOUR_ZONE.lonMin, HARBOUR_ZONE.lonMax, ...ships.map((v) => v.lon)];
+  const lats = [HARBOUR_ZONE.latMin, HARBOUR_ZONE.latMax, ...ships.map((v) => v.lat)];
   return [
     [Math.min(...lons), Math.min(...lats)],
     [Math.max(...lons), Math.max(...lats)],
   ];
 }
 
-// The open "Map layers" panel's width, or 0 when it is closed or hidden (narrow screens).
-function layersPanelWidth(): number {
-  const panel = document.querySelector<HTMLDetailsElement>("details.layers");
-  if (!panel || !panel.open || getComputedStyle(panel).display === "none") return 0;
-  return panel.offsetWidth;
-}
-
-export function HarbourMap(props: Props) {
-  const { vessels, colorBy, selected, hovered, showZones, showHeading, focus, fitRequest, onSelect, onHover } = props;
-  const box = useRef<HTMLDivElement>(null);
-  const map = useRef<maplibregl.Map | null>(null);
-  const [ready, setReady] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [tip, setTip] = useState<{ x: number; y: number; v: LiveVessel } | null>(null);
-  const latest = useRef({ vessels, onSelect, onHover });
-  latest.current = { vessels, onSelect, onHover };
-  const fitted = useRef(false);
-
-  // Create the map once
-  useEffect(() => {
-    if (!box.current) return;
-    const m = new maplibregl.Map({
-      container: box.current,
+// The map, or null when the browser has no WebGL: MapLibre then throws from its constructor.
+function startMap(container: HTMLElement): maplibregl.Map | null {
+  try {
+    return new maplibregl.Map({
+      container,
       style: STYLE_URL,
       bounds: harbourBounds([]),
-      fitBoundsOptions: { padding: 40 },
-      attributionControl: { compact: true },
+      fitBoundsOptions: { padding: FIT_PADDING },
+      attributionControl: false,
+      // North stays up: the arrows of the ships point in their real course
       dragRotate: false,
       pitchWithRotate: false,
+      touchPitch: false,
       // The map sits in a long page: the mouse wheel scrolls the page, and Ctrl + wheel (two
       // fingers on a phone) moves the map. The + and - buttons and the keyboard still zoom.
       cooperativeGestures: true,
     });
+  } catch (error) {
+    if (error instanceof maplibregl.GPUInitializationError) return null;
+    throw error;
+  }
+}
+
+interface Props {
+  // The ships to draw: the ones the list shows
+  ships: Ship[];
+  etas: EtaState;
+  // The replayed run (null: live) and all its ships, null while they load. The map fits these,
+  // whatever the filters show.
+  run: string | null;
+  all: LiveVessel[] | null;
+  selected: number | null;
+  hovered: number | null;
+  onSelect: (mmsi: number | null) => void;
+  onHover: (mmsi: number | null) => void;
+}
+
+export function HarbourMap({ ships, etas, run, all, selected, hovered, onSelect, onHover }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<maplibregl.Map | null>(null);
+  // A new object each time the map comes to rest, also at the same zoom: the texts then find a place
+  const [{ zoom }, setView] = useState({ zoom: 0 });
+  const [noTiles, setNoTiles] = useState(false);
+  const [noWebGL, setNoWebGL] = useState(false);
+  const fitted = useRef<Fitted | null>(null);
+  const texts = useRef(new Map<number, HTMLElement>());
+  const select = useRef(onSelect);
+  select.current = onSelect;
+
+  // Create the map once
+  useEffect(() => {
+    if (!box.current) return;
+    const m = startMap(box.current);
+    if (!m) {
+      setNoWebGL(true);
+      return;
+    }
     m.touchZoomRotate.disableRotation();
-    // The canvas is what takes keyboard focus (arrow keys pan, + and - zoom): name it
-    m.getCanvas().setAttribute("aria-label", "Map of Esbjerg harbour with the vessels. Every vessel is also in the list.");
-    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    m.on("error", (e) => {
-      // A tile or style that will not load: say so instead of a blank grey box
-      if (!m.isStyleLoaded() && String(e.error?.message ?? "").length) setFailed(true);
+    m.keyboard.disableRotation();
+    m.addControl(new maplibregl.AttributionControl({ compact: false }), "bottom-left");
+    // The style or its tiles will not load: say so instead of a blank grey box, until one does
+    m.on("error", () => setNoTiles(true));
+    m.on("sourcedata", (e) => {
+      if (e.tile && e.sourceId !== "zone") setNoTiles(false);
     });
     m.on("load", () => {
-      m.addSource("zones", { type: "geojson", data: ZONES });
+      m.addSource("zone", { type: "geojson", data: ZONE });
       m.addLayer({
-        id: "zone-harbour",
+        id: "zone",
         type: "line",
-        source: "zones",
-        filter: ["==", ["get", "zone"], "harbour"],
-        paint: { "line-color": "#1C2A35", "line-width": 1.5, "line-opacity": 0.75 },
+        source: "zone",
+        paint: { "line-color": STATUS_COLOR.in_port, "line-width": 1.5, "line-dasharray": [3, 2] },
       });
-      m.addLayer({
-        id: "zone-nordby",
-        type: "line",
-        source: "zones",
-        filter: ["==", ["get", "zone"], "nordby"],
-        paint: { "line-color": "#4E5B66", "line-width": 1.5, "line-dasharray": [3, 2] },
-      });
-      m.addSource("heading", { type: "geojson", data: headingData([]) });
-      m.addLayer({
-        id: "heading",
-        type: "line",
-        source: "heading",
-        layout: { visibility: "none" },
-        paint: {
-          "line-color": ["case", ["get", "heading"], AMBER, "#4E5B66"],
-          "line-width": 2,
-          "line-dasharray": [2, 1.5],
-        },
-      });
-      m.addSource("vessels", { type: "geojson", data: vesselData([], "group"), promoteId: "mmsi" });
-      m.addLayer({
-        id: "pulse",
-        type: "circle",
-        source: "vessels",
-        filter: ["==", ["get", "heading"], true],
-        paint: { "circle-color": AMBER, "circle-opacity": 0, "circle-radius": 8 },
-      });
-      m.addLayer({
-        id: "vessels",
-        type: "circle",
-        source: "vessels",
-        paint: {
-          "circle-color": ["get", "color"],
-          // merchant vessels larger, and all of them larger when zoomed in
-          "circle-radius": [
-            "interpolate", ["linear"], ["zoom"],
-            9, ["case", ["get", "merchant"], 4.5, 3],
-            14, ["case", ["get", "merchant"], 9, 6],
-          ],
-          "circle-stroke-color": [
-            "case",
-            ["boolean", ["feature-state", "selected"], false], "#1C2A35",
-            ["boolean", ["feature-state", "hover"], false], "#1C2A35",
-            "#FFFFFF",
-          ],
-          "circle-stroke-width": [
-            "case",
-            ["boolean", ["feature-state", "selected"], false], 3,
-            ["boolean", ["feature-state", "hover"], false], 2.5,
-            1.5,
-          ],
-        },
-      });
-      m.on("click", "vessels", (e) => {
-        const id = e.features?.[0]?.properties?.mmsi;
-        if (id !== undefined) latest.current.onSelect(Number(id));
-      });
-      m.on("click", (e) => {
-        if (!m.queryRenderedFeatures(e.point, { layers: ["vessels"] }).length) latest.current.onSelect(null);
-      });
-      m.on("mousemove", "vessels", (e) => {
-        const id = Number(e.features?.[0]?.properties?.mmsi);
-        const v = latest.current.vessels.find((x) => x.mmsi === id);
-        m.getCanvas().style.cursor = "pointer";
-        latest.current.onHover(id);
-        if (v) setTip({ x: e.point.x, y: e.point.y, v });
-      });
-      m.on("mouseleave", "vessels", () => {
-        m.getCanvas().style.cursor = "";
-        latest.current.onHover(null);
-        setTip(null);
-      });
-      setReady(true);
     });
-    map.current = m;
+    m.on("moveend", () => setView({ zoom: m.getZoom() }));
+    m.on("click", (e) => {
+      const target = e.originalEvent.target;
+      if (!(target instanceof Element && target.closest(".pin"))) select.current(null);
+    });
     // The container gets its height from CSS after the map is made: follow its size
     const resize = new ResizeObserver(() => m.resize());
     resize.observe(box.current);
-
-    // The one motion on the page: a slow pulse around vessels heading in
-    let frame = 0;
-    const animate = (t: number) => {
-      if (m.getLayer("pulse") && !reducedMotion()) {
-        const phase = (t % 1800) / 1800;
-        m.setPaintProperty("pulse", "circle-radius", 6 + phase * 16);
-        m.setPaintProperty("pulse", "circle-opacity", 0.55 * (1 - phase));
-      }
-      frame = requestAnimationFrame(animate);
-    };
-    frame = requestAnimationFrame(animate);
+    setMap(m);
     return () => {
-      cancelAnimationFrame(frame);
       resize.disconnect();
       m.remove();
-      map.current = null;
+      setMap(null);
     };
   }, []);
 
-  // Vessels and heading lines
+  // The canvas is what takes keyboard focus (arrow keys pan, + and - zoom): name it
   useEffect(() => {
-    const m = map.current;
-    if (!m || !ready) return;
-    (m.getSource("vessels") as maplibregl.GeoJSONSource).setData(vesselData(vessels, colorBy));
-    (m.getSource("heading") as maplibregl.GeoJSONSource).setData(headingData(vessels));
-    if (!fitted.current) {
-      fitted.current = true;
-      m.resize();
-      m.fitBounds(harbourBounds(vessels), { padding: fitPadding(layersPanelWidth(), m.getContainer().clientWidth), duration: 0, maxZoom: 14 });
-    }
-  }, [vessels, colorBy, ready]);
+    map?.getCanvas().setAttribute("aria-label", mapLabel(ships.length));
+  }, [map, ships.length]);
 
-  // Layer switches
-  useEffect(() => {
-    const m = map.current;
-    if (!m || !ready) return;
-    const vis = (on: boolean) => (on ? "visible" : "none");
-    m.setLayoutProperty("zone-harbour", "visibility", vis(showZones));
-    m.setLayoutProperty("zone-nordby", "visibility", vis(showZones));
-    m.setLayoutProperty("heading", "visibility", vis(showHeading));
-  }, [showZones, showHeading, ready]);
+  const fit = (animate: boolean) => {
+    if (!map) return;
+    map.resize();
+    map.fitBounds(harbourBounds(all ?? []), { padding: FIT_PADDING, maxZoom: 14, animate });
+  };
 
-  // Selection and hover rings (feature state, so the data is not redrawn)
-  const marked = useRef<{ selected: number | null; hovered: number | null }>({ selected: null, hovered: null });
   useEffect(() => {
-    const m = map.current;
-    if (!m || !ready) return;
-    const set = (id: number | null, key: "selected" | "hover", on: boolean) => {
-      if (id !== null && vessels.some((v) => v.mmsi === id)) m.setFeatureState({ source: "vessels", id }, { [key]: on });
-    };
-    set(marked.current.selected, "selected", false);
-    set(marked.current.hovered, "hover", false);
-    set(selected, "selected", true);
-    set(hovered, "hover", true);
-    marked.current = { selected, hovered };
-  }, [selected, hovered, vessels, ready]);
+    if (!map) return;
+    const again = fitsAgain(fitted.current, run, all);
+    if (again || fitted.current?.run !== run) fitted.current = { run, ships: all && all.length > 0 };
+    if (again) fit(false);
+  }, [map, run, all]);
 
-  // Zoom to a vessel
-  useEffect(() => {
-    const m = map.current;
-    const v = focus ? vessels.find((x) => x.mmsi === focus.mmsi) : null;
-    if (!m || !v) return;
-    m.flyTo({ center: [v.lon, v.lat], zoom: Math.max(m.getZoom(), 14), duration: reducedMotion() ? 0 : 800 });
-    // vessels is read, not watched: only a new focus request moves the map
-  }, [focus]);
-
-  // Show the whole harbour
-  useEffect(() => {
-    const m = map.current;
-    if (!m || !fitRequest) return;
-    m.fitBounds(harbourBounds(latest.current.vessels), {
-      padding: fitPadding(layersPanelWidth(), m.getContainer().clientWidth),
-      maxZoom: 14,
-      duration: reducedMotion() ? 0 : 600,
+  // On the screen, in pixels from the map's top left corner: a ship, the size of the map, and what
+  // lies over it (the buttons, the weather note, the card, the credits)
+  const at = (s: Ship) => map!.project([s.v.lon, s.v.lat]);
+  const screen = (el: HTMLElement) => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    const over = [...(el.closest(".map-wrap")?.querySelectorAll(".float, .maplibregl-ctrl-attrib") ?? [])].map((f) => {
+      const r = f.getBoundingClientRect();
+      return { left: r.left - left, top: r.top - top, right: r.right - left, bottom: r.bottom - top };
     });
-  }, [fitRequest]);
+    return { size: { width, height }, over };
+  };
 
+  // A selected ship that is out of view, or behind its card, comes to a free place
+  useEffect(() => {
+    const s = ships.find(({ v }) => v.mmsi === selected);
+    if (!map || !s) return;
+    const show = () => {
+      if (!box.current) return;
+      const { size, over } = screen(box.current);
+      if (!isHidden(at(s), size, over)) return;
+      const { x, y } = freePlace(size, over);
+      map.easeTo({ center: [s.v.lon, s.v.lat], offset: [x - size.width / 2, y - size.height / 2] });
+    };
+    // Is the map on its way somewhere? What is in view is known when it is there
+    if (!map.isMoving()) return show();
+    map.once("moveend", show);
+    return () => {
+      map.off("moveend", show);
+    };
+    // the ships are read, not watched: only another selection moves the map
+  }, [map, selected]);
+
+  // Each text beside its ship where it can be read, after every drawing
+  useLayoutEffect(() => {
+    if (!map || !box.current || map.isMoving()) return;
+    const { size, over } = screen(box.current);
+    const named = ships.filter((s) => texts.current.has(s.v.mmsi));
+    const places = placeTexts(
+      named.map((s) => {
+        const { offsetWidth: width, offsetHeight: height } = texts.current.get(s.v.mmsi)!;
+        return { ...at(s), width, height, extra: !pinText(s, false, zoom, etas) };
+      }),
+      ships.map(at),
+      size,
+      over,
+    );
+    named.forEach((s, i) => {
+      texts.current.get(s.v.mmsi)!.style.translate = `${places[i].x}px ${places[i].y}px`;
+    });
+  });
+
+  if (noWebGL) {
+    return (
+      <p className="map-box map-missing" role="status">
+        The map can't start, because this browser has no WebGL. The list works without it.
+      </p>
+    );
+  }
   return (
-    <>
-      <div
-        ref={box}
-        className="map"
-        role="region"
-        aria-label="Harbour map"
-      />
-      {failed && (
-        <div className="float" style={{ left: 12, top: 12, padding: 12, maxWidth: 360 }} role="status">
-          The map tiles could not be loaded (they come from OpenFreeMap over the internet). The list
-          still shows every vessel.
-        </div>
+    <div className="map-box">
+      <div ref={box} className="map" role="region" aria-label="Harbour map" />
+      {map && ships.map((s) => {
+        const marked = s.v.mmsi === selected || s.v.mmsi === hovered;
+        return (
+          <Pin
+            key={s.v.mmsi}
+            map={map}
+            v={s.v}
+            text={pinText(s, marked, zoom, etas)}
+            texts={texts.current}
+            marked={marked}
+            selected={s.v.mmsi === selected}
+            onSelect={onSelect}
+            onHover={onHover}
+          />
+        );
+      })}
+      {noTiles && (
+        <p className="float map-note" role="status">
+          The background of the map could not be loaded: it comes from OpenFreeMap over the internet.
+          The ships are still in their right place.
+        </p>
       )}
-      {tip && (
-        <div
-          className="float"
-          style={{ left: Math.min(tip.x + 14, (box.current?.clientWidth ?? 400) - 230), top: tip.y + 14, padding: "8px 10px", width: 220, pointerEvents: "none" }}
-          aria-hidden="true"
+      <div className="float map-buttons">
+        <button type="button" aria-label="Zoom in" onClick={() => map?.zoomIn()}>
+          +
+        </button>
+        <button type="button" aria-label="Zoom out" onClick={() => map?.zoomOut()}>
+          −
+        </button>
+        <button type="button" aria-label="Reset the map" onClick={() => fit(true)}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// One ship on the map. The keyboard and screen readers have it in the list.
+function Pin({ map, v, text, texts, marked, selected, onSelect, onHover }: {
+  map: maplibregl.Map;
+  v: LiveVessel;
+  text: string | null;
+  // where the map finds the elements of the texts, by ship
+  texts: Map<number, HTMLElement>;
+  marked: boolean;
+  selected: boolean;
+  onSelect: (mmsi: number) => void;
+  onHover: (mmsi: number | null) => void;
+}) {
+  const [marker] = useState(() => {
+    const element = document.createElement("div");
+    element.setAttribute("aria-hidden", "true");
+    return new maplibregl.Marker({ element }).setLngLat([v.lon, v.lat]);
+  });
+  useLayoutEffect(() => {
+    marker.addTo(map);
+    return () => {
+      marker.remove();
+    };
+  }, [map, marker]);
+  useLayoutEffect(() => {
+    marker.setLngLat([v.lon, v.lat]);
+  }, [marker, v.lon, v.lat]);
+  // Moving ships lie over the parked ones, and the marked ship over all of them
+  useLayoutEffect(() => {
+    marker.getElement().style.zIndex = marked ? "3" : v.status === "in_port" ? "1" : "2";
+  }, [marker, marked, v.status]);
+
+  const color = STATUS_COLOR[v.status];
+  return createPortal(
+    <div
+      className={`pin${v.merchant ? " merchant" : ""}${selected ? " selected" : ""}`}
+      onClick={() => onSelect(v.mmsi)}
+      onMouseEnter={() => onHover(v.mmsi)}
+      onMouseLeave={() => onHover(null)}
+    >
+      {isMoving(v) ? (
+        <svg viewBox="0 0 24 24" style={{ transform: `rotate(${v.cog}deg)` }}>
+          <path d="M12 2 19 21 12 17 5 21z" fill={color} />
+        </svg>
+      ) : (
+        <span className="still" style={{ background: color }} />
+      )}
+      {text && (
+        <span
+          className="pin-text"
+          ref={(element) => {
+            texts.set(v.mmsi, element!);
+            return () => {
+              texts.delete(v.mmsi);
+            };
+          }}
         >
-          <strong className="cond" style={{ fontSize: 16 }}>{tip.v.name ?? `MMSI ${tip.v.mmsi}`}</strong>
-          <div className="small">{kindText(tip.v.group, tip.v.ship_type)}</div>
-          <div className="small">
-            {STATUS_LABEL[tip.v.status]}, position {clock(tip.v.position_ts)}
-          </div>
-        </div>
+          {text}
+        </span>
       )}
-    </>
+    </div>,
+    marker.getElement(),
   );
 }

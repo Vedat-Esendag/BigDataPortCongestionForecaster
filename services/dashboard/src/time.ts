@@ -73,6 +73,14 @@ export function duration(minutes: number | null | undefined): string {
   return h > 0 ? `${h} h ${m} min` : `${m} min`;
 }
 
+// 331 -> "5 h 31", 60 -> "1 h", 9 -> "9 min": a gap between two times, short.
+export function shortDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (!h) return `${m} min`;
+  return m ? `${h} h ${String(m).padStart(2, "0")}` : `${h} h`;
+}
+
 // A count with its noun: 1 -> "1 vessel", 12 -> "12 vessels", 1500 -> "1,500 visits".
 export function plural(n: number, noun: string): string {
   return `${n.toLocaleString("en-GB")} ${noun}${n === 1 ? "" : "s"}`;

@@ -31,15 +31,32 @@ kubectl --context bd-gr-05-context -n bd-gr-05 port-forward svc/dashboard 8080:8
 
 Then open http://localhost:8080/#/now in a private browser window.
 
+**The link to show ships:** http://localhost:8080/#/now?run=2026-12-15T17:15:00Z
+
+It replays the run of Tue 15 Dec 18:15: 57 ships, 3 of them coming in and 1 of those late. The run is in the address, so a reload keeps it. School still had this run on 28 Dec 2026, and the tables have no expiry date.
+
+The link needs the new Now page on school. The build that runs there (`7363bc6`, checked on 28 Dec) ignores the run in the address and shows the live page. Until the new one is deployed, run the page on the laptop with school's API:
+
+```bash
+# 1: school's API on local port 8000
+TARGET=svc/api LPORT=8000 RPORT=8000 HEALTH=http://127.0.0.1:8000/health scripts/demo_forward.sh
+# 2: the new page, from a checkout that has it; Vite passes /api on to port 8000
+cd services/dashboard && npm run dev
+```
+
+Then open the same run on port 5173: http://localhost:5173/#/now?run=2026-12-15T17:15:00Z
+
+Without the VPN, use B2.
+
 The port is 8080 on both sides (`services/dashboard/nginx.conf:3`, `infra/k8s/apps/dashboard/service.yaml:12`). nginx passes `/api/` on to the API (`services/dashboard/nginx.conf:18-22`).
 
 ## Case (b): fallback if M2 cannot be used on school
 
-Run the merged API and dashboard on the laptop. You need `uv` and Node with `npm`. Run `npm ci` once at home the day before.
+Run the API and the dashboard on the laptop, from a checkout that has the new Now page: `main` once pull request 140 is merged, until then the branch `feat/now-e`. The old page has no address for a run. You need `uv` and Node with `npm`. Run `npm ci` once at home the day before.
 
 ### B1: school's Cassandra through a forward (needs the VPN)
 
-Three terminals, from a checkout of main:
+Three terminals:
 
 ```bash
 # 1: tunnel to school's Cassandra. Never curl or nc this port.
@@ -54,7 +71,7 @@ Open http://localhost:5173/#/now.
 
 - The API reads these variables in `services/api/src/api/settings.py:33` and `:52-54`. The Vite proxy is in `services/dashboard/vite.config.ts:10-18`.
 - Cassandra is on local port 19042, not 9042, so it cannot clash with a local Cassandra.
-- Data page: the 2 M2 tables have been on school since 19 Dec 2026, so it should read them. On a school without them it shows "database is unavailable" (`services/dashboard/src/useApi.ts:43`).
+- Data page: the 2 M2 tables have been on school since 19 Dec 2026, so it should read them. On a school without them it shows "database is unavailable" (`services/dashboard/src/useApi.ts:47`).
 - Not tested here: the API driver may try the pod's own address after it connects through the forward. If the API fails with "NoHostAvailable", use B2.
 
 ### B2: saved files, no VPN
@@ -71,7 +88,10 @@ cd services/dashboard && npm run dev
 
 Open http://localhost:5173/?now=2026-12-16T00:20:00Z#/now
 
-- `?now=` sets the page clock only in a development build (`services/dashboard/src/time.ts:88-96`). It must come before the `#`.
+To see the same ships as with the link of case (a), press "3, 18:15, 15 Dec" at the top, or open
+http://localhost:5173/?now=2026-12-16T00:20:00Z#/now?run=2026-12-15T17:15:00Z
+
+- `?now=` sets the page clock only in a development build (`services/dashboard/src/time.ts:96-104`). It must come before the `#`.
 - Say: "This is the same code on data saved from school on 16 Dec; the clock is set to that night."
 
 ## Before the demo
@@ -83,24 +103,20 @@ Open http://localhost:5173/?now=2026-12-16T00:20:00Z#/now
 
 ## No live ships on the exam days
 
-aisstream.io, the live AIS source, shuts down on 31 Dec 2026 (its own notice), and it has been
-silent since 19 Dec 2026 14:14 UTC. So on the exam days the Now page has no live ships, and on the
-live page (case a) it warns "No new positions since ..." (`services/dashboard/src/pages/Now.tsx:97-107`).
+aisstream.io, the live AIS source, shuts down on 31 Dec 2026 (its own notice). On school the last
+position came on 23 Dec 2026 at 07:56 UTC (checked on 28 Dec). So on the exam days the Now page has
+no live ships. It then says "No new positions since Wed 23 Dec 08:56", and that the list and the map
+are empty. That is right, not a fault. (This section is about the new Now page. How to show it before
+it is on school: case (a).)
 
-The Now page can replay a stored run:
+Show a stored run instead:
 
-1. Under "No vessels heading in" it shows the box "Earlier runs with vessels heading in"
-   (`Now.tsx:305-307`, `:418-451`). Pick a run and press "Show an earlier run"
-   (`Now.tsx:444-446`).
-2. The map and the list then show that run, under "Replay of <day and time>, not live."
-   (`Now.tsx:77-80`). "Back to live" returns (`Now.tsx:81-83`). The replay is not in the web
-   address, so there is no link that opens one.
+1. **Open the link of case (a).** It opens any stored run, however old, and says "Replay of Tue 15 Dec
+   18:15, not live." "Back to live" returns to the live page. For a run that is not stored the page
+   says "No run is stored at ...".
+2. **Don't count on the run buttons.** The page finds the runs with a ship coming in among the newest
+   2000 runs, about 21 days. On school the last one was on 23 Dec 2026 at 05:45 UTC. Unless ships
+   come back, the buttons are gone from about 13 Jan 2027, 03:30 UTC, and only "Latest" is left.
 
-But the box looks only at the newest 672 runs, about 7 days (`Now.tsx:26`), and lists the ones
-that had a vessel heading in (`services/dashboard/src/logic/now.ts:156-159`); with none, it is not
-shown at all (`Now.tsx:432`). score-eta keeps writing a run every 15 minutes, empty without the
-feed. The last run with a vessel heading in was 19 Dec 2026 12:45 UTC, so unless ships come back
-the box is gone from about 26 Dec 2026 12:45 UTC, and on the exam days it will not be there.
-
-So for the exam days use B2: the same code on the runs saved from school (14 to 16 Dec), with the
-clock set back.
+If the VPN fails, use B2: the same page on the runs saved from school (14 to 16 Dec), with the clock
+set back.

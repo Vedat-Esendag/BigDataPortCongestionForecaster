@@ -260,9 +260,6 @@ function VisitStrip({ visits }: { visits: Visit[] }) {
           <dt>AIS messages</dt>
           <dd>{v.messages.toLocaleString("en-GB")}</dd>
         </dl>
-        <p className="small" style={{ marginTop: 8 }}>
-          Track not available yet: the visit tracks need a job that is not built.
-        </p>
       </div>
     </>
   );
@@ -270,7 +267,7 @@ function VisitStrip({ visits }: { visits: Visit[] }) {
 
 function EtaRows({ h }: { h: VesselEtaHistory }) {
   if (!h.rows.length) {
-    return <p className="note">No ETA for this vessel since the live ETAs started. It was not seen heading in.</p>;
+    return <p className="note">No ETA for this vessel since the live ETAs started. It was not seen coming in.</p>;
   }
   return (
     <>

@@ -1,6 +1,8 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { RunInfo } from "./api.ts";
+import { ErrorBoundary, PageFailed, VesselFailed } from "./components/ErrorBoundary.tsx";
 import { VesselPanel } from "./components/VesselPanel.tsx";
+import { STALE_MIN } from "./settings.ts";
 import { clock, now, weekdayDay } from "./time.ts";
 import { useApi } from "./useApi.ts";
 
@@ -20,8 +22,8 @@ const PAGES = [
 ] as const;
 type PagePath = (typeof PAGES)[number]["path"];
 
-function currentPage(): PagePath {
-  const p = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+function pageOf(address: string): PagePath {
+  const p = address.replace(/^#\/?/, "").split("?")[0];
   return (PAGES.find((x) => x.path === p)?.path ?? "now") as PagePath;
 }
 
@@ -29,12 +31,13 @@ export const OpenVessel = createContext<(mmsi: number) => void>(() => undefined)
 export const useOpenVessel = () => useContext(OpenVessel);
 
 export default function App() {
-  const [page, setPage] = useState<PagePath>(currentPage);
+  const [address, setAddress] = useState(() => window.location.hash);
+  const page = pageOf(address);
   const [vessel, setVessel] = useState<number | null>(null);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
-    const onHash = () => setPage(currentPage());
+    const onHash = () => setAddress(window.location.hash);
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -76,24 +79,30 @@ export default function App() {
         </div>
       </header>
       <main id="main" tabIndex={-1}>
-        <Suspense fallback={<p className="loading">Loading the page</p>}>
-          {page === "now" && <Now />}
-          {page === "history" && <History />}
-          {page === "vessels" && <Vessels />}
-          {page === "data" && <Data />}
-        </Suspense>
+        <ErrorBoundary resetKey={address} fallback={<PageFailed />}>
+          <Suspense fallback={<p className="loading">Loading the page</p>}>
+            {page === "now" && <Now address={address} />}
+            {page === "history" && <History />}
+            {page === "vessels" && <Vessels />}
+            {page === "data" && <Data />}
+          </Suspense>
+        </ErrorBoundary>
       </main>
-      {vessel !== null && <VesselPanel mmsi={vessel} onClose={close} />}
+      {vessel !== null && (
+        <ErrorBoundary resetKey={vessel} fallback={<VesselFailed onClose={close} />}>
+          <VesselPanel mmsi={vessel} onClose={close} />
+        </ErrorBoundary>
+      )}
     </OpenVessel.Provider>
   );
 }
 
 // "Last ETA run 16:15, Tue 15 Dec. All times Danish." The dot is blue while runs are fresh,
-// red when the last run is more than 30 minutes old.
+// red when the last run is older than STALE_MIN.
 function RunStatus() {
   const runs = useApi<RunInfo[]>("/forecast/runs?limit=1", { pollMs: 60_000 });
   const last = runs.data?.[0];
-  const stale = last ? now() - Date.parse(last.scored_at) > 30 * 60_000 : true;
+  const stale = last ? now() - Date.parse(last.scored_at) > STALE_MIN * 60_000 : true;
   let text = "Loading the last ETA run.";
   if (runs.error && !last) text = "The last ETA run could not be loaded.";
   else if (runs.data && !last) text = "No ETA run stored yet.";

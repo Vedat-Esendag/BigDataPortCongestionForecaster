@@ -1,8 +1,9 @@
 /* Port Analysis Tool. Style rules: ~/milestones/M2/design/README.md (approved 16 Dec 2026).
    Type: Barlow for text, Barlow Semi Condensed for headings, vessel names and big numbers.
-   Colour from nautical charts: ink, paper, depth blue (merchant, primary), signal amber (heading
-   in, the one accent), danger red (errors and a stale feed only). Only panels that float over the
-   map are cards; page sections are separated by space and a 2 px ink rule. */
+   Colour from nautical charts: ink, paper, depth blue (merchant, primary), signal amber (coming
+   in, the one accent), red (errors, a stale feed and late ships, nothing else). Only the ship panel
+   and what floats over the map are cards; page sections are separated by space and a 2 px ink
+   rule. */
 
 :root {
   --ink: #1c2a35;
@@ -15,6 +16,7 @@
   --amber-soft: #fff4dc;
   --danger: #b42318;
   --danger-soft: #fdecea;
+  --late: #b8322a;
   --muted: #4e5b66;
   --sounding: #7b8790;
   --rule: #dce1e5;
@@ -263,16 +265,6 @@ main {
   border-color: var(--ink);
 }
 
-.btn.primary {
-  background: var(--depth);
-  border-color: var(--depth);
-  color: var(--white);
-}
-
-.btn.primary:hover {
-  background: var(--depth-dark);
-}
-
 .btn.link {
   border: 0;
   background: none;
@@ -391,12 +383,14 @@ main {
 }
 
 .banner {
+  margin-bottom: 14px;
   padding: 10px 14px;
   border-left: 4px solid var(--danger);
   font-size: 15px;
 }
 
 .replay-label {
+  margin-bottom: 14px;
   background: var(--ink);
   color: var(--white);
   padding: 8px 14px;
@@ -410,128 +404,685 @@ main {
   min-height: 30px;
 }
 
+.replay-label .btn:focus-visible {
+  outline-color: var(--white);
+}
+
 /* ---------------------------------------------------------------- Now */
 
-.now-grid {
-  display: grid;
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: 0;
-  border: 1px solid var(--rule);
-  background: var(--white);
+.now-title {
+  flex: 1 1 320px;
 }
 
-.vessel-list {
+.runs {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The run buttons stay on one line. If it does not fit it scrolls sideways by itself, and written
+   from right to left it then starts at its right end, at "Latest" */
+.run-line {
+  overflow-x: auto;
+  direction: rtl;
+  /* room for the focus outline, which the scrolling box would cut off */
+  margin: 0 -5px -5px;
+  padding: 5px;
+}
+
+.run-line > div {
   display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--rule);
-  min-height: 0;
-  max-height: calc(100vh - 150px);
-  height: 720px;
+  gap: 3px;
+  width: max-content;
+  direction: ltr;
 }
 
-.vessel-list-controls {
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  border-bottom: 1px solid var(--rule);
-}
-
-.vessel-list ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  flex: 1;
-}
-
-.vessel-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  text-align: left;
-  border: 0;
-  border-bottom: 1px solid var(--soft);
+.run {
+  min-width: 48px;
+  min-height: 44px;
+  padding: 3px 5px;
+  border: 1px solid #c3cdd4;
+  border-radius: 6px;
   background: var(--white);
-  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.25;
   cursor: pointer;
 }
 
-.vessel-row:hover,
-.vessel-row.hover {
-  background: #f3f6f8;
+.run:hover {
+  border-color: var(--ink);
 }
 
-.vessel-row[aria-current="true"] {
-  background: var(--row-on);
-  box-shadow: inset 3px 0 0 var(--depth);
+.run[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--white);
 }
 
-.vessel-row .name {
+.run > * {
+  display: block;
+}
+
+/* The first screen. On a wide window it is as high as the window: the panel and the map get what the
+   title, the run buttons and a message leave of it, and only the ship list scrolls */
+.now-grid {
+  display: grid;
+  grid-template-columns: 440px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+}
+
+@media (min-width: 1101px) {
+  .top-inner {
+    min-height: 60px;
+  }
+
+  .now-screen:has(> .now-grid) {
+    display: flex;
+    flex-direction: column;
+    /* the header, the space above the page and as much below it */
+    min-height: calc(100vh - 60px - 20px - 20px);
+  }
+
+  .now-grid {
+    flex: 1 0 480px;
+    /* not as high as its content, which is every row of the list */
+    min-height: 0;
+    max-height: 780px;
+  }
+}
+
+/* A window that is higher than all of it needs no fitting: no hole under the map */
+@media (min-width: 1101px) and (min-height: 1040px) {
+  .now-screen:has(> .now-grid) {
+    min-height: 0;
+  }
+
+  .now-grid {
+    flex: none;
+    height: 780px;
+  }
+}
+
+.ship-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--white);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.ship-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.ship-search {
+  display: flex;
+  gap: 8px;
+}
+
+.ship-search label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.ship-search input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.ship-search input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.ship-search button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
+  background: var(--white);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Six filters in one row. The dots are the map's colours, so this row is its legend too: All and
+   Late have none */
+.ship-filters {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  border: 1px solid #aebbc5;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ship-filters button {
+  min-height: 44px;
+  padding: 2px 0;
+  border: 0;
+  background: var(--white);
+  font-size: 13px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.ship-filters .count {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ship-search button:hover,
+.ship-filters button:hover {
+  background: #f1f5f8;
+}
+
+.ship-search button[aria-pressed="true"],
+.ship-filters button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--white);
+}
+
+/* These lie against an edge that would cut the outline off */
+.ship-filters button:focus-visible,
+.ship-row:focus-visible {
+  outline-offset: -3px;
+}
+
+.ship-filters button[aria-pressed="true"]:focus-visible {
+  outline-color: var(--white);
+}
+
+.ship-chip {
+  align-self: flex-start;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #dceaf2;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.gauge {
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.gauge svg {
+  display: block;
+}
+
+.gauge .arc {
+  fill: none;
+  stroke: #c3cdd4;
+  stroke-width: 17px;
+}
+
+.gauge:not(.grey) .arc.green {
+  stroke: #5b9e78;
+}
+
+.gauge:not(.grey) .arc.yellow {
+  stroke: #f0b429;
+}
+
+.gauge:not(.grey) .arc.red {
+  stroke: var(--late);
+}
+
+.needle,
+.needle-hub {
+  fill: var(--ink);
+}
+
+.gauge.yellow {
+  background: #fef8ea;
+}
+
+.gauge.red {
+  background: #fdf0ee;
+}
+
+.gauge-title {
   font-family: var(--cond);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.gauge-action {
+  margin-top: 3px;
   font-weight: 600;
-  font-size: 16px;
-  display: block;
+  color: #2f6b4a;
+}
+
+.gauge.yellow .gauge-action {
+  color: #8a5200;
+}
+
+.gauge.red .gauge-action {
+  color: var(--late);
+}
+
+.gauge .small {
+  margin-top: 3px;
+}
+
+.ship-list {
+  /* holds the visually hidden labels of its rows, which are placed against it */
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ship-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ship-list > .loading,
+.ship-empty {
+  padding: 14px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.eta-head,
+.ship-row.coming {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 104px;
+}
+
+.eta-head {
+  gap: 10px;
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.eta-head > *,
+.ship-group {
+  font-family: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ship-group {
+  padding: 12px 14px 5px;
+}
+
+.eta-note {
+  padding: 8px 14px 0;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.ship-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 14px;
+  border: 0;
+  background: var(--white);
+  text-align: left;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ship-row .name {
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.vessel-row .sub {
-  font-size: 13px;
-  color: var(--muted);
+.ship-row:hover,
+.ship-row.hover {
+  background: #f1f5f8;
+}
+
+.ship-row[aria-current="true"] {
+  background: #dceaf2;
+}
+
+.ship-row.coming {
+  gap: 4px 10px;
+  align-items: start;
+  padding: 10px 14px;
+  border-bottom: 1px solid #ebeff2;
+}
+
+.ship-row.coming .name {
   display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.vessel-row .right {
+.ship-row.coming .small,
+.ship-row .time,
+.ship-row .gap {
+  display: block;
+}
+
+/* "out of date, 14 Dec" breaks after the comma, not inside the date */
+.ship-row.coming .small {
+  text-wrap: balance;
+}
+
+.ship-row .time {
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.ship-row .range {
+  font-size: 13px;
+}
+
+.ship-row .gap {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ship-row .gap.late {
+  color: var(--late);
+}
+
+/* ETAs of an old run or from old positions: shown, but clearly not current */
+.ship-row .paused .time {
+  /* as pale as can be read on a selected row */
+  color: #5d6873;
+}
+
+.ship-row .wait {
+  grid-column: 1 / -1;
+  min-height: 1.45em;
   font-size: 13px;
   color: var(--muted);
-  text-align: right;
 }
 
-.vessel-row .right.in {
-  color: var(--amber-text);
-  font-weight: 600;
+.ship-row .wait.maybe {
+  color: #8a4b00;
+}
+
+.ship-row .not-predicted {
+  grid-column: 2 / -1;
 }
 
 .map-wrap {
   position: relative;
-  height: 720px;
-  max-height: calc(100vh - 150px);
-  min-height: 420px;
+  min-height: 0;
 }
 
-.map-wrap > .map {
+.map-box {
+  position: absolute;
+  inset: 0;
+  /* what lies on the map stays under what floats over it */
+  isolation: isolate;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #c3c8cc;
+}
+
+.map-box > .map {
   /* maplibre-gl.css sets the container to position: relative; this must win */
   position: absolute;
   inset: 0;
+  z-index: 0;
+}
+
+/* The map fills its box, which would cut off an outline around it */
+.maplibregl-canvas:focus-visible {
+  outline-offset: -3px;
+}
+
+.map-missing {
+  display: grid;
+  place-content: center;
+  padding: 24px;
+  text-align: center;
+  background: var(--soft);
+}
+
+/* One ship: 28 px to click on, with a dot or an arrow in the middle and its name beside it */
+.pin {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.pin.selected {
+  box-shadow: inset 0 0 0 3px var(--ink);
+}
+
+.pin svg {
+  width: 22px;
+  height: 22px;
+}
+
+.pin.merchant svg {
+  width: 28px;
+  height: 28px;
+}
+
+.pin path {
+  stroke: var(--white);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.pin .still {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--white);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(28, 42, 53, 0.4);
+}
+
+.pin.merchant .still {
+  width: 16px;
+  height: 16px;
+}
+
+/* HarbourMap.tsx moves it (translate) to where it can be read */
+.pin-text {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: 16px -50%;
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: var(--white);
+  box-shadow: 0 1px 4px rgba(28, 42, 53, 0.3);
+  font-family: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.map-buttons {
+  left: 12px;
+  bottom: 28px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.map-buttons button {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: var(--white);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.map-buttons button + button {
+  border-top: 1px solid var(--rule);
+}
+
+.map-buttons button:hover {
+  background: #f1f5f8;
+}
+
+.map-buttons button:focus-visible {
+  outline-offset: -3px;
+}
+
+.map-note {
+  left: 12px;
+  top: 12px;
+  max-width: min(360px, calc(100% - 24px));
+  padding: 12px;
+}
+
+.weather {
+  right: 12px;
+  bottom: 28px;
+  width: min(320px, calc(100% - 90px));
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.weather strong {
+  font-size: 16px;
+}
+
+.weather p {
+  margin-top: 2px;
+  text-wrap: balance;
 }
 
 .float {
   position: absolute;
-  background: rgba(255, 255, 255, 0.97);
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  box-shadow: 0 2px 10px rgba(28, 42, 53, 0.16);
   z-index: 2;
+  background: var(--white);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(28, 42, 53, 0.16);
 }
 
-.selected-card {
+.ship-card {
   top: 12px;
-  left: 12px;
-  width: 320px;
-  max-width: calc(100% - 24px);
-  padding: 14px;
+  right: 12px;
+  /* on a phone it leaves the zoom buttons on the left free */
+  width: min(290px, calc(100% - 72px));
+  padding: 14px 16px;
+  box-shadow: 0 8px 24px rgba(28, 42, 53, 0.2);
+  font-size: 14px;
 }
 
-.selected-card h2 {
+.ship-card h2 {
+  /* not under the × */
+  padding-right: 34px;
   font-size: 21px;
-  padding-right: 28px;
+  overflow-wrap: anywhere;
+}
+
+.ship-card p,
+.ship-card dt,
+.ship-card dd > span {
+  color: var(--muted);
+}
+
+.ship-card .close {
+  top: 6px;
+  right: 6px;
+  width: 44px;
+  height: 44px;
+}
+
+.ship-card dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.ship-card dt {
+  font-size: 13px;
+}
+
+.ship-card dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ship-card dd > span {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+  text-wrap: balance;
+}
+
+.ship-card .late dd > span {
+  font-weight: 600;
+  color: var(--late);
+}
+
+.ship-card .paused dd {
+  color: #5d6873;
+}
+
+.ship-card .btn {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--white);
+  font-size: 15px;
+}
+
+.ship-card .btn:hover {
+  background: var(--depth-dark);
 }
 
 .close {
@@ -568,50 +1119,6 @@ main {
   margin: 0;
 }
 
-.quad {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.quad .label {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.quad .value {
-  font-family: var(--cond);
-  font-weight: 600;
-  font-size: 17px;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.layers {
-  right: 12px;
-  bottom: 30px;
-  padding: 10px 12px;
-  width: 250px;
-  font-size: 13px;
-}
-
-.layers summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.layers .check {
-  font-size: 13px;
-  margin-top: 6px;
-}
-
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -625,54 +1132,54 @@ main {
   gap: 5px;
 }
 
-.map-stale {
-  left: 12px;
-  right: 12px;
-  bottom: 30px;
-  max-width: 560px;
-  padding: 10px 12px;
-  border-left: 4px solid var(--danger);
-}
-
 .now-below {
   display: grid;
-  grid-template-columns: 1.3fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 0 40px;
 }
 
-.coming-row {
-  width: 100%;
+.now-below .note {
+  margin: 2px 0 10px;
+}
+
+.type-bars {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 8px 16px;
-  text-align: left;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 0 24px;
+}
+
+.type-bars button {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 24px;
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 6px;
   border: 0;
-  border-bottom: 1px solid var(--rule);
+  border-radius: 6px;
   background: none;
-  padding: 10px 0;
+  font-size: 14px;
+  line-height: 1.25;
+  text-align: left;
   cursor: pointer;
 }
 
-.coming-row:hover {
-  background: #f3f6f8;
+.type-bars button:hover {
+  background: #f1f5f8;
 }
 
-.coming-row .label {
-  display: block;
-  font-size: 12px;
-  color: var(--muted);
+.type-bars button[aria-pressed="true"] {
+  background: #dceaf2;
 }
 
-.coming-row .eta {
-  font-family: var(--cond);
-  font-weight: 700;
-  font-size: 22px;
-  color: var(--amber-text);
+.type-bars .bar {
+  height: 9px;
+  border-radius: 3px;
+  background: var(--depth);
 }
 
-.coming-row .passed {
-  color: #6b7782;
-  text-decoration: line-through;
+.type-bars strong {
+  text-align: right;
 }
 
 .group-bars button {
@@ -1169,12 +1676,22 @@ tr.clickable:hover {
 /* ---------------------------------------------------------------- narrower screens */
 
 @media (max-width: 1100px) {
-  .now-below {
-    grid-template-columns: 1fr 1fr;
+  /* the panel above the map, both as wide as the page */
+  .now-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
   }
 
-  .now-below > :first-child {
-    grid-column: 1 / -1;
+  .map-box {
+    position: relative;
+    inset: auto;
+    height: 62vh;
+    min-height: 360px;
+  }
+
+  .ship-list {
+    flex: none;
+    max-height: 460px;
   }
 
   .history-grid {
@@ -1188,6 +1705,16 @@ tr.clickable:hover {
 
   .pipeline {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* The weather note under the map, which has no room for it: on a phone, and in a low window */
+@media (max-width: 767px), (max-width: 1100px) and (max-height: 640px) {
+  .weather {
+    position: static;
+    width: auto;
+    margin-top: 8px;
+    box-shadow: none;
   }
 }
 
@@ -1209,32 +1736,13 @@ tr.clickable:hover {
     padding: 8px 9px;
   }
 
-  .now-grid {
-    grid-template-columns: 1fr;
+  .ship-filters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .vessel-list {
-    border-right: 0;
-    border-top: 1px solid var(--rule);
-    height: auto;
-    max-height: 420px;
-    order: 2;
-  }
-
-  .map-wrap {
-    height: 62vh;
-    min-height: 360px;
-  }
-
-  .selected-card {
-    left: 8px;
-    right: 8px;
-    width: auto;
-    top: 8px;
-  }
-
-  .layers {
-    display: none;
+  .eta-head,
+  .ship-row.coming {
+    grid-template-columns: minmax(0, 1fr) 72px 96px;
   }
 
   .now-below,
@@ -1252,8 +1760,7 @@ tr.clickable:hover {
     padding-left: 0 !important;
   }
 
-  .kpis,
-  .quad {
+  .kpis {
     grid-template-columns: 1fr 1fr;
   }
 
@@ -1328,15 +1835,12 @@ tr.clickable:hover {
   }
 }
 
-/* MapLibre's own controls show focus with a faint glow; use the page's focus outline */
-.maplibregl-ctrl button:focus-visible,
-.maplibregl-ctrl-attrib-button:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 1px;
-  box-shadow: none;
-}
-
-/* the last run's ETAs while the feed is stale: shown, but clearly not current */
-.coming-row.paused .eta {
-  color: #5b6770;
+/* The credits of the map stay in one line under the zoom buttons */
+.maplibregl-ctrl-bottom-left > .maplibregl-ctrl.maplibregl-ctrl-attrib {
+  margin: 0;
+  padding: 1px 8px;
+  background: rgba(255, 255, 255, 0.92);
+  font-family: var(--text);
+  font-size: 11px;
+  color: var(--muted);
 }

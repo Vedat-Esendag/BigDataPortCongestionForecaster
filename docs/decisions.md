@@ -117,9 +117,9 @@ drift apart.
     DMI station id); the tests use invented ports to keep that case covered. DMI station `06080`
     is real: Esbjerg Lufthavn, 10.6 km from the port, checked in DMI's station list (#15). The
     zone polygons in `config/ports.yaml` are still rough placeholders (`placeholder: true`). The
-    map draws the harbour zone the visits use and the Nordby ferry zone, not these polygons
-    (`services/dashboard/src/components/HarbourMap.tsx:84-85`); the visits job uses its own harbour
-    zone, `PORT_ZONE` in `spark/common/esbjerg_r1.py`.
+    map draws the harbour zone the visits use, not these polygons
+    (`services/dashboard/src/zones.ts`); the visits job uses its own harbour zone, `PORT_ZONE` in
+    `spark/common/esbjerg_r1.py`.
 16. **The visits job reads every day of data on each run** (`spark/jobs/esbjerg_visits.py`, #20,
     #48). A stay must be one visit even when it spans months, so the job needs to know, at the start
     of each month, whether a ship is still inside from before. Reading each month with a margin of a
