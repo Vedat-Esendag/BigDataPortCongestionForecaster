@@ -35,7 +35,7 @@ Then open http://localhost:8080/#/now in a private browser window.
 
 It replays the run of Tue 15 Dec 18:15: 57 ships, 3 of them coming in and 1 of those late. The run is in the address, so a reload keeps it. School still had this run on 28 Dec 2026, and the tables have no expiry date.
 
-The link needs the new Now page on school. The build that runs there (`7363bc6`, checked on 28 Dec) ignores the run in the address and shows the live page. Until the new one is deployed, run the page on the laptop with school's API:
+The link needs the new Now page. School has run it since 28 Dec 2026, 17:45 UTC (build `12b8041`). If school's dashboard fails but its API still answers, run the page on the laptop with school's API:
 
 ```bash
 # 1: school's API on local port 8000
@@ -106,8 +106,8 @@ http://localhost:5173/?now=2026-12-16T00:20:00Z#/now?run=2026-12-15T17:15:00Z
 aisstream.io, the live AIS source, shuts down on 31 Dec 2026 (its own notice). On school the last
 position came on 23 Dec 2026 at 07:56 UTC (checked on 28 Dec). So on the exam days the Now page has
 no live ships. It then says "No new positions since Wed 23 Dec 08:56", and that the list and the map
-are empty. That is right, not a fault. (This section is about the new Now page. How to show it before
-it is on school: case (a).)
+are empty. That is right, not a fault. If the ETA job has stopped, so that its last run is over 30
+minutes old, the page says "The last ETA run was at ..." instead, also when that run saw no ships.
 
 Show a stored run instead:
 
