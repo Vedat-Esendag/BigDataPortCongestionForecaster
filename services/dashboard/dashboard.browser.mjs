@@ -317,6 +317,7 @@ describe("Now", { concurrency: 4 }, () => {
     };
     assert.equal(await left("1 Late"), 1);
     assert.equal(await left("3 Coming in"), 3);
+    assert.match(await rowText(page, "FIRMUS"), /53 ships in port/, "the wait counts every ship in port, whatever the filter");
     assert.equal(await left("1 Waiting"), 1);
     assert.equal(await left("0 Leaving"), 0);
     await panel(page).getByText("No ships were leaving at this run.").waitFor();
@@ -977,6 +978,7 @@ describe("Now", { concurrency: 4 }, () => {
       },
     });
     const place = async () => middle(await pin(page, "FIRMUS").locator("svg").boundingBox());
+    await settle(page);
     await page.clock.runFor(1_500);
     const fitted = await place();
     await page.getByRole("button", { name: "Zoom in" }).click();
