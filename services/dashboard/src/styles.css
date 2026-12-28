@@ -1013,6 +1013,8 @@ main {
 }
 
 .ship-card {
+  /* over the weather note, when the map is too low for both */
+  z-index: 3;
   top: 12px;
   right: 12px;
   /* on a phone it leaves the zoom buttons on the left free */

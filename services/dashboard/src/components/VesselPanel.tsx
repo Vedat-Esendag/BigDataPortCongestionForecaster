@@ -267,7 +267,7 @@ function VisitStrip({ visits }: { visits: Visit[] }) {
 
 function EtaRows({ h }: { h: VesselEtaHistory }) {
   if (!h.rows.length) {
-    return <p className="note">No ETA for this vessel since the live ETAs started. It was not seen heading in.</p>;
+    return <p className="note">No ETA for this vessel since the live ETAs started. It was not seen coming in.</p>;
   }
   return (
     <>

@@ -249,7 +249,7 @@ const STATES = {
     now: FRESH,
     see: async (page) => {
       await nobodyComingIn(page);
-      await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+      await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").click();
       await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
       assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
       await the1815Run(page);
@@ -504,11 +504,11 @@ describe("Now", { concurrency: 4 }, () => {
         p.on("request", (r) => asked.push(new URL(r.url()).search));
       },
     });
-    await runButton(page, "Latest, 3 coming in").waitFor();
+    await runButton(page, "Latest, 3 coming in with an ETA").waitFor();
     await page.route(/\/api\/(live|forecast)$/, answer([]));
     await page.route(/\/api\/forecast\/runs\?/, runList([{ ...stored[0], scored_at: "2026-12-16T03:00:00Z", data_until: null, ships: 0, heading_in: 0, waiting_off_port: 0, leaving: 0 }, ...stored]));
     await page.clock.fastForward("09:45:00");
-    await runButton(page, "Tue 15 Dec 23:45, 1 coming in").waitFor();
+    await runButton(page, "Tue 15 Dec 23:45, 1 coming in with an ETA").waitFor();
     const message = page.getByRole("alert");
     await message.waitFor();
     assert.match(await message.innerText(), /^No new positions since Wed 16 Dec 01:14 \(2 h 50 min ago\)\./);
@@ -526,7 +526,7 @@ describe("Now", { concurrency: 4 }, () => {
       },
     });
     await row(page, "FIRMUS").waitFor();
-    await runButton(page, "Tue 15 Dec 17:45, 1 coming in").click();
+    await runButton(page, "Tue 15 Dec 17:45, 1 coming in with an ETA").click();
     await page.getByText("Replay of Tue 15 Dec 17:45, not live.").waitFor();
     // an hour later there are other ships, one of them far out, and /live is slow
     moment.run = "2026-12-15T18:00:00Z";
@@ -539,7 +539,7 @@ describe("Now", { concurrency: 4 }, () => {
       await r.fulfill({ json: ships });
     });
     await page.clock.fastForward("01:00:00");
-    await runButton(page, "Latest, 0 coming in").waitFor();
+    await runButton(page, "Latest, 0 coming in with an ETA").waitFor();
     await page.getByRole("button", { name: "Back to live" }).click();
     await page.getByText("not live").waitFor({ state: "detached" });
     await panel(page).getByText("Loading the ships").waitFor();
@@ -752,6 +752,101 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: a new run leaves the card of a late ship open, also with the Late filter on", async () => {
+    const moment = { run: "2026-12-15T17:00:00Z" };
+    let release;
+    const slow = new Promise((done) => (release = done));
+    const { page } = await open("now", {
+      now: "2026-12-15T17:20:00Z",
+      routes: async (p) => {
+        await p.clock.install();
+        await movingRun(moment)(p);
+        await p.route(/\/api\/forecast$/, async (r) => {
+          if (moment.run === REPLAY) await slow;
+          await r.fallback();
+        });
+      },
+    });
+    await filterButton(page, "1 Late").click();
+    await row(page, "FIRMUS").click();
+    await card(page).getByText("5 h 11 late").waitFor();
+    moment.run = REPLAY;
+    await page.clock.fastForward(61_000);
+    await page.getByText("at the 18:15 run").waitFor();
+    assert.match(await cardText(page), /Provided ETA – Predicted ETA – Speed/, "the ship is there, its new ETAs are not yet");
+    release();
+    await card(page).getByText("5 h 31 late").waitFor();
+    assert.equal(await row(page, "FIRMUS").getAttribute("aria-current"), "true");
+    await page.close();
+  });
+
+  test("Now: an answer that there is nothing stays that answer while it is asked for again", async () => {
+    let wait = null;
+    const { page } = await open(`now?run=${REPLAY}`, {
+      routes: async (p) => {
+        for (const path of [/\/api\/vessels\/257308000$/, /\/api\/live\?run=2026-12-15T17%3A20/]) {
+          await p.route(path, async (r) => {
+            await wait;
+            await r.fallback();
+          });
+        }
+      },
+    });
+    await row(page, "SILVER CRYSTAL").click();
+    await card(page).getByText("None seen").waitFor();
+    await row(page, "SILVER CRYSTAL").click();
+    await card(page).waitFor({ state: "detached" });
+    wait = new Promise(() => {});
+    await row(page, "SILVER CRYSTAL").click();
+    await row(page, "WIND PEAK").hover();
+    assert.match(await cardText(page), / None seen Usual stay Unknown /);
+
+    wait = null;
+    await page.goto(`${BASE}/?now=${FRESH}#/now?run=2026-12-15T17:20:00Z`);
+    const none = page.getByText("No run is stored at Tue 15 Dec 18:20.");
+    await none.waitFor();
+    await page.getByRole("button", { name: "Back to live" }).click();
+    await page.getByText("at the 01:15 run").waitFor();
+    wait = new Promise(() => {});
+    await page.goBack();
+    await none.waitFor();
+    assert.equal(await page.getByRole("alert").count(), 0, "nothing failed");
+    await page.close();
+  });
+
+  test("Now: a ship opened by keyboard leads to its card, and Escape leads back", async () => {
+    const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "WIND PEAK").focus();
+    await page.keyboard.press("Enter");
+    await card(page).waitFor();
+    assert.ok(await focused(card(page)), "the focus goes to the card");
+    assert.match(await card(page).ariaSnapshot(), /^- region "Selected ship, WIND PEAK"/);
+    await page.keyboard.press("Tab");
+    assert.ok(await focused(card(page).getByRole("button", { name: "Close the ship card" })));
+    await page.keyboard.press("Escape");
+    await card(page).waitFor({ state: "detached" });
+    assert.ok(await focused(row(page, "WIND PEAK")), "and back to the ship in the list");
+    await page.keyboard.press("Enter");
+    await card(page).waitFor();
+    await row(page, "FIRMUS").click();
+    await card(page).getByRole("heading", { name: "FIRMUS" }).waitFor();
+    assert.ok(await focused(row(page, "FIRMUS")), "the mouse leaves the focus where it is");
+    await page.close();
+  });
+
+  test("Now: in a low window the weather note does not cover the button of the card", async () => {
+    const { page } = await open("now", { width: 844, height: 390, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
+    await row(page, "FIRMUS").click();
+    const button = card(page).getByRole("button", { name: "Open vessel" });
+    await button.scrollIntoViewIfNeeded();
+    const onTop = await button.evaluate((el) => {
+      const { left, right, bottom } = el.getBoundingClientRect();
+      return document.elementFromPoint((left + right) / 2, bottom - 3) === el;
+    });
+    assert.ok(onTop);
+    await page.close();
+  });
+
   test("Now: closing the card by keyboard brings the focus back to the ship in the list, the mouse moves nothing", async () => {
     // so low that the map and the ship in the list are never in view together
     const { page } = await open("now", { width: 375, height: 480, now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
@@ -788,10 +883,14 @@ describe("Now", { concurrency: 4 }, () => {
     await card(page).getByRole("button", { name: "Open vessel" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByText(/^Coming in, position 18:1\d at /).waitFor();
+    assert.doesNotMatch(await dialog.innerText(), /heading in/i);
     assert.match(page.url(), /#\/now$/);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    assert.ok(await focused(card(page).getByRole("button", { name: "Open vessel" })));
+    assert.ok(await focused(card(page).getByRole("button", { name: "Open vessel" })), "Escape closes the panel, not the card");
+    await row(page, "ASK R").click();
+    await card(page).getByRole("button", { name: "Open vessel" }).click();
+    await dialog.getByText("No ETA for this vessel since the live ETAs started. It was not seen coming in.").waitFor();
     await page.close();
   });
 
@@ -840,7 +939,7 @@ describe("Now", { concurrency: 4 }, () => {
     await page.clock.runFor(61_000);
     assert.deepEqual(await place("BALDER R"), there);
 
-    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in with an ETA").click();
     await page.getByText("Replay of Tue 15 Dec 18:00, not live.").waitFor();
     await allInView("a picked run", (await api("/live?run=2026-12-15T17:00:00Z")).length);
     await page.getByRole("button", { name: "Zoom in" }).click();
@@ -864,9 +963,9 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Zoom in" }).click();
     await page.clock.runFor(1_500);
     assert.notDeepEqual(await place(), fitted);
-    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in with an ETA").click();
     await panel(page).getByText("Loading the ships").waitFor();
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").click();
     await page.getByText("at the 18:15 run").waitFor();
     await page.clock.runFor(1_500);
     assert.deepEqual(await place(), fitted);
@@ -1003,7 +1102,7 @@ describe("Now", { concurrency: 4 }, () => {
 
     await button("Fast craft").click();
     await page.getByLabel("Find a ship").fill("m");
-    await runButton(page, "Tue 15 Dec 18:00, 1 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:00, 1 coming in with an ETA").click();
     await page.getByText("at the 18:00 run").waitFor();
     assert.equal(await chip.count(), 0);
     assert.equal(await types(page).locator('[aria-pressed="true"]').count(), 0);
@@ -1030,7 +1129,7 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByRole("heading", { name: "Wednesday arrivals by hour" }).waitFor();
     await page.getByText("The amber bar is the current hour.").waitFor();
     assert.match(await amberHour(page), /^01:00:/);
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").click();
     await page.getByRole("heading", { name: "Tuesday arrivals by hour" }).waitFor();
     await page.getByText("The amber bar is the hour of this run.").waitFor();
     assert.match(await amberHour(page), /^18:00:/);
@@ -1039,7 +1138,7 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: a button for each of the newest 15 runs with a ship coming in, then Latest", async () => {
     const { page } = await open("now");
-    await runButton(page, "Latest, 0 coming in").waitFor();
+    await runButton(page, "Latest, 0 coming in with an ETA").waitFor();
     const buttons = page.getByRole("group", { name: /^ETA runs/ }).getByRole("button");
     await buttons.nth(15).waitFor();
     const texts = (await buttons.allInnerTexts()).map((t) => t.split(/\s*\n\s*/).join(" | "));
@@ -1052,14 +1151,21 @@ describe("Now", { concurrency: 4 }, () => {
     await page.close();
   });
 
+  test("Now: the number of a run button is the ships with an ETA, not every ship coming in", async () => {
+    const { page } = await open("now?run=2026-12-15T16:45:00Z");
+    assert.equal(await runButton(page, "Tue 15 Dec 17:45, 1 coming in with an ETA").getAttribute("aria-pressed"), "true");
+    assert.match(await filterCounts(page), / 2 Coming in,/, "DANPILOT LIMA has none");
+    await page.close();
+  });
+
   test("Now: Latest is not among the runs, when a ship is coming in now", async () => {
     const { page } = await open("now", { now: "2026-12-15T17:20:00Z", routes: newestRun(REPLAY) });
-    await runButton(page, "Latest, 3 coming in").waitFor();
+    await runButton(page, "Latest, 3 coming in with an ETA").waitFor();
     const buttons = page.getByRole("group", { name: /^ETA runs/ }).getByRole("button");
     await buttons.nth(15).waitFor();
     assert.equal(await buttons.count(), 16);
-    assert.equal(await runButton(page, "Tue 15 Dec 18:00, 1 coming in").count(), 1);
-    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").count(), 0);
+    assert.equal(await runButton(page, "Tue 15 Dec 18:00, 1 coming in with an ETA").count(), 1);
+    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").count(), 0);
     await page.close();
   });
 
@@ -1069,33 +1175,33 @@ describe("Now", { concurrency: 4 }, () => {
     await page.getByRole("button", { name: "Merchant only" }).click();
     await page.locator(".ship-row").first().click();
     await card(page).waitFor();
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").click();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").click();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
     assert.match(page.url(), /#\/now\?run=2026-12-15T17:15:00Z$/);
-    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in").getAttribute("aria-pressed"), "true");
-    assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "false");
+    assert.equal(await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").getAttribute("aria-pressed"), "true");
+    assert.equal(await runButton(page, "Latest, 0 coming in with an ETA").getAttribute("aria-pressed"), "false");
     assert.equal(await card(page).count(), 0);
     assert.equal(await page.getByLabel("Find a ship").inputValue(), "a");
     assert.equal(await page.getByRole("button", { name: "Merchant only" }).getAttribute("aria-pressed"), "true");
-    await runButton(page, "Latest, 0 coming in").click();
+    await runButton(page, "Latest, 0 coming in with an ETA").click();
     await page.getByText("not live").waitFor({ state: "detached" });
     assert.match(page.url(), /#\/now$/);
-    assert.equal(await runButton(page, "Latest, 0 coming in").getAttribute("aria-pressed"), "true");
+    assert.equal(await runButton(page, "Latest, 0 coming in with an ETA").getAttribute("aria-pressed"), "true");
     await page.close();
   });
 
   test("Now: on a phone the run buttons scroll sideways by themselves and start at Latest", async () => {
     const { page } = await open("now", { width: 375 });
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").waitFor();
     await settle(page);
     const inView = async (name) => {
       const box = await runButton(page, name).boundingBox();
       return box.x >= 0 && box.x + box.width <= 375;
     };
-    assert.ok(await inView("Latest, 0 coming in"));
-    assert.ok(!(await inView("Tue 15 Dec 18:15, 3 coming in")));
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").focus();
-    assert.ok(await inView("Tue 15 Dec 18:15, 3 coming in"), "the keyboard brings a button into view");
+    assert.ok(await inView("Latest, 0 coming in with an ETA"));
+    assert.ok(!(await inView("Tue 15 Dec 18:15, 3 coming in with an ETA")));
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").focus();
+    assert.ok(await inView("Tue 15 Dec 18:15, 3 coming in with an ETA"), "the keyboard brings a button into view");
     assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 1, "the page itself does not scroll sideways");
     await page.close();
   });
@@ -1111,7 +1217,7 @@ describe("Now", { concurrency: 4 }, () => {
     assert.equal(await rows(page).count(), 52);
     down = false;
     await place.getByRole("button", { name: "Try again" }).click();
-    await runButton(page, "Tue 15 Dec 18:15, 3 coming in").waitFor();
+    await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").waitFor();
     await page.close();
   });
 
@@ -1377,7 +1483,7 @@ describe("Now", { concurrency: 4 }, () => {
       seen.add(info.label);
       if (!info.outline) noOutline.push(info.label);
     }
-    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in", "Latest, 0 coming in", "Find a ship", "Merchant only", "52All", "Map of Esbjerg harbour with 52 ships. Every ship is also in the list.", "Zoom in", "Zoom out", "Reset the map"]) {
+    for (const want of ["Skip to the page", "Now", "History", "Tue 15 Dec 18:15, 3 coming in with an ETA", "Latest, 0 coming in with an ETA", "Find a ship", "Merchant only", "52All", "Map of Esbjerg harbour with 52 ships. Every ship is also in the list.", "Zoom in", "Zoom out", "Reset the map"]) {
       assert.ok([...seen].some((s) => s.startsWith(want)), `Tab did not reach ${want}; reached: ${[...seen].slice(0, 12).join(" / ")}`);
     }
     assert.deepEqual(noOutline, [], "every focused element shows an outline");

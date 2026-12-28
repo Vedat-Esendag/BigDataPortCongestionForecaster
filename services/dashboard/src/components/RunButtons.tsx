@@ -24,7 +24,7 @@ export function RunButtons({ runs, list, place, onShow }: {
             {replayRuns(runs).map((r) => (
               <RunButton
                 key={r.scored_at}
-                name={`${dayClock(r.scored_at)}, ${r.heading_in} coming in`}
+                name={`${dayClock(r.scored_at)}, ${r.heading_in} coming in with an ETA`}
                 pressed={Date.parse(r.scored_at) === shown}
                 onClick={() => onShow(r.scored_at)}
               >
@@ -33,7 +33,7 @@ export function RunButtons({ runs, list, place, onShow }: {
                 <span>{day(r.scored_at)}</span>
               </RunButton>
             ))}
-            <RunButton name={latest === null ? "Latest" : `Latest, ${latest} coming in`} pressed={place.kind === "live"} onClick={() => onShow(null)}>
+            <RunButton name={latest === null ? "Latest" : `Latest, ${latest} coming in with an ETA`} pressed={place.kind === "live"} onClick={() => onShow(null)}>
               <strong>{latest ?? "–"}</strong>
               <span>Latest</span>
             </RunButton>

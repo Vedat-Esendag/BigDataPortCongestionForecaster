@@ -53,7 +53,6 @@ async function load(path: string): Promise<void> {
   const e = entry(path);
   if (e.pending) return e.pending;
   e.pending = (async () => {
-    e.status = null;
     try {
       const response = await fetch("/api" + path, {
         cache: "no-store",
@@ -71,11 +70,13 @@ async function load(path: string): Promise<void> {
       } else {
         e.data = await response.json();
         e.error = null;
+        e.status = null;
         e.receivedAt = Date.now();
       }
     } catch (error) {
       const reason = error instanceof DOMException && error.name === "TimeoutError" ? "timed out" : "no connection";
       e.error = describeFailure(path, null, reason);
+      e.status = null;
     } finally {
       e.pending = null;
       e.listeners.forEach((l) => l());

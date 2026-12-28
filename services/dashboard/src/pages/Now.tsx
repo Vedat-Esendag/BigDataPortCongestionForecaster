@@ -39,6 +39,7 @@ export default function Now({ address }: { address: string }) {
 
   const [filter, setFilter] = useState<LiveFilter>({ q: "", show: "all", type: null, merchantOnly: false });
   const [selected, setSelected] = useState<number | null>(null);
+  const [byKeyboard, setByKeyboard] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
   // Another run has other ships and types: let the picked ones go. The search and the filters stay.
   const [shownRun, setShownRun] = useState(replay);
@@ -60,14 +61,19 @@ export default function Now({ address }: { address: string }) {
   // Who is in port now? While the ships are old nobody knows, so nobody knows the wait either
   const waitOf = (s: Ship) =>
     state.kind === "loading" || visits.loading ? null : waitText(s.v.merchant, rows, state.kind === "current" ? limits : null);
-  // The card of the selected ship. It closes for good when a filter hides the ship
-  const chosen = visible.find((s) => s.v.mmsi === selected) ?? null;
+  // The card of the selected ship. It closes for good when a filter hides the ship. Not the Late filter
+  // while the ETAs of a new run are on their way: for that moment no ship counts as late.
+  const waiting = filter.show === "late" && etas === "loading";
+  const chosen = (waiting ? ships : visible).find((s) => s.v.mmsi === selected) ?? null;
   if (selected !== null && !chosen) setSelected(null);
   // A second click on the same ship lets it go
-  const select = (mmsi: number | null) => setSelected(mmsi === selected ? null : mmsi);
-  const closeCard = (byKeyboard: boolean) => {
+  const select = (mmsi: number | null, withKeyboard = false) => {
+    setSelected(mmsi === selected ? null : mmsi);
+    setByKeyboard(withKeyboard);
+  };
+  const closeCard = (withKeyboard: boolean) => {
     // The focus would go with the card: bring it back to the ship in the list
-    if (byKeyboard) document.querySelector<HTMLElement>('.ship-row[aria-current="true"]')?.focus();
+    if (withKeyboard) document.querySelector<HTMLElement>('.ship-row[aria-current="true"]')?.focus();
     setSelected(null);
   };
   const again = () => {
@@ -167,6 +173,7 @@ export default function Now({ address }: { address: string }) {
                   ship={chosen}
                   etas={etas}
                   since={visits.data?.length ? day(visits.data[0].arrival) : null}
+                  byKeyboard={byKeyboard}
                   onClose={closeCard}
                   onOpen={() => openVessel(chosen.v.mmsi)}
                 />

@@ -28,7 +28,7 @@ interface Props {
   failed: { error: string; retry: () => void } | null;
   selected: number | null;
   hovered: number | null;
-  onSelect: (mmsi: number) => void;
+  onSelect: (mmsi: number, byKeyboard: boolean) => void;
   onHover: (mmsi: number | null) => void;
 }
 
@@ -48,7 +48,8 @@ export function ShipPanel({ ships, shown, filter, onFilter, etas, fresh, waitOf,
         type="button"
         className={`ship-row ${className}${hovered === s.v.mmsi ? " hover" : ""}`}
         aria-current={selected === s.v.mmsi ? "true" : undefined}
-        onClick={() => onSelect(s.v.mmsi)}
+        // A click without a click count is Enter or Space
+        onClick={(e) => onSelect(s.v.mmsi, e.detail === 0)}
         onMouseEnter={() => onHover(s.v.mmsi)}
         onMouseLeave={() => onHover(null)}
         onFocus={() => onHover(s.v.mmsi)}

@@ -1,22 +1,29 @@
 // The card of the selected ship, on the map: what matters of it in its state, and the way to all the
 // rest, the side panel. It says the same as the list, with the same words.
 
+import { useEffect, useRef } from "react";
 import type { VesselDetail } from "../api.ts";
 import { typeName } from "../groups.ts";
 import type { EtaState } from "../logic/late.ts";
 import { cardFacts, nameOf, type Ship, type Stays } from "../logic/ships.ts";
 import { useApi } from "../useApi.ts";
 
-export function ShipCard({ ship, etas, since, onClose, onOpen }: {
+export function ShipCard({ ship, etas, since, byKeyboard, onClose, onOpen }: {
   ship: Ship;
   etas: EtaState;
   // The day the visits start, null until they are loaded
   since: string | null;
-  // `byKeyboard`: the × was pressed with Enter or Space
+  // Was the ship picked with the keyboard? And was the card closed with it?
+  byKeyboard: boolean;
   onClose: (byKeyboard: boolean) => void;
   onOpen: () => void;
 }) {
   const { v } = ship;
+  const box = useRef<HTMLElement>(null);
+  // The card comes dozens of ships after its own in the list: take the keyboard there
+  useEffect(() => {
+    if (byKeyboard) box.current?.focus();
+  }, [byKeyboard, v.mmsi]);
   const detail = useApi<VesselDetail>(v.status === "in_port" ? `/vessels/${v.mmsi}` : null);
   let stays: Stays = "loading";
   if (detail.data) stays = detail.data;
@@ -24,7 +31,13 @@ export function ShipCard({ ship, etas, since, onClose, onOpen }: {
   else if (detail.status === 404) stays = { visits: 0, usual_stay_min: null };
   else if (detail.error) stays = "failed";
   return (
-    <section className="float ship-card" aria-label="Selected ship">
+    <section
+      ref={box}
+      className="float ship-card"
+      aria-label={`Selected ship, ${nameOf(v)}`}
+      tabIndex={-1}
+      onKeyDown={(e) => e.key === "Escape" && onClose(true)}
+    >
       <h2>{nameOf(v)}</h2>
       <p>
         {typeName(v.ship_type)}, MMSI {v.mmsi}
