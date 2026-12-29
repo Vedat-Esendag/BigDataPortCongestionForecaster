@@ -37,7 +37,7 @@ images:
     newTag: 7363bc6
   - name: pf/dashboard
     newName: ghcr.io/vedat-esendag/pf/dashboard
-    newTag: 12b8041
+    newTag: a05298e
 
 # Storage class for every volume claim. hostpath-custom is the cluster's default today
 # (cluster/cluster_setup.md), so this only makes the choice explicit. The base leaves it out so
