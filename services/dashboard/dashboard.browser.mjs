@@ -1062,7 +1062,7 @@ describe("Now", { concurrency: 4 }, () => {
 
   test("Now: the weather note says what the ETAs leave out, and blames nothing on the weather", async () => {
     const { page } = await open("now");
-    assert.equal(oneLine(await weatherNote(page).innerText()), "Weather is not in these ETAs. Live wind and wave readings are not connected yet.");
+    assert.equal(oneLine(await weatherNote(page).innerText()), "Weather is not in these ETAs.");
     await page.close();
   });
 

@@ -180,7 +180,6 @@ export default function Now({ address }: { address: string }) {
               )}
               <aside className="float weather" aria-label="Weather">
                 <strong>Weather is not in these ETAs.</strong>
-                <p>Live wind and wave readings are not connected yet.</p>
               </aside>
             </div>
           </div>
