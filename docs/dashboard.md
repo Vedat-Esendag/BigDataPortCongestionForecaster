@@ -74,8 +74,8 @@ in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
   banner says so. The ships stay, their ETAs are grey and marked "paused", nothing is called late
   and the wait is unknown. The same when the page can't load the time of the last run. An old run
   says nothing about the feed, so the banner names the ETA job also when that run has no ships.
-- **Weather** is not in the ETAs, and live wind and wave readings are not connected. A note on the
-  map says so.
+- **Weather** is not in the ETAs. A note on the map says so. Live weather is collected and stored, but
+  not shown on the dashboard.
 
 ## Run it locally on real data, without a cluster
 
