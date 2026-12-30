@@ -146,10 +146,10 @@ Spark 4.2.0 runs on Kubernetes directly, not on YARN; why is in
 | `score-eta`, `refresh-visits` | CronJobs, every 15 min and every 6 h | `spark-jobs:8fd3855` |
 | `vessel-profiles`, `dashboard-stats` | CronJobs, 00:40 and 01:20 UTC | `spark-jobs:7363bc6` |
 | API | Deployment, 2 replicas | `pf/api:7363bc6` |
-| Dashboard | Deployment, 1 replica, nginx with 2 workers | `pf/dashboard:12b8041` |
+| Dashboard | Deployment, 1 replica, nginx with 2 workers | `pf/dashboard:2a4d12e` |
 
 Our images are public on `ghcr.io/vedat-esendag`, tagged with the git commit. Checked with
-`kubectl -n bd-gr-05 get deploy,sts,cronjob -o wide` on 19 Dec 2026, the dashboard on 28 Dec 2026.
+`kubectl -n bd-gr-05 get deploy,sts,cronjob -o wide` on 19 Dec 2026, the dashboard on 30 Dec 2026.
 
 ## Run it locally
 
