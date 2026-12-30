@@ -45,11 +45,11 @@ in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
 
 - **One set of filters.** The list and the map always show the same ships. The gauge, the waiting
   rule and "Ships by type" count every ship of the run, whatever the filters show.
-- **Two ETAs.** The provided ETA is the one the crew typed, often the berth time. The predicted ETA
-  is ours: when the ship enters the harbour zone, typically 40 to 55 min earlier
+- **Two ETAs.** The crew's ETA is the one the crew typed, often the berth time. Our ETA is when the
+  ship enters the harbour zone, typically 40 to 55 min earlier
   ([eta/weather.md](eta/weather.md)). Both are always of the run whose ships are on the page.
-- **Late.** The page compares the two times it shows. Our ETA more than 1 h after the provided one is
-  late. More than 6 h apart, either way, the provided one is out of date and the ship is not
+- **Late.** The page compares the two times it shows. Our ETA more than 1 h after the crew's is
+  late. More than 6 h apart, either way, the crew's is out of date and the ship is not
   judged. Under 5 min apart is on time.
 - **Late gauge.** It counts late merchant ships, and names smaller late ships beside it. It is
   yellow from 3 and red from 5 (`GAUGE`); the port has not confirmed these two limits. It is grey
@@ -58,9 +58,9 @@ in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
 - **Waiting.** The limit is the most ships in port at one moment, counted in the browser from
   `/visits`. On school's visits up to 25 Dec 2026 that is 14 merchant ships and 69 ships in all. Only
   visits with a departure count, so the real number can be higher: the page says "at least". A
-  merchant ship is compared with the first number, any other ship with the second. At the limit the
-  page says "May have to wait", without a time: the visits are a few days behind, so for most ships
-  in port they have no arrival yet.
+  merchant ship is compared with the first number, any other ship with the second. Below the limit
+  the page says nothing. At the limit it says "May have to wait", without a time: the visits are a
+  few days behind, so for most ships in port they have no arrival yet.
 - **Not predicted.** Pilot boats, tugs, port tenders and rescue vessels get no ETA
   (`HARBOUR_CRAFT_TYPES` in `spark/common/eta_dataset.py`).
 - **Replay.** The run is in the address: `#/now?run=2026-12-15T17:15:00Z` (UTC) opens any stored run,
@@ -72,7 +72,7 @@ in `src/logic/`: `late.ts`, `ships.ts`, `now.ts` and `map.ts`.
   are empty.
 - **Paused ETAs.** When the last ETA run or the newest position is more than 30 minutes old, a red
   banner says so. The ships stay, their ETAs are grey and marked "paused", nothing is called late
-  and the wait is unknown. The same when the page can't load the time of the last run. An old run
+  and nothing is said about waiting. The same when the page can't load the time of the last run. An old run
   says nothing about the feed, so the banner names the ETA job also when that run has no ships.
 - **Weather** is not in the ETAs. A note on the map says so. Live weather is collected and stored, but
   not shown on the dashboard.

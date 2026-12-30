@@ -44,9 +44,6 @@ export default function Vessels() {
       <div className="page-head">
         <div>
           <h1>Vessels</h1>
-          <p className="lede">
-            Every vessel with a visit to Esbjerg harbour: {plural(all.length, "vessel")}, {plural(totalVisits, "visit")}.
-          </p>
         </div>
         <span className="seg" role="group" aria-label="View">
           <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>

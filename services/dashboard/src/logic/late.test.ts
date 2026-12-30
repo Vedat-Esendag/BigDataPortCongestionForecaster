@@ -99,8 +99,8 @@ for (const limits of [GAUGE, { ...GAUGE, yellow: 1 }]) {
 }
 
 test("the line under the gauge follows the limits", () => {
-  assert.equal(fineText({ yellow: 3, red: 5 }), "Up to 2 is fine, 5 or more is serious.");
-  assert.equal(fineText({ yellow: 1, red: 5 }), "0 is fine, 5 or more is serious.");
+  assert.equal(fineText({ yellow: 3, red: 5 }), "Our limits: yellow from 3, red from 5.");
+  assert.equal(fineText({ yellow: 1, red: 5 }), "Our limits: yellow from 1, red from 5.");
 });
 
 test("why merchant ships can't be judged, and the smaller ships", () => {
@@ -122,14 +122,14 @@ test("the words beside the dial, for each colour", () => {
   const words = (...groups: ReturnType<typeof ships>[]) => gaugeText("current", gauge(groups.flat(), limits), "", limits);
   assert.deepEqual(words(ships(1, "late"), ships(1, "late", false)), {
     level: "green", title: "1 merchant ship late", action: "Normal crew is enough",
-    note: "+ 1 smaller ship late. Up to 2 is fine, 5 or more is serious.",
+    note: "+ 1 smaller ship late. Our limits: yellow from 3, red from 5.",
   });
   assert.deepEqual(words(ships(3, "late")).action, "Get extra people ready");
   assert.deepEqual(words(ships(5, "late")).action, "Call in more people");
   assert.equal(words().title, "0 merchant ships late");
   assert.equal(
     words(ships(1, "no_eta")).note,
-    "Up to 2 is fine, 5 or more is serious. 1 incoming merchant ship can't be judged: no ETA sent.",
+    "Our limits: yellow from 3, red from 5. 1 incoming merchant ship can't be judged: no ETA sent.",
   );
 });
 

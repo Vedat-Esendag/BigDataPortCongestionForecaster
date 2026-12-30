@@ -120,12 +120,12 @@ function Profile({ d }: { d: VesselDetail }) {
         <dd>{p ? `${day(p.first_seen)} to ${day(p.last_seen)}` : "no profile yet"}</dd>
         <dt>Destinations typed by the crew</dt>
         <dd>{p?.destinations?.length ? p.destinations.join(", ") : "none sent"}</dd>
-        <dt>Now</dt>
-        <dd>
-          {d.live
-            ? `${STATUS_LABEL[d.live.status]}, position ${clock(d.live.position_ts)}${d.live.sog !== null ? ` at ${d.live.sog} kn` : ""}`
-            : "Not in the port box in the newest run"}
-        </dd>
+        {d.live && (
+          <>
+            <dt>Now</dt>
+            <dd>{`${STATUS_LABEL[d.live.status]}, position ${clock(d.live.position_ts)}${d.live.sog !== null ? ` at ${d.live.sog} kn` : ""}`}</dd>
+          </>
+        )}
       </dl>
     </section>
   );
@@ -144,7 +144,7 @@ function Numbers({ d }: { d: VesselDetail }) {
         <div>
           <div className="label">Usual stay</div>
           <div className="big">{d.usual_stay_min === null ? "none" : duration(d.usual_stay_min)}</div>
-          <div className="small">{d.complete_visits} complete</div>
+          <div className="small">median</div>
         </div>
         <div>
           <div className="label">Longest stay</div>

@@ -58,7 +58,7 @@ export default function History() {
         <div>
           <h1>Arrivals</h1>
           <p className="lede">
-            Visits to Esbjerg harbour, found in the DMA position archive. DMA publishes each day's positions a few days late, so the data ends before today.
+            From DMA's ship positions, which come a few days late.
           </p>
         </div>
       </div>
@@ -87,24 +87,23 @@ export default function History() {
         </div>
       </div>
       <p className="small">
-        Showing {label}, {monthShort(period.from)} to {monthShort(period.to)}. Data up to {dayClock(lastArrival as string)}.
+        Data up to {dayClock(lastArrival as string)}.
       </p>
 
       <div className="cards" role="group" aria-label="Figures for the period">
         <button type="button" className="card" aria-pressed={shown?.kind === "arrivals"} onClick={() => pick({ kind: "arrivals" })}>
           <div className="label">Arrivals</div>
           <div className="big">{c.arrivals.toLocaleString("en-GB")}</div>
-          <div className="small">{unknown ? `${unknown} more already inside when their data starts` : "every arrival known"}</div>
+          <div className="small">{unknown ? `+ ${unknown} with an unknown arrival time` : ""}</div>
         </button>
         <button type="button" className="card" aria-pressed={shown?.kind === "vessels"} onClick={() => pick({ kind: "vessels" })}>
           <div className="label">Vessels</div>
           <div className="big">{c.vessels.toLocaleString("en-GB")}</div>
-          <div className="small">with at least one visit</div>
         </button>
         <button type="button" className="card" aria-pressed={shown?.kind === "stays"} onClick={() => pick({ kind: "stays" })}>
           <div className="label">Usual stay</div>
           <div className="big">{c.usualStayMin === null ? "none" : duration(c.usualStayMin)}</div>
-          <div className="small">median of {c.completeStays} complete stays</div>
+          <div className="small">median</div>
         </button>
         <button
           type="button"
@@ -122,7 +121,7 @@ export default function History() {
       <div className="history-grid">
         <div>
           <PerDay rows={rows} period={period} selected={shown} onPick={pick} label={label} />
-          <Heat rows={rows} selected={shown} onPick={pick} label={label} />
+          <Heat rows={rows} selected={shown} onPick={pick} />
           <div className="two-col">
             <Stays rows={rows} selected={shown} onPick={pick} />
             <ByGroup rows={inPeriodAll} active={group} onPick={(g) => { setGroup(g); pick({ kind: "group", group: g }); }} />
@@ -144,7 +143,7 @@ function PerDay({ rows, period, selected, onPick, label }: {
     <section className="section" aria-labelledby="perday-h">
       <div className="section-head">
         <h2 id="perday-h">Arrivals per day</h2>
-        <span className="small">Known arrivals of {label}. Select a day to see who was in port.</span>
+        <span className="small">Select a day to see who was in port.</span>
       </div>
       <BarChart
         bars={days.map((d, i) => ({
@@ -161,8 +160,8 @@ function PerDay({ rows, period, selected, onPick, label }: {
   );
 }
 
-function Heat({ rows, selected, onPick, label }: {
-  rows: Visit[]; selected: Selection | null; onPick: (s: Selection) => void; label: string;
+function Heat({ rows, selected, onPick }: {
+  rows: Visit[]; selected: Selection | null; onPick: (s: Selection) => void;
 }) {
   const cells = heatmap(rows);
   const max = Math.max(1, ...cells.flat());
@@ -170,7 +169,6 @@ function Heat({ rows, selected, onPick, label }: {
     <section className="section" aria-labelledby="heat-h">
       <div className="section-head">
         <h2 id="heat-h">Arrivals by weekday and time of day</h2>
-        <span className="small">Known arrivals of {label}, Danish time, count in each cell.</span>
       </div>
       <div className="heat" role="grid" aria-labelledby="heat-h">
         <div role="row" style={{ display: "contents" }}>
@@ -240,12 +238,10 @@ function heatText(t: number): string {
 
 function Stays({ rows, selected, onPick }: { rows: Visit[]; selected: Selection | null; onPick: (s: Selection) => void }) {
   const bins = stayBins(rows);
-  const n = bins.reduce((a, b) => a + b.visits.length, 0);
   return (
     <section className="section" aria-labelledby="stays-h">
       <div className="section-head">
         <h2 id="stays-h">Stay lengths</h2>
-        <span className="small">{plural(n, "complete visit")}</span>
       </div>
       <BarChart
         bars={bins.map((b, i) => ({
@@ -271,7 +267,6 @@ function ByGroup({ rows, active, onPick }: { rows: Visit[]; active: string; onPi
     <section className="section" aria-labelledby="bygroup-h">
       <div className="section-head">
         <h2 id="bygroup-h">Visits by group</h2>
-        <span className="small">every group, this period</span>
       </div>
       <div className="group-bars" role="group" aria-labelledby="bygroup-h">
         {keys.map((g) => (
@@ -393,7 +388,7 @@ function DayView({ date, visits }: { date: string; visits: Visit[] }) {
     <aside className="details" aria-label="Details">
       <h2>{weekdayDay(at)}</h2>
       <p className="small">
-        {plural(bars.length, "vessel")} in port during the day, {bars.filter((b) => dateKey(b.visit.arrival) === date && b.visit.known_arrival).length} arrived that day. Bars run from 00 to 24, Danish time.
+        {plural(bars.length, "vessel")} in port, {bars.filter((b) => dateKey(b.visit.arrival) === date && b.visit.known_arrival).length} arrived that day. Bars: 00 to 24.
       </p>
       <ul className="timeline">
         {bars.map((b) => (

@@ -138,7 +138,7 @@ export function comingIn(run: RunInfo | null): number | null {
 // The line under the page's title. Without ships it has no count: a silent feed is not "0 ships".
 export function headText(ships: LiveVessel[]): string {
   const count = ships.length ? `${plural(ships.length, "ship")} near the port at the ${clock(ships[0].scored_at)} run. ` : "";
-  return `${count}Positions come with each run, every 15 minutes.`;
+  return count.trim();
 }
 
 export function countBy<T>(rows: T[], key: (r: T) => string): Record<string, number> {

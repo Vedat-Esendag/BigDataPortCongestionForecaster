@@ -120,12 +120,12 @@ export function ShipPanel({ ships, shown, filter, onFilter, etas, fresh, waitOf,
               <>
                 <div className="eta-head">
                   <h2>Coming in</h2>
-                  <span aria-hidden="true">Provided ETA</span>
-                  <span aria-hidden="true">Predicted ETA</span>
+                  <span aria-hidden="true">Crew's ETA</span>
+                  <span aria-hidden="true">Our ETA</span>
                 </div>
                 {incoming.length > 0 && (
                   <p className="eta-note">
-                    The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.
+                    Our ETA is when the ship enters the harbour.
                   </p>
                 )}
                 <ul>{incoming.map((s) => row(s, "coming", <Incoming s={s} etas={etas} wait={waitOf(s)} />))}</ul>
@@ -169,12 +169,12 @@ function Incoming({ s, etas, wait }: { s: Ship; etas: EtaState; wait: Wait | nul
       {cells ? (
         <>
           <span>
-            <span className="visually-hidden">Provided ETA </span>
+            <span className="visually-hidden">Crew's ETA </span>
             <span className="time">{cells.provided.time}</span>
             <span className="small">{cells.provided.note}</span>
           </span>
           <span className={etas === "paused" ? "paused" : undefined}>
-            <span className="visually-hidden">Predicted ETA </span>
+            <span className="visually-hidden">Our ETA </span>
             <span className="time">
               <strong>{cells.predicted.time}</strong> <span className="range">{cells.predicted.range}</span>
             </span>
@@ -189,13 +189,11 @@ function Incoming({ s, etas, wait }: { s: Ship; etas: EtaState; wait: Wait | nul
           )}
         </span>
       )}
-      <span className={`wait${wait?.answer === "May have to wait." ? " maybe" : ""}`}>
-        {wait && (
-          <>
-            <strong>{wait.answer}</strong> {wait.why}
-          </>
-        )}
-      </span>
+      {wait?.answer === "May have to wait." && (
+        <span className="wait maybe">
+          <strong>{wait.answer}</strong> {wait.why}
+        </span>
+      )}
     </>
   );
 }

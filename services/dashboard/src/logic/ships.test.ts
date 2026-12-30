@@ -146,7 +146,7 @@ const cells = (o: Partial<ForecastVessel>, state: EtaState = "current") => etaCe
 
 test("the two ETAs of a late ship", () => {
   assert.deepEqual(cells({ crew_eta: "2026-12-15T12:00:00Z" }), {
-    provided: { time: "13:00", note: "from the ship" },
+    provided: { time: "13:00", note: "" },
     predicted: { time: "18:31", range: "±13 min", note: "5 h 31 late" },
     late: true,
   });
@@ -177,7 +177,7 @@ test("an ETA that is out of date says so, with its day when that is another day"
 
 test("paused ETAs stay, without late or early", () => {
   assert.deepEqual(cells({ crew_eta: "2026-12-15T12:00:00Z" }, "paused"), {
-    provided: { time: "13:00", note: "from the ship" },
+    provided: { time: "13:00", note: "" },
     predicted: { time: "18:31", range: "±13 min", note: "paused" },
     late: false,
   });
@@ -228,19 +228,19 @@ const facts = (v: Partial<LiveVessel>, f: Partial<ForecastVessel> | null, state:
 
 test("the card of a ship coming in: its two ETAs, the distance and the speed", () => {
   assert.deepEqual(facts({ sog: 8.36 }, { crew_eta: "2026-12-15T12:00:00Z" }), [
-    "Provided ETA: 13:00 (from the ship)", "Predicted ETA: 18:31 ±13 min (5 h 31 late)", "Distance: 4.3 nm", "Speed: 8.4 kn",
+    "Crew's ETA: 13:00", "Our ETA: 18:31 ±13 min (5 h 31 late)", "Distance: 4.3 nm", "Speed: 8.4 kn",
   ]);
   const late = cardFacts(shipsOf([live({})], [row({ crew_eta: "2026-12-15T12:00:00Z" })], "current")[0], "current", "loading", null);
   assert.deepEqual(late.map((x) => x.tone), [undefined, "late", undefined, undefined]);
-  assert.deepEqual(facts({}, { crew_eta: null, range_min: null }).slice(0, 2), ["Provided ETA: None (not sent)", "Predicted ETA: 18:31"]);
-  assert.equal(facts({}, { crew_eta: "2026-12-14T17:30:00Z" })[0], "Provided ETA: 18:30 (out of date, 14 Dec)");
+  assert.deepEqual(facts({}, { crew_eta: null, range_min: null }).slice(0, 2), ["Crew's ETA: None (not sent)", "Our ETA: 18:31"]);
+  assert.equal(facts({}, { crew_eta: "2026-12-14T17:30:00Z" })[0], "Crew's ETA: 18:30 (out of date, 14 Dec)");
 });
 
 test("the card of a ship coming in while its ETAs are paused, not loaded or not predicted", () => {
-  assert.deepEqual(facts({}, { crew_eta: "2026-12-15T12:00:00Z" }, "paused").slice(0, 2), ["Provided ETA: 13:00 (from the ship)", "Predicted ETA: 18:31 ±13 min (paused)"]);
+  assert.deepEqual(facts({}, { crew_eta: "2026-12-15T12:00:00Z" }, "paused").slice(0, 2), ["Crew's ETA: 13:00", "Our ETA: 18:31 ±13 min (paused)"]);
   assert.equal(cardFacts(shipsOf([live({})], [row({})], "paused")[0], "paused", "loading", null)[1].tone, "paused");
   for (const state of ["loading", "failed"] as const) {
-    assert.deepEqual(facts({ sog: 3 }, null, state), ["Provided ETA: –", "Predicted ETA: –", "Speed: 3.0 kn"], state);
+    assert.deepEqual(facts({ sog: 3 }, null, state), ["Crew's ETA: –", "Our ETA: –", "Speed: 3.0 kn"], state);
   }
   const pilot = cardFacts(shipsOf([live({ ship_type: "Pilot", sog: 9 })], [], "current")[0], "current", "loading", null);
   assert.deepEqual(pilot.map((x) => `${x.label}: ${x.value}`), ["ETA: Not predicted", "Speed: 9.0 kn"]);
