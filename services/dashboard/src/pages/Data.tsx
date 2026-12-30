@@ -57,7 +57,7 @@ export default function Data() {
         <div>
           <h1>Data and accuracy</h1>
           <p className="lede">
-            Where the numbers on the other pages come from, and how far to trust them. The figures below are computed once a day from the same data.
+            Where the numbers come from, and how far to trust them.
           </p>
         </div>
       </div>
@@ -74,7 +74,7 @@ export default function Data() {
 
       <section className="section" aria-labelledby="test-h">
         <div className="section-head">
-          <h2 id="test-h">ETA accuracy by lead, on the test set</h2>
+          <h2 id="test-h">How far off the ETAs were</h2>
         </div>
         <StatBlock state={test} name="test accuracy">
           {(t) => <TestAccuracy t={t} />}
@@ -86,7 +86,7 @@ export default function Data() {
           <h2 id="live-h">Live check of our ETAs</h2>
         </div>
         <StatBlock state={live} name="live check">
-          {(l, at) => <LiveCheck l={l} at={at} />}
+          {(l) => <LiveCheck l={l} />}
         </StatBlock>
       </section>
 
@@ -190,7 +190,7 @@ function PipelineSteps({ p, at, visits, endpoints }: { p: Pipeline; at: string; 
 const METHODS: Array<{ key: "distance_speed" | "model" | "crew_eta"; label: string }> = [
   { key: "distance_speed", label: "Distance and speed" },
   { key: "model", label: "Model" },
-  { key: "crew_eta", label: "Crew ETA" },
+  { key: "crew_eta", label: "Crew's ETA" },
 ];
 
 function cellText(c: Cell | undefined): string {
@@ -203,7 +203,7 @@ function TestAccuracy({ t }: { t: EtaTest }) {
   return (
     <>
       <p className="note" style={{ marginBottom: 10, maxWidth: "80ch" }}>
-        How far off each way of predicting was, on {t.test.arrivals} arrivals of {t.test.ships} vessels from {day(t.test.first_arrival)} to {day(t.test.last_arrival)} that the model never saw. Median error in minutes, with its 95 % range in brackets. The live ETA uses distance and speed under {Math.round(t.cutoff_min / 60)} hours, and the model beyond.
+        Median error on {t.test.arrivals} arrivals the model never saw, {day(t.test.first_arrival)} to {day(t.test.last_arrival)}. In brackets: the 95 % range. Live, we use distance and speed in the last {Math.round(t.cutoff_min / 60)} hours before arrival, and the model before that.
       </p>
       <table className="cards-on-phone">
         <thead>
@@ -235,13 +235,13 @@ function TestAccuracy({ t }: { t: EtaTest }) {
         </tbody>
       </table>
       <p className="small" style={{ marginTop: 6 }}>
-        Bold: the smallest median error in that row. Crew ETA counts only crew ETAs not already passed and at most 72 hours ahead, so it has fewer arrivals. Model {t.model}.
+        Bold: best in the row. Crew's ETA: only if not yet passed and at most 72 hours ahead.
       </p>
     </>
   );
 }
 
-function LiveCheck({ l, at }: { l: EtaLive; at: string }) {
+function LiveCheck({ l }: { l: EtaLive }) {
   const open = useOpenVessel();
   const s = l.summary;
   const [bin, setBin] = useState<number | null>(null);
@@ -260,7 +260,7 @@ function LiveCheck({ l, at }: { l: EtaLive; at: string }) {
   return (
     <>
       <p className="note" style={{ maxWidth: "80ch", marginBottom: 10 }}>
-        Every ETA we gave live since {s.first_run ? dayClock(s.first_run) : "the first run"}, against when the vessel reached the harbour zone. {s.predictions} ETAs for {s.all.vessels} vessels; {s.methods.model ? `${s.methods.model} from the model` : "all from distance and speed (the model has not answered live yet)"}. Arrival is the first position inside the zone, which comes up to 15 minutes late.
+        {s.predictions} live ETAs since {s.first_run ? dayClock(s.first_run) : "the first run"}, {s.methods.model ? `${s.methods.model} of them from the model` : "all from distance and speed: the ships were seen too late for the model"}. Measured arrivals can be up to 15 minutes late.
       </p>
       <div className="kpis" style={{ marginBottom: 12 }}>
         <div>
@@ -295,7 +295,7 @@ function LiveCheck({ l, at }: { l: EtaLive; at: string }) {
         format={(v) => String(Math.round(v))}
       />
       <p className="small">
-        Minutes the vessel arrived after our ETA (negative: before). Blue: clean approaches. Amber: interrupted approaches, counted as misses. Select a bar for its ETAs. Checked {dayClock(at)}.
+        Minutes after our ETA. Amber: interrupted approaches. Select a bar to see its ETAs.
       </p>
       {bin !== null && (
         <table className="cards-on-phone" style={{ marginTop: 10 }}>
@@ -332,7 +332,7 @@ function LiveCheck({ l, at }: { l: EtaLive; at: string }) {
       <table style={{ marginTop: 16 }} className="cards-on-phone">
         <thead>
           <tr>
-            <th>Lead when predicted</th>
+            <th>Time before arrival</th>
             <th className="num">ETAs</th>
             <th className="num">Median error</th>
             <th className="num">70 % within</th>
@@ -356,7 +356,7 @@ function LiveCheck({ l, at }: { l: EtaLive; at: string }) {
         </tbody>
       </table>
       <p className="small" style={{ marginTop: 6 }}>
-        A small check: {s.all.vessels} vessels so far. The range of ±{s.range.minutes} min was chosen from the first live ETAs, and this check runs again every day.
+        Only {s.all.vessels} vessels so far. ±{s.range.minutes} min was chosen from the first of these ETAs.
       </p>
     </>
   );
@@ -397,7 +397,7 @@ function Crew({ c }: { c: CrewEta }) {
   return (
     <>
       <p className="note" style={{ maxWidth: "80ch", marginBottom: 10 }}>
-        {c.all.arrivals.toLocaleString("en-GB")} arrivals from {c.first_arrival ? day(c.first_arrival) : ""} to {c.last_arrival ? day(c.last_arrival) : ""}, each against the last ETA its crew sent before it reached the harbour zone. Half of the vessels reached the zone {m === null ? "" : m < 0 ? `${duration(-m)} or more before the crew ETA` : `${duration(m)} or more after the crew ETA`}. Crews often type the berth or pilot time, which can explain part of the gap.
+        {c.all.arrivals.toLocaleString("en-GB")} arrivals, each against the last ETA its crew sent. Half came {m === null ? "" : m < 0 ? `${duration(-m)} or more before it` : `${duration(m)} or more after it`}. Crews often give the berth or pilot time.
       </p>
       <div className="legend" style={{ marginBottom: 6 }}>
         <span><span className="dot" style={{ background: "#7B8790" }} aria-hidden="true" />More than 1 h before the crew ETA</span>

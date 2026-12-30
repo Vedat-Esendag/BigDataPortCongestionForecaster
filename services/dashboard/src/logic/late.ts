@@ -95,7 +95,7 @@ export function smallerText({ smallerLate }: Gauge): string | null {
 }
 
 export function fineText({ yellow, red }: GaugeLimits = GAUGE): string {
-  return `${yellow > 1 ? `Up to ${yellow - 1}` : "0"} is fine, ${red} or more is serious.`;
+  return `Our limits: yellow from ${yellow}, red from ${red}.`;
 }
 
 const ACTION: Record<Level, string> = {

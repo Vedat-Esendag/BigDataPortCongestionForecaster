@@ -138,7 +138,7 @@ export function etaCells({ f, judged }: Ship, state: EtaState): EtaCells | null 
     const otherDay = dateKey(f.crew_eta) !== dateKey(f.eta) ? `, ${day(f.crew_eta)}` : "";
     provided = {
       time: clock(f.crew_eta),
-      note: judge(f).verdict === "out_of_date" ? `out of date${otherDay}` : "from the ship",
+      note: judge(f).verdict === "out_of_date" ? `out of date${otherDay}` : "",
     };
   }
   return {
@@ -185,9 +185,9 @@ export function cardFacts(s: Ship, state: EtaState, stays: Stays, period: string
   if (!cells) return [{ label: "ETA", value: "Not predicted" }, ...way];
   const { provided, predicted, late } = cells;
   return [
-    { label: "Provided ETA", value: provided.time, note: provided.note },
+    { label: "Crew's ETA", value: provided.time, note: provided.note },
     {
-      label: "Predicted ETA",
+      label: "Our ETA",
       value: `${predicted.time} ${predicted.range}`.trim(),
       note: predicted.note,
       tone: late ? "late" : state === "paused" ? "paused" : undefined,

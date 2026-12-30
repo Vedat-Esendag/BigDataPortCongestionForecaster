@@ -151,9 +151,9 @@ test("runs the page slept through leave a hole after its list", () => {
 
 test("the line at the top counts the ships of the run, and leaves the count out without ships", () => {
   const rows = [live({ mmsi: 1, scored_at: "2026-12-15T17:15:00Z" }), live({ mmsi: 2, scored_at: "2026-12-15T17:15:00Z" })];
-  assert.equal(headText(rows), "2 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
-  assert.equal(headText(rows.slice(1)), "1 ship near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
-  assert.equal(headText([]), "Positions come with each run, every 15 minutes.");
+  assert.equal(headText(rows), "2 ships near the port at the 18:15 run.");
+  assert.equal(headText(rows.slice(1)), "1 ship near the port at the 18:15 run.");
+  assert.equal(headText([]), "");
 });
 
 test("the run in the address", () => {

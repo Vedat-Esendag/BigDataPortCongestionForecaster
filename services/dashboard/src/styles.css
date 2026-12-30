@@ -1339,6 +1339,8 @@ tr.clickable:hover {
 }
 
 .card {
+  display: grid;
+  align-content: start;
   text-align: left;
   border: 0;
   border-right: 1px solid var(--rule);

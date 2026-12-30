@@ -118,13 +118,7 @@ export default function Now({ address }: { address: string }) {
         {replay && (
           <div className="replay-label" role="status">
             <strong>Replay of {dayClock(replay)}, not live.</strong>
-            {live.data && (
-              <span>
-                {rows.length
-                  ? `The map and the list show that run's ships${etaRows ? " and ETAs" : ""}.`
-                  : "No ships in this run: the live feed was silent then."}
-              </span>
-            )}
+            {live.data && !rows.length && <span>No ships in this run: the live feed was silent then.</span>}
             <button type="button" className="btn" onClick={() => showRun(null)}>
               Back to live
             </button>
@@ -259,7 +253,7 @@ function ShipsByType({ ships, picked, onPick }: { ships: Ship[]; picked: string 
   const types = typeCounts(ships);
   return (
     <>
-      <p className="note">Select a type to show only those ships in the list and on the map.</p>
+      <p className="note">Select a type to filter.</p>
       <div className="type-bars" role="group" aria-labelledby="types-h">
         {types.map(([type, n]) => (
           <button key={type} type="button" aria-pressed={type === picked} onClick={() => onPick(type)}>
@@ -291,8 +285,7 @@ function ArrivalsByHour({ visits, merchantOnly, replay }: { visits: ApiState<Vis
       {data && data.days > 0 && visits.data && (
         <>
           <p className="note">
-            About {Math.round(data.perDay)} {merchantOnly ? "merchant " : ""}arrivals on a {name}, average of {data.days} {name}s from{" "}
-            {day(visits.data.find((v) => v.known_arrival)?.arrival ?? visits.data[0].arrival)} to {day(visits.data[visits.data.length - 1].arrival)}. Known arrivals only. The amber bar is {replay ? "the hour of this run" : "the current hour"}.
+            About {Math.round(data.perDay)} {merchantOnly ? "merchant " : ""}arrivals on a {name}. Amber: {replay ? "the hour of this run" : "the current hour"}.
           </p>
           <BarChart
             bars={data.perHour.map((v, h) => ({

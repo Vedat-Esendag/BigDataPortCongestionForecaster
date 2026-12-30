@@ -206,18 +206,17 @@ const runTexts = async (page) => (await page.getByRole("group", { name: /^ETA ru
 
 // The 57 ships of 15 Dec 18:15, live or replayed
 const the1815Run = async (page) => {
-  for (const last of ["5 h 31 late", "No wait expected."]) await row(page, "FIRMUS").getByText(last).waitFor();
-  assert.equal(await page.locator(".lede").innerText(), "57 ships near the port at the 18:15 run. Positions come with each run, every 15 minutes.");
+  await row(page, "FIRMUS").getByText("5 h 31 late").waitFor();
+  assert.equal(await page.locator(".lede").innerText(), "57 ships near the port at the 18:15 run.");
   assert.equal(await filterCounts(page), "57 All, 3 Coming in, 1 Late, 1 Waiting, 0 Leaving, 53 In port");
   assert.equal(await gaugeWords(page), `0 merchant ships late ${gaugeText("current", gauge([]), "").action} + 1 smaller ship late. ${fineText(GAUGE)}`);
-  const wait = "No wait expected. 53 ships in port, the most seen before is at least 69.";
   assert.deepEqual((await rows(page).allInnerTexts()).slice(0, 4).map(oneLine), [
-    `FIRMUS Fast craft, 4.3 nm out Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${wait}`,
-    `MASTER Fast craft, 4.8 nm out Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${wait}`,
-    `WINDSUPPLIER Passenger, 3.2 nm out Provided ETA None not sent Predicted ETA 18:20 ±13 min ${wait}`,
+    `FIRMUS Fast craft, 4.3 nm out Crew's ETA 13:00 Our ETA 18:31 ±13 min 5 h 31 late`,
+    `MASTER Fast craft, 4.8 nm out Crew's ETA 18:30 out of date, 14 Dec Our ETA 18:17 ±13 min`,
+    `WINDSUPPLIER Passenger, 3.2 nm out Crew's ETA None not sent Our ETA 18:20 ±13 min`,
     "BALDER R Dredging",
   ]);
-  await panel(page).getByText("The ship's own ETA is often its berth time. Ours is when it enters the harbour, typically 40 to 55 min earlier.").waitFor();
+  await panel(page).getByText("Our ETA is when the ship enters the harbour.").waitFor();
   await page.getByRole("heading", { name: "Tuesday arrivals by hour" }).waitFor();
 };
 
@@ -268,7 +267,7 @@ const STATES = {
     see: async (page) => {
       const message = "No new positions since Wed 16 Dec 01:14 (28 d 8 h ago). The live feed is silent, so the list and the map are empty. Pick an earlier run above to see one with ships.";
       assert.deepEqual((await page.getByRole("alert").allInnerTexts()).map(oneLine), [message]);
-      assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+      assert.equal(await page.locator(".lede").innerText(), "");
       assert.equal(await filterCounts(page), "– All, – Coming in, – Late, – Waiting, – Leaving, – In port");
       assert.equal(await gaugeWords(page), "Late ships unknown No positions: the live feed is silent.");
       assert.equal((await runTexts(page)).at(-1), "– Latest");
@@ -317,7 +316,7 @@ describe("Now", { concurrency: 4 }, () => {
     };
     assert.equal(await left("1 Late"), 1);
     assert.equal(await left("3 Coming in"), 3);
-    assert.match(await rowText(page, "FIRMUS"), /53 ships in port/, "the wait counts every ship in port, whatever the filter");
+    assert.match(await rowText(page, "FIRMUS"), /5 h 31 late$/, "the port is not full, whatever the filter: nothing about waiting");
     assert.equal(await left("1 Waiting"), 1);
     assert.equal(await left("0 Leaving"), 0);
     await panel(page).getByText("No ships were leaving at this run.").waitFor();
@@ -344,7 +343,7 @@ describe("Now", { concurrency: 4 }, () => {
       at("2026-12-15T16:45:00Z", "2026-12-15T16:50:00Z"),
     ]);
     await row(late, "ROTRA VENTE").getByText("1 h 18 late").waitFor();
-    await row(late, "ROTRA VENTE").getByText("No wait expected. 3 merchant ships in port, the most seen before is at least 14.").waitFor();
+    assert.doesNotMatch(await rowText(late, "ROTRA VENTE"), /wait|in port/, "3 merchant ships in port is not full: nothing to say");
     assert.equal(await gaugeWords(late), expectedGauge("late"));
 
     await row(old, "ROTRA VENTE").getByText("out of date, 9 Dec").waitFor();
@@ -352,7 +351,7 @@ describe("Now", { concurrency: 4 }, () => {
     assert.match(await gaugeWords(old), /1 incoming merchant ship can't be judged: its ETA is out of date\./);
 
     await row(pilot, "EMBLA R").getByText("2 h 07 early").waitFor();
-    assert.match(await rowText(pilot, "DANPILOT LIMA"), /^DANPILOT LIMA Pilot Not predicted Pilot boats, tugs, port tenders and rescue vessels get no ETA\. No wait expected\./);
+    assert.match(await rowText(pilot, "DANPILOT LIMA"), /^DANPILOT LIMA Pilot Not predicted Pilot boats, tugs, port tenders and rescue vessels get no ETA\.$/);
     await Promise.all([late, old, pilot].map((p) => p.close()));
   });
 
@@ -417,7 +416,7 @@ describe("Now", { concurrency: 4 }, () => {
       await row(page, ship).getByText("paused").waitFor();
       const text = oneLine(await panel(page).innerText());
       assert.doesNotMatch(text, /\d (late|later|early)|on time|\blate ships? late/, name);
-      assert.match(await rowText(page, ship), /Predicted ETA \d\d:\d\d ±13 min paused Wait unknown$/, name);
+      assert.match(await rowText(page, ship), /Our ETA \d\d:\d\d ±13 min paused$/, name);
       assert.equal(await gaugeWords(page), "Late ships unknown The ETAs are paused.", name);
       assert.match(await filterCounts(page), /, – Late,/, name);
       await filterButton(page, "– Late").click();
@@ -439,7 +438,7 @@ describe("Now", { concurrency: 4 }, () => {
     const failed = panel(page).getByRole("alert").filter({ hasText: "The ETAs could not be loaded" });
     await failed.waitFor();
     assert.equal(await filterCounts(page), "57 All, 3 Coming in, – Late, 1 Waiting, 0 Leaving, 53 In port");
-    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Provided ETA – Predicted ETA – No wait expected\./);
+    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Crew's ETA – Our ETA –$/);
     assert.equal(await gaugeWords(page), "Late ships unknown The ETAs could not be loaded.");
     down = false;
     await failed.getByRole("button", { name: "Try again" }).click();
@@ -468,7 +467,7 @@ describe("Now", { concurrency: 4 }, () => {
       // /forecast already has the ETAs of the newer run, or it kept the ones of this run
       const kept = paths.includes("/forecast");
       await row(page, "FIRMUS").getByText(kept ? "paused" : "–", { exact: true }).first().waitFor();
-      assert.match(await rowText(page, "FIRMUS"), kept ? /Predicted ETA 18:11 ±13 min paused Wait unknown$/ : /Provided ETA – Predicted ETA – Wait unknown$/);
+      assert.match(await rowText(page, "FIRMUS"), kept ? /Our ETA 18:11 ±13 min paused$/ : /Crew's ETA – Our ETA –$/);
       assert.equal(await gaugeWords(page), `Late ships unknown ${kept ? "The ETAs are paused." : "The ETAs could not be loaded."}`);
       assert.match(await filterCounts(page), /, – Late,/);
       moment.down = [];
@@ -488,7 +487,7 @@ describe("Now", { concurrency: 4 }, () => {
       },
     });
     await page.getByRole("alert").filter({ hasText: "The last ETA run was at Tue 15 Dec 18:15" }).waitFor();
-    assert.match(await rowText(page, "FIRMUS"), /Provided ETA – Predicted ETA – Wait unknown$/);
+    assert.match(await rowText(page, "FIRMUS"), /Crew's ETA – Our ETA –$/);
     await page.close();
   });
 
@@ -571,7 +570,7 @@ describe("Now", { concurrency: 4 }, () => {
     down = true;
     await page.clock.fastForward(61_000);
     await panel(page).getByRole("alert").filter({ hasText: "The ETAs could not be loaded" }).waitFor();
-    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Provided ETA – Predicted ETA –/);
+    assert.match(await rowText(page, "FIRMUS"), /^FIRMUS Fast craft Crew's ETA – Our ETA –/);
     assert.equal(await gaugeWords(page), "Late ships unknown The ETAs could not be loaded.");
     await page.close();
   });
@@ -695,10 +694,10 @@ describe("Now", { concurrency: 4 }, () => {
       return { text: text.replace(/^.*MMSI \d+ × | Open vessel$/g, ""), way: f ? `Distance ${f.distance_nm.toFixed(1)} nm Speed ${v.sog.toFixed(1)} kn` : null };
     };
     const firmus = await facts("FIRMUS");
-    assert.equal(firmus.text, `Provided ETA 13:00 from the ship Predicted ETA 18:31 ±13 min 5 h 31 late ${firmus.way}`);
+    assert.equal(firmus.text, `Crew's ETA 13:00 Our ETA 18:31 ±13 min 5 h 31 late ${firmus.way}`);
     await page.screenshot({ path: `${OUT}/now-card-1440.png` });
     const master = await facts("MASTER");
-    assert.equal(master.text, `Provided ETA 18:30 out of date, 14 Dec Predicted ETA 18:17 ±13 min ${master.way}`);
+    assert.equal(master.text, `Crew's ETA 18:30 out of date, 14 Dec Our ETA 18:17 ±13 min ${master.way}`);
     const balder = await facts("BALDER R");
     assert.equal(balder.text, balder.way);
     assert.equal((await facts("ARK GERMANIA")).text, "Length 196 m Kind Merchant Visits 1 Aug to 8 Dec 38 Usual stay 5 h 40 min");
@@ -780,7 +779,7 @@ describe("Now", { concurrency: 4 }, () => {
     moment.run = REPLAY;
     await page.clock.fastForward(61_000);
     await page.getByText("at the 18:15 run").waitFor();
-    assert.match(await cardText(page), /Provided ETA – Predicted ETA – Speed/, "the ship is there, its new ETAs are not yet");
+    assert.match(await cardText(page), /Crew's ETA – Our ETA – Speed/, "the ship is there, its new ETAs are not yet");
     release();
     await card(page).getByText("5 h 31 late").waitFor();
     assert.equal(await row(page, "FIRMUS").getAttribute("aria-current"), "true");
@@ -998,8 +997,8 @@ describe("Now", { concurrency: 4 }, () => {
     const at = async (path) => (await open(`now?run=${REPLAY}`, { routes: (p) => p.route(new RegExp(`/api${path}\\?run=`), down) })).page;
     const [ships, etas, both] = await Promise.all([at("/live"), at("/forecast"), at("/nothing")]);
     assert.equal(oneLine(await bar(ships).innerText()), "Replay of Tue 15 Dec 18:15, not live. Back to live");
-    assert.equal(oneLine(await bar(etas).innerText()), "Replay of Tue 15 Dec 18:15, not live. The map and the list show that run's ships. Back to live");
-    assert.equal(oneLine(await bar(both).innerText()), "Replay of Tue 15 Dec 18:15, not live. The map and the list show that run's ships and ETAs. Back to live");
+    assert.equal(oneLine(await bar(etas).innerText()), "Replay of Tue 15 Dec 18:15, not live. Back to live");
+    assert.equal(oneLine(await bar(both).innerText()), "Replay of Tue 15 Dec 18:15, not live. Back to live");
     await Promise.all([ships, etas, both].map((p) => p.close()));
   });
 
@@ -1158,11 +1157,11 @@ describe("Now", { concurrency: 4 }, () => {
   test("Now: the arrivals are of the weekday the page shows, with its hour marked", async () => {
     const { page } = await open("now");
     await page.getByRole("heading", { name: "Wednesday arrivals by hour" }).waitFor();
-    await page.getByText("The amber bar is the current hour.").waitFor();
+    await page.getByText("Amber: the current hour.").waitFor();
     assert.match(await amberHour(page), /^01:00:/);
     await runButton(page, "Tue 15 Dec 18:15, 3 coming in with an ETA").click();
     await page.getByRole("heading", { name: "Tuesday arrivals by hour" }).waitFor();
-    await page.getByText("The amber bar is the hour of this run.").waitFor();
+    await page.getByText("Amber: the hour of this run.").waitFor();
     assert.match(await amberHour(page), /^18:00:/);
     await page.close();
   });
@@ -1259,7 +1258,7 @@ describe("Now", { concurrency: 4 }, () => {
     assert.match(await message.innerText(), /The live feed is silent, so the list and the map are empty\. Pick an earlier run above to see one with ships\.$/);
     assert.equal(await runButton(page, "Latest").innerText(), "–\nLatest");
     assert.equal(await page.getByText(/last known positions/).count(), 0);
-    assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+    assert.equal(await page.locator(".lede").innerText(), "");
     assert.equal(await page.getByRole("alert").count(), 1, "one message only");
     assert.equal(await filterCounts(page), "– All, – Coming in, – Late, – Waiting, – Leaving, – In port");
     assert.equal(await gaugeWords(page), "Late ships unknown No positions: the live feed is silent.");
@@ -1458,7 +1457,7 @@ describe("Now", { concurrency: 4 }, () => {
     const { page } = await open(`now?run=${REPLAY}`, { routes: (p) => p.route(/\/api\/(live|forecast)\?run=/, answer([])) });
     await page.getByText("No ships in this run: the live feed was silent then.").waitFor();
     await page.getByText("Replay of Tue 15 Dec 18:15, not live.").waitFor();
-    assert.equal(await page.locator(".lede").innerText(), "Positions come with each run, every 15 minutes.");
+    assert.equal(await page.locator(".lede").innerText(), "");
     assert.equal(await gaugeWords(page), "Late ships unknown No ships in this run.");
     assert.match(await filterCounts(page), /^– All, – Coming in, – Late/);
     await page.close();

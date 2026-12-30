@@ -16,7 +16,7 @@ export function RunButtons({ runs, list, place, onShow }: {
   return (
     <div className="runs">
       <p id="runs-h" className="small">
-        ETA runs. The number is how many ships coming in had an ETA.
+        ETA runs, with the number of ships coming in
       </p>
       {list.data ? (
         <div className="run-line">
