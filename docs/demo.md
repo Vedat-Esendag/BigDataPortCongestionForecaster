@@ -35,7 +35,7 @@ Then open http://localhost:8080/#/now in a private browser window.
 
 It replays the run of Tue 15 Dec 18:15: 57 ships, 3 of them coming in and 1 of those late. The run is in the address, so a reload keeps it. School still had this run on 28 Dec 2026, and the tables have no expiry date.
 
-The link needs the new Now page. School has run it since 28 Dec 2026, 17:45 UTC (build `12b8041`). If school's dashboard fails but its API still answers, run the page on the laptop with school's API:
+The link needs the new Now page. School has run it since 28 Dec 2026, 17:45 UTC, and the version with less text (build `2a4d12e`) since 30 Dec 2026, 01:04 UTC. If school's dashboard fails but its API still answers, run the page on the laptop with school's API:
 
 ```bash
 # 1: school's API on local port 8000
