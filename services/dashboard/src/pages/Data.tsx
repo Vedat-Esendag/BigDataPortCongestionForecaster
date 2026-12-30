@@ -203,7 +203,7 @@ function TestAccuracy({ t }: { t: EtaTest }) {
   return (
     <>
       <p className="note" style={{ marginBottom: 10, maxWidth: "80ch" }}>
-        Median error on {t.test.arrivals} arrivals the model never saw, {day(t.test.first_arrival)} to {day(t.test.last_arrival)}. In brackets: the 95 % range. Live, we use distance and speed up to {Math.round(t.cutoff_min / 60)} hours before arrival, then the model.
+        Median error on {t.test.arrivals} arrivals the model never saw, {day(t.test.first_arrival)} to {day(t.test.last_arrival)}. In brackets: the 95 % range. Live, we use distance and speed in the last {Math.round(t.cutoff_min / 60)} hours before arrival, and the model before that.
       </p>
       <table className="cards-on-phone">
         <thead>
